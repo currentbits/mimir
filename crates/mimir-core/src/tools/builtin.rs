@@ -1183,17 +1183,24 @@ pub(crate) async fn hold_computer(ctx: &ToolCtx) -> Result<()> {
     let who = ctx.run_id.map(|r| format!("run:{r}")).unwrap_or_else(|| format!("bot:{}", ctx.bot_id));
     let name = ctx.db.bot(ctx.bot_id).map(|b| b.name).unwrap_or_else(|_| "A bot".into());
     let mut waited = 0;
-    while let Some((holder, holder_name)) = ctx.db.computer_lease(&who, &name, 120)? {
+    // While it waits, the chat says so ("Waiting for the computer: Ada is using it"), across processes.
+    let wait_key = format!("computer_wait:{who}");
+    let out = loop {
+        let Some((holder, holder_name)) = ctx.db.computer_lease(&who, &name, 120)? else { break Ok(()) };
         if holder == "you" {
-            bail!("the person has taken over the computer right now; wait, or ask them to give it back (Computer → Give back)");
+            break Err(anyhow::anyhow!("the person has taken over the computer right now; wait, or ask them to give it back (Computer → Give back)"));
         }
         if waited >= 30 {
-            bail!("the computer is busy: {holder_name} is using it; try again in a minute");
+            break Err(anyhow::anyhow!("the computer is busy: {holder_name} is using it; try again in a minute"));
         }
+        ctx.db.set_setting(&wait_key, &holder_name)?;
         tokio::time::sleep(Duration::from_secs(2)).await;
         waited += 2;
+    };
+    if waited > 0 {
+        ctx.db.setting_take(&wait_key)?;
     }
-    Ok(())
+    out
 }
 
 fn computer_action(home: &std::path::Path, bot: i64, name: &str, args: &Value) -> Result<String> {

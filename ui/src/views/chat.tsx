@@ -7,6 +7,7 @@ import { Markdown, SentFile, splitSent } from '../markdown'
 import { PinnedCards } from './cards'
 import { ToolCard, type ToolCardData } from './toolcard'
 import { WhyNow } from './whynow'
+import { ComputerStrip, type ComputerNow } from './computer'
 import { ask, tell, Avatar, Empty, Icon, talkLabel, useHoldToTalk } from '../ui'
 import { failure } from './inbox'
 import { Editor } from './memory'
@@ -351,6 +352,8 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
   const [step, setStep] = useState<string | null>(null)
   const [done, setDone] = useState<{ summary: string; ok: boolean; decision: string }[]>([])
   const [checklist, setChecklist] = useState<{ step: string; done: boolean }[]>([])
+  // What the working bot is doing with the bots' computer (using it, waiting for it), for the strip under its steps.
+  const [computer, setComputer] = useState<ComputerNow | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const talk = useHoldToTalk(w => { setText(t => t.trim() ? `${t.trimEnd()} ${w}` : w); box.current?.focus() }, e => setErr(`Couldn't dictate: ${e}`))
@@ -480,16 +483,17 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
     if (!working) return
     // The next look is 150 ms after the last answer, so a slow server doesn't get them stacked up.
     let t = 0, off = false
-    const poll = () => invoke<{ draft: string | null; step: string | null; done: { summary: string; ok: boolean; decision: string }[]; checklist?: { step: string; done: boolean }[] }>('live', { botId: replier, chatId: cid })
+    const poll = () => invoke<{ draft: string | null; step: string | null; done: { summary: string; ok: boolean; decision: string }[]; checklist?: { step: string; done: boolean }[]; computer?: ComputerNow | null }>('live', { botId: replier, chatId: cid })
       // done and checklist are new arrays every time: set them only when they say something new.
       .then(l => {
         setDraft(l?.draft ?? ''); setStep(l?.step ?? null)
         const d = l?.done ?? []; setDone(o => JSON.stringify(o) === JSON.stringify(d) ? o : d)
         const c = l?.checklist ?? []; setChecklist(o => JSON.stringify(o) === JSON.stringify(c) ? o : c)
+        const k = l?.computer ?? null; setComputer(o => JSON.stringify(o) === JSON.stringify(k) ? o : k)
       }, () => {})
       .finally(() => { if (!off) t = window.setTimeout(poll, 150) })
     t = window.setTimeout(poll, 150)
-    return () => { off = true; clearTimeout(t); setDraft(''); setStep(null); setDone([]); setChecklist([]) }
+    return () => { off = true; clearTimeout(t); setDraft(''); setStep(null); setDone([]); setChecklist([]); setComputer(null) }
   }, [working, replier, cid])
   useLayoutEffect(() => {
     const t = box.current
@@ -703,6 +707,7 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
                       {step && <li className="now" key={'now' + done.length}><span className="typing" aria-hidden="true"><i /><i /><i /></span><span className="shine">{step}…</span></li>}
                     </ol>
                   )}
+                  {computer && !incognito && <ComputerStrip now={computer} botName={them.name} />}
                   {draft ? <div className="msg-line"><div className="msg-bubble msg-body"><Markdown text={draft} caret /></div></div>
                     : !step && <div className="msg-line"><div className="msg-bubble"><span className="typing" aria-label="Thinking"><i /><i /><i /></span></div></div>}</div>
               </div>

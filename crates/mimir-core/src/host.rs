@@ -240,6 +240,42 @@ pub fn is_api_chat(chat: i64) -> bool {
 
 impl Host {
 
+    /// What this chat's running turn is doing with the bots' computer, for the strip in the chat: "using" it (and on
+    /// which site), "waiting" for it (and on whom), or "you" have it. Not while it's signing in (a password is being
+    /// typed: no Watch), and only in your own chats, not a guest's or a group's.
+    fn computer_now(&self, bot: i64, chat: i64) -> Result<Value> {
+        let Some(run) = self.db.running_run(bot, chat)? else { return Ok(Value::Null) };
+        if !(chat == LOCAL_CHAT || crate::runtime::decisions_ok(&self.db, chat)) || !crate::computer::enabled(&self.db) {
+            return Ok(Value::Null);
+        }
+        let who = format!("run:{run}");
+        let signing_in = self.db.c().query_row(
+            "SELECT EXISTS(SELECT 1 FROM approvals WHERE bot_id=?1 AND status='pending' AND kind IN ('signin','takeover'))",
+            [bot],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if signing_in {
+            return Ok(json!({"state": "signin"}));
+        }
+        let holder = self.db.computer_holder()?;
+        if let Some(waiting_on) = self.db.setting(&format!("computer_wait:{who}"))? {
+            let you = holder.as_ref().is_some_and(|(w, _)| w == "you");
+            return Ok(json!({"state": if you { "you" } else { "waiting" }, "holder": waiting_on}));
+        }
+        if holder.as_ref().is_some_and(|(w, _)| *w == who) {
+            // The site of its last step on the computer or in the browser.
+            let site = self
+                .db
+                .tool_calls(run)?
+                .into_iter()
+                .rev()
+                .filter(|c| c.tool.starts_with("browser") || c.tool.starts_with("computer_"))
+                .find_map(|c| c.summary.split_whitespace().find_map(|w| w.starts_with("http").then(|| crate::ext::site_of(w.trim_end_matches(['.', ',', ')']))).flatten()));
+            return Ok(json!({"state": "using", "site": site}));
+        }
+        Ok(Value::Null)
+    }
+
     /// A routine or skill run as a rehearsal: anything that would change or send something only says what it would
     /// do, and nothing lands in the chat. With `try_skill`, that proposal's steps stand in for its skill's.
     async fn rehearse(&self, chat: i64, mut r: crate::db::Routine, try_skill: Option<i64>) -> Result<Value> {
@@ -1380,7 +1416,7 @@ impl Host {
                     None => vec![],
                 };
                 let checklist: Vec<Value> = crate::tools::progress(&self.db, bot, chat).into_iter().map(|(step, done)| json!({"step": step, "done": done})).collect();
-                ok(json!({"draft": crate::live::get(bot, chat), "step": crate::live::step(bot, chat), "done": done, "checklist": checklist}))
+                ok(json!({"draft": crate::live::get(bot, chat), "step": crate::live::step(bot, chat), "done": done, "checklist": checklist, "computer": self.computer_now(bot, chat)?}))
             }
             // Stop from the Runs list: a reply in a messaging app (it records itself as stopped and says so there), or
             // one in the app (below).
@@ -2125,6 +2161,29 @@ mod tests {
         assert!(theirs["prompt"].as_str().unwrap().starts_with("From a meeting, Sam said they'd do this: send the deck.") && theirs["prompt"].as_str().unwrap().contains("Don't send it yourself."));
         assert!(host.call("track", &json!({"bot_id": 1, "kind": "ignore", "text": "x", "at": at})).await.is_err());
         assert!(host.call("track", &json!({"bot_id": 1, "kind": "mine", "text": "x", "at": 5})).await.is_err(), "in the past");
+    }
+
+    #[tokio::test]
+    async fn the_chat_says_what_its_bot_is_doing_with_the_computer() {
+        let home = Home::new("computer-now");
+        let host = Host::new(Db::open(&home.0.join("mimir.db")).unwrap(), home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        let live = |host: &Host| host.computer_now(1, LOCAL_CHAT).unwrap();
+        let run = host.db.run_start(1, LOCAL_CHAT, "message", None, "test").unwrap();
+        host.db.computer_lease(&format!("run:{run}"), "Ada", 120).unwrap();
+        assert_eq!(live(&host), Value::Null, "the computer is off");
+        host.db.set_setting("computer", "on").unwrap();
+        host.db.tool_call_log(Some(run), LOCAL_CHAT, "browser_open", "Open https://www.playtomic.io/clubs", "allow", true, "").unwrap();
+        assert_eq!(live(&host), json!({"state": "using", "site": "playtomic.io"}));
+        // Another bot has it: this one waits (the tool process marks that).
+        host.db.computer_release(&format!("run:{run}")).unwrap();
+        host.db.computer_lease("run:999", "Bo", 120).unwrap();
+        host.db.set_setting(&format!("computer_wait:run:{run}"), "Bo").unwrap();
+        assert_eq!(live(&host), json!({"state": "waiting", "holder": "Bo"}));
+        // Signing in: no Watch while a password is typed.
+        host.db.approval_create(1, LOCAL_CHAT, "browser_signin", "Sign in to the club", 600, "signin", Some("playtomic.io")).unwrap();
+        assert_eq!(live(&host), json!({"state": "signin"}));
+        host.db.run_finish(run, Ok(&Default::default())).unwrap();
+        assert_eq!(live(&host), Value::Null, "nothing running");
     }
 
     #[tokio::test]

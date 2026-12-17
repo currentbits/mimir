@@ -36,6 +36,10 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   with what the bot did. Its follow-ups keep checking until you say *It's done* or *Not yet*.
 - **What stops, before it stops:** marking a goal done lists the follow-ups and routines that go with it first.
 
+### Computer
+- **In the chat:** while a bot uses the computer, its chat says so and where ("on playtomic.io"), with **Watch** and
+  **Take over**; a bot waiting for another one says *Waiting for the computer*. Nothing to watch while it's signing in.
+
 ### Getting started
 - **Start with a result:** the last onboarding step can show a sample of each job you picked (a briefing, an email
   triage, meeting prep), written by your AI account from a made-up day, before you connect your email or calendar.
