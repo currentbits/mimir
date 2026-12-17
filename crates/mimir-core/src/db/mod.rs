@@ -16,6 +16,7 @@ mod cards;
 mod tool_cards;
 mod chats;
 mod goals;
+mod grants;
 mod meetings;
 mod memory;
 mod messages;
@@ -32,6 +33,7 @@ pub use cards::*;
 pub use tool_cards::*;
 pub use chats::*;
 pub use goals::*;
+pub use grants::*;
 pub use memory::*;
 pub use messages::*;
 pub use outbox::*;
@@ -55,7 +57,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 17;
+pub(crate) const VERSION: i64 = 18;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -241,6 +243,9 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 17 {
         migrate_v17(c)?;
+    }
+    if v < 18 {
+        migrate_v18(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {
@@ -579,6 +584,33 @@ fn migrate_v17(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Version 18: access you give one bot for a while (grants: for a goal, or for 24 hours), and a goal that waits for
+/// your review (the bot says it's done, but the log can't show it): goals get `review` and the evidence it was closed on.
+fn migrate_v18(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS grants(id INTEGER PRIMARY KEY, bot_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, tool TEXT NOT NULL,
+           site TEXT, goal_id INTEGER, expires_at INTEGER NOT NULL DEFAULT 0, uses INTEGER NOT NULL DEFAULT 0, last_used INTEGER,
+           revoked INTEGER NOT NULL DEFAULT 0, approval_id INTEGER, created_at INTEGER NOT NULL)",
+    )?;
+    // SQLite can't change a CHECK: the goals table is rebuilt with the new state (same columns, then the evidence).
+    let sql: String = c.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='goals'", [], |r| r.get(0))?;
+    if !sql.contains("'review'") {
+        c.execute_batch(
+            "ALTER TABLE goals RENAME TO goals_old;
+             CREATE TABLE goals(id INTEGER PRIMARY KEY, bot_id INTEGER NOT NULL, chat_id INTEGER NOT NULL UNIQUE, text TEXT NOT NULL,
+               done_when TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','blocked','review','done')),
+               progress TEXT NOT NULL DEFAULT '', why TEXT NOT NULL DEFAULT '', budget INTEGER NOT NULL DEFAULT 0, budget_from INTEGER NOT NULL DEFAULT 0,
+               tainted INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+               evidence TEXT NOT NULL DEFAULT '', done_at INTEGER);
+             INSERT INTO goals(id, bot_id, chat_id, text, done_when, status, progress, why, budget, budget_from, tainted, created_at, updated_at)
+               SELECT id, bot_id, chat_id, text, done_when, status, progress, why, budget, budget_from, tainted, created_at, updated_at FROM goals_old;
+             UPDATE goals SET done_at = updated_at WHERE status = 'done';
+             DROP TABLE goals_old;",
+        )?;
+    }
+    Ok(())
+}
+
 impl Db {
     /// Opens the database, migrating it first if an older Mimir wrote it. An up-to-date database only reads its
     /// version: the tools process opens it on every turn, and mustn't compete with the app for the write lock.
@@ -725,7 +757,7 @@ mod tests {
 
         // Version 10 → 16: the goals (11), an approval's draft and reason (12), cache writes and what a session holds (13),
         // tool servers' cards (14), whose allowance a run counts against (15), whether an approval's card got through (16),
-        // a bot's working folder and file_write mode (17).
+        // a bot's working folder and file_write mode (17), grants and goals waiting for your review (18).
         Connection::open(&p)
             .unwrap()
             .execute_batch(
@@ -736,7 +768,7 @@ mod tests {
             )
             .unwrap();
         let d = Db::open(&p).unwrap();
-        assert_eq!(user_version(&d.c()).unwrap(), 17);
+        assert_eq!(user_version(&d.c()).unwrap(), 18);
         assert!(d.c().prepare("SELECT goal_id FROM runs").is_ok() && d.c().prepare("SELECT id FROM goals").is_ok(), "v11 ran");
         assert!(d.c().prepare("SELECT draft, reason FROM approvals").is_ok(), "v12 ran");
         assert!(d.c().prepare("SELECT cache_write FROM runs").is_ok() && d.c().prepare("SELECT sent, prompt FROM sessions").is_ok(), "v13 ran");
@@ -744,6 +776,10 @@ mod tests {
         assert!(d.c().prepare("SELECT person FROM runs").is_ok(), "v15 ran");
         assert!(d.c().prepare("SELECT delivery FROM approvals").is_ok(), "v16 ran");
         assert!(d.c().prepare("SELECT workdir, file_write FROM bots").is_ok(), "v17 ran");
+        assert!(d.c().prepare("SELECT tool, goal_id, expires_at FROM grants").is_ok() && d.c().prepare("SELECT evidence, done_at FROM goals").is_ok(), "v18 ran");
+        d.goal_set(1, 3, "Get the refund", "the money is back", 0, false).unwrap();
+        d.goal_progress(3, "sent the request", None, "", false).unwrap();
+        assert!(d.c().execute("UPDATE goals SET status='review' WHERE chat_id=3", []).is_ok(), "v18 allows review");
         drop(d);
         // A new database starts at the latest.
         let fresh = dir.join("fresh.db");

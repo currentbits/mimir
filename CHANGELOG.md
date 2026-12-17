@@ -2,6 +2,25 @@
 
 What changed for people using Mimir. The newest release is at the top; "Unreleased" is what the next one brings.
 
+## Unreleased
+
+### Permissions
+- **Allow once stays the main button:** a card no longer moves Always up front after you've allowed the same thing a
+  couple of times. *Allow for…* lists the longer answers that card can have, each saying who it covers and until when.
+- **For this task, for 24 hours:** let one bot do one kind of thing in one chat without asking, until the chat's goal is
+  done or paused, or for a day. Outside content still asks, other bots and chats still ask, and a task another bot
+  handed over never uses it. Telegram, Slack and Discord cards get *Approve for this task* when the chat has a goal.
+- **Active access:** Settings → Permissions starts with everything that lets a bot skip an ask (grants, tools and sites
+  at Always, bots set to "Don't ask me first"), who it covers, how often it was used, and Revoke.
+- **What would happen?** Pick a bot and an action, after outside content or not, and see whether it would go ahead, ask
+  or be blocked, and why. Same checks as a real step; nothing runs.
+- **No Always from a chat app on a guarded card:** a card that asked because the bot read outside content, a sensitive
+  source or a request that didn't match yours no longer has an Always button in Telegram, Slack, Discord or the tray;
+  the app, which asks you to confirm, still does. Every answer, wherever it comes from, is checked against what that
+  card offers.
+- **Ask less, not never:** the Needs you suggestion for something you allow often now offers a plain Allow (which still
+  asks after outside content) and says that it's for every bot, instead of Always.
+
 ## 0.8.0
 
 ### The app

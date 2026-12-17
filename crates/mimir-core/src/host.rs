@@ -800,6 +800,8 @@ impl Host {
             "set_ask_check" => ok(self.db.set_setting("ask_check", if arg(a, "on")? { "on" } else { "off" })?),
             // A bot whose tools run without asking you first (tools::hands_off).
             "hands_off" => ok(self.db.hands_off(arg(a, "bot_id")?)),
+            // Bots set to "Don't ask me first", for Settings → Permissions → Active access.
+            "hands_off_bots" => ok(self.db.bots()?.into_iter().map(|b| b.id).filter(|b| self.db.hands_off(*b)).collect::<Vec<_>>()),
             "set_hands_off" => ok(self.db.set_hands_off(arg(a, "bot_id")?, arg(a, "on")?)?),
             "set_telegram_topics" => ok(self.db.set_setting(&format!("telegram_topics:{}", arg::<i64>(a, "bot_id")?), if arg(a, "on")? { "on" } else { "off" })?),
             // Has this conversation read untrusted content (so changes ask first)? And: start a fresh one.
@@ -1696,9 +1698,10 @@ impl Host {
             "run_totals" => ok(self.db.run_totals(Some(arg(a, "chat_id")?), crate::db::now() - 30 * 86400)?),
             "tool_calls" => ok(self.db.tool_calls(arg(a, "run_id")?)?),
             "approvals" => ok(self.db.approvals_pending()?),
-            // Approve once, deny, or approve and keep allowing (`always`: "tool" or "site"). Guarded and
-            // saved-login asks can't become rules: those protections must keep asking. Approving can carry your edits
-            // to the card's text (`edits`: field → text), denying a `reason` the bot is told.
+            // Approve once, deny, or approve for longer (`always`: "run" for the rest of this reply, "task" while the
+            // chat's goal is on, "day" for 24 hours, "tool" or "site" for always), as `Approval::answers` allows it
+            // here: tools::answer refuses anything else. Approving can carry your edits to the card's text (`edits`:
+            // field → text), denying a `reason` the bot is told.
             "decide" => {
                 let always: Option<String> = arg(a, "always").unwrap_or(None);
                 let (id, approve): (i64, bool) = (arg(a, "id")?, arg(a, "approve")?);
@@ -1711,18 +1714,14 @@ impl Host {
                 if !approve && let Some(r) = reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
                     self.db.approval_set_reason(id, &tools::truncate(r, 500))?;
                 }
-                // Before approving: the waiting tool may go on (and the run end) the moment it's approved.
-                if approve && always.as_deref() == Some("run") && !self.db.approval_allow_rest_of_run(id, None)? {
-                    bail!("this one can only be approved once (it isn't a plain ask from a reply that's still going)");
-                }
-                let Some(ap) = self.db.approval_decide(id, approve, None)? else { return ok(false) };
-                tools::after_decision(&self.db, &ap);
-                match always.as_deref() {
-                    None | Some("run") => {}
-                    Some("site") if ap.site.is_none() => bail!("this request isn't about a website"),
-                    Some(_) => tools::always_allow(&self.db, &ap)?,
-                }
-                ok(true)
+                let scope = match always.as_deref() {
+                    None => None,
+                    Some("site") if self.db.approval(id)?.is_some_and(|ap| ap.site.is_none()) => bail!("this request isn't about a website"),
+                    Some("tool" | "site" | "always") => Some("always"),
+                    Some(s @ ("run" | "task" | "day")) => Some(s),
+                    Some(other) => bail!("no such answer: {other}"),
+                };
+                ok(tools::answer(&self.db, id, approve, scope, crate::db::Surface::App, None)?.is_some())
             }
             // Everything that needs the person: approvals waiting, ones that ran out, failed runs, memory suggestions.
             "inbox" => {
@@ -1852,6 +1851,14 @@ impl Host {
                 ok(())
             }
             "rule_hint_dismiss" => ok(tools::rule_hint_dismiss(&self.db, &arg::<String>(a, "tool")?, arg::<Option<String>>(a, "site")?.as_deref())?),
+            // Access you gave one bot for a while (For this task, For 24 hours): the live ones, then the last week's.
+            "grants" => ok(self.db.grants()?),
+            "grant_revoke" => ok(self.db.grant_revoke(arg(a, "id")?)?),
+            // What a bot would do with a tool (on a site), after outside content or a sensitive source: nothing runs.
+            "access_preview" => {
+                let site: Option<String> = arg(a, "site").unwrap_or(None);
+                ok(tools::preview(&self.db, arg(a, "bot_id")?, &arg::<String>(a, "tool")?, site.as_deref(), arg(a, "outside").unwrap_or(false), arg(a, "sensitive").unwrap_or(false))?)
+            }
             "site_rules" => ok(self.db.site_rules()?.into_iter().map(|(tool, host, action)| json!({"tool": tool, "host": host, "action": action})).collect::<Vec<_>>()),
             "set_site_rule" => ok(self.db.set_site_rule(&arg::<String>(a, "tool")?, &arg::<String>(a, "host")?, &arg::<String>(a, "action")?)?),
             // Ask first rules about what an action is for (emails to…, files into…); with `rules`, replace them.

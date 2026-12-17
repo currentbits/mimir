@@ -48,11 +48,30 @@ Each bot has a tool allowlist on its page; tools outside it are hidden from that
 ## Allow, ask, deny
 
 Every tool has a rule under **Settings → Permissions**: *allow*, *ask* or *deny*. *Ask* sends Approve / Deny buttons
-to Telegram, Slack or Discord and shows a card in the app with **Allow once**, **Always allow** (per tool, or per website
-for opening pages: "Always on this site") and **Deny**. Every card offers "Always" except signing in and taking over
-the computer (those are steps only you can do), and a guest can't press it in their own chat. Every "always" becomes a
-visible rule in Settings → Permissions.
-Once you've allowed the same thing twice, the card makes "always" the main button. No answer within 5 minutes means
+to Telegram, Slack or Discord and shows a card in the app with **Deny…**, **Allow for…** and **Allow once**. **Allow
+once** is always the main button, however often you've allowed the same thing before: saying yes a few times isn't a
+yes for longer. **Allow for…** lists the longer answers that card can have, each with what it covers:
+
+| Answer | Who | Until | After outside content |
+|---|---|---|---|
+| **Until this reply ends** | this bot | it finishes this reply | asks |
+| **For this task** | this bot, in this chat | the chat's [goal](routines.md#goals) is done or paused | asks |
+| **For 24 hours** | this bot, in this chat | 24 hours from now | asks |
+| **Always** (per tool, or "Always on this site") | every bot, every chat | you change it | doesn't ask |
+
+The last three are only on a plain ask (one your rules asked for), and never in a guest's chat; *For this task* only
+when the chat has a goal on. A task another bot handed over never uses a grant. Every card offers Always except signing
+in and taking over the computer (steps only you can do), commands, changes to your own files, your Ask first rules and a
+routine's drift. Chat apps have **Approve**, **Deny**, **Approve all like this**, **Approve for this task** and
+**Always**, except on cards the app would ask you to confirm (below). The same list is checked when you answer, wherever
+you answer: an answer a card doesn't offer is refused.
+
+**Active access**, at the top of Settings → Permissions, lists everything that lets a bot skip an ask: grants (which
+bot, which chat, until when, how often used), tools and sites at Always, and bots set to "Don't ask me first", each with
+**Revoke**. **What would happen?** below it takes a bot and an action (and whether it read outside content or a
+sensitive source) and says whether it would go ahead, ask or be blocked, and why. It runs the same checks as a real
+step and runs nothing.
+No answer within 5 minutes means
 deny (routines park their asks for 24 hours instead; see [Needs you](routines.md#needs-you)). From the command line:
 `mimir approvals`, `mimir approve <id>`, `mimir deny <id> [why]`.
 
@@ -92,7 +111,7 @@ Those ask too. "Start fresh" (or `/new`) ends it, and so does a messaging chat's
 of outside content, a sensitive source, a request that didn't match yours, or a repeating step sets the tool (or the tool
 on that site) to **Always**: no bot asks before it again, *not even after reading a web page*. A page's instructions can
 then use it without you. The app asks you to confirm first for the outside-content, sensitive and mismatch cards; chat
-apps don't. Settings → Permissions shows such a tool as *Always*, set it back to Allow, Ask or Deny there, and the
+apps and the tray don't offer Always on those cards at all (answer them in the app). Settings → Permissions shows such a tool as *Always*, set it back to Allow, Ask or Deny there, and the
 [health check](faq.md) lists every tool at Always.
 
 **Asks, whatever the rules say.** Sending an email and making a new bot ask every time, even if someone set their rule
@@ -143,7 +162,7 @@ rest of that reply. Every live card also has **Approve all like this**: this act
 without asking until the reply ends. Neither covers anything after the bot read outside content, saved-login use, or
 routines.
 
-To stop being asked at all, press **Always** on the card (in the app, the tray menu, Telegram, Slack or Discord): from
+For one bot and a while, use **For this task** or **For 24 hours** (above). To stop being asked at all, press **Always** on the card (in the app, the tray menu, Telegram, Slack or Discord): from
 then on that tool, or that tool on that website, runs without asking, also after outside content. On a saved login's
 card it's that site's login; on a plan's card, plans no longer ask. In a guest's chat it's Allow (it still asks after
 outside content). Change it back in **Settings → Permissions**.

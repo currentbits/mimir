@@ -342,6 +342,14 @@ a.btn { text-decoration: none; }
 .approval .deny-why { flex-wrap: nowrap; }
 .approval .deny-why .input { min-width: 180px; }
 .approval .learned { margin-top: 3px; font-size: 11.5px; color: var(--text-2); font-weight: 500; }
+.approval .scopes { display: grid; gap: 6px; margin-top: 8px; }
+.approval .scope { display: grid; gap: 2px; text-align: left; padding: 8px 10px; border-radius: 10px; border: 0.5px solid var(--line); background: var(--bg, transparent); color: inherit; font: inherit; cursor: default; }
+.approval .scope:hover { background: var(--accent-soft); }
+.approval .scope:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.approval .scope b { font-size: 12.5px; font-weight: 600; }
+.approval .scope span { font-size: 11.5px; color: var(--text-3); line-height: 1.4; }
+.approval .scope-always b { color: var(--pending); }
+@media (max-width: 560px) { .approval { grid-template-columns: auto 1fr; } .approval .choices { grid-column: 1 / -1; } }
 .inbox-list { display: grid; gap: 10px; }
 .inbox-item .badge.count { margin-left: auto; animation: pop 360ms var(--spring-soft) both; }
 .inbox-row { display: grid; grid-template-columns: 26px 1fr auto; gap: 12px; align-items: start; padding: 12px 16px; }
@@ -1178,6 +1186,12 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 }
 .approval-notice b { color: var(--text); margin-left: 4px; }
 .perm-all { display: flex; gap: 4px; }
+.preview-out { margin: 0; padding: 12px 16px 14px; border-top: 0.5px solid var(--line); font-size: 13px; }
+.preview-out b { display: block; font-size: 13.5px; }
+.preview-out ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); line-height: 1.55; }
+.preview-allow b { color: var(--success, var(--text)); }
+.preview-ask b { color: var(--pending); }
+.preview-deny b { color: var(--danger); }
 
 /* Onboarding's starter team: one card per suggestion, ticked by default. */
 .tips.plan li { align-items: flex-start; }

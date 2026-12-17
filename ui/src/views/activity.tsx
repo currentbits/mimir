@@ -107,7 +107,8 @@ function RunDetail({ run }: { run: Run }) {
         <ol className="timeline">
           {items.map(c => (
             <li key={c.id} className={c.ok ? 'ok' : 'failed'}>
-              <div className="tl-sum">{c.summary}{c.decision !== 'allow' && <span className={'badge ' + (c.decision === 'ask' || c.decision === 'loop' ? 'pending' : 'danger')}>{c.decision === 'ask' || c.decision === 'loop' ? 'Asked you' : 'Blocked'}</span>}</div>
+              <div className="tl-sum">{c.summary}{c.decision === 'plan' || c.decision === 'grant' ? <span className="badge">{c.decision === 'plan' ? 'In your plan' : 'Your grant'}</span>
+                : c.decision !== 'allow' && <span className={'badge ' + (c.decision === 'ask' || c.decision === 'loop' ? 'pending' : c.decision === 'rehearsal' ? '' : 'danger')}>{c.decision === 'ask' || c.decision === 'loop' ? 'Asked you' : c.decision === 'rehearsal' ? 'Rehearsal' : 'Blocked'}</span>}</div>
               <div className="tl-res">{c.result}</div>
             </li>
           ))}

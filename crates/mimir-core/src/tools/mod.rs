@@ -301,22 +301,30 @@ pub async fn call(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
     gated(ctx, name, args).await.map(|r| crate::visible(&r)).map_err(|e| anyhow::anyhow!(crate::visible(&format!("{e:#}"))))
 }
 
-async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
-    if !specs().iter().any(|(n, ..)| *n == name) && crate::ext::find(&ctx.db, name).is_none() {
-        bail!("unknown tool {name}");
-    }
-    // A command carries the folder its card shows, set here (never the model's), so an approval can't run it elsewhere.
-    let with_folder;
-    let args = if name == "shell_run" {
-        let mut a = args.clone();
-        a["folder"] = json!(ctx.db.bot(ctx.bot_id)?.workdir);
-        with_folder = a;
-        &with_folder
-    } else {
-        args
-    };
-    // Limits first, so nobody is asked to approve something that would then fail.
-    precheck(ctx, name, args)?;
+/// What the rules say about one call, before anything runs: the one place that decides (the gate below, and the
+/// access preview in Settings, which runs it on a made-up call and never executes anything). No side effects.
+pub(crate) struct Verdict {
+    /// allow | ask | deny, or plan (a plan you approved covers it), grant (a grant you gave does), rehearsal (nothing
+    /// runs).
+    pub decision: String,
+    /// Why an ask asks: rule | guarded | sensitive | unasked | send | bot | remind | userfile | shell | target | drift.
+    pub why: &'static str,
+    /// The bot may use the tool here at all (its tools, and this kind of chat).
+    pub enabled: bool,
+    pub site: Option<String>,
+    /// The sensitive source this run read from, when that's why it asks.
+    pub from: Option<String>,
+    pub target: Option<TargetRule>,
+    pub drift: Vec<String>,
+    /// It would have asked (before a rehearsal said what it would do instead).
+    pub would_ask: bool,
+    /// Always, or the bot is set to "Don't ask me first".
+    pub trusted: bool,
+    /// The grant that stands in for the ask, to count its use when it runs.
+    pub grant: Option<i64>,
+}
+
+pub(crate) fn evaluate(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Verdict> {
     let enabled = usable(ctx, name) && ctx.db.bot(ctx.bot_id)?.allows(name);
     let site = site_of(name, args);
     let (decision, why) = if enabled { gate(&ctx.db, name, site.as_deref(), ctx.is_tainted())? } else { ("deny".to_string(), "rule") };
@@ -392,6 +400,40 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
     if decision == "ask" && why == "rule" && !ctx.is_tainted() && planned(&plan_of(ctx), name, site.as_deref()) {
         decision = "plan".into();
     }
+    // A grant the person gave this bot in this chat ("for this task", "for 24 hours"): like a plan, it stands in for a
+    // plain ask only. Not after outside content, and not in a task another bot handed over (no bot gets another's
+    // access that way).
+    let mut grant = None;
+    if decision == "ask" && why == "rule" && !ctx.is_tainted() && ctx.via_bot.is_none() && ctx.depth == 0 {
+        grant = ctx.db.grant_live(ctx.bot_id, ctx.chat_id, name, site.as_deref())?;
+        if grant.is_some() {
+            decision = "grant".into();
+        }
+    }
+    Ok(Verdict { decision, why, enabled, site, from, target, drift, would_ask, trusted, grant })
+}
+
+async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
+    if !specs().iter().any(|(n, ..)| *n == name) && crate::ext::find(&ctx.db, name).is_none() {
+        bail!("unknown tool {name}");
+    }
+    // A command carries the folder its card shows, set here (never the model's), so an approval can't run it elsewhere.
+    let with_folder;
+    let args = if name == "shell_run" {
+        let mut a = args.clone();
+        a["folder"] = json!(ctx.db.bot(ctx.bot_id)?.workdir);
+        with_folder = a;
+        &with_folder
+    } else {
+        args
+    };
+    // Limits first, so nobody is asked to approve something that would then fail.
+    precheck(ctx, name, args)?;
+    let Verdict { decision, why, enabled, site, from, target, drift, would_ask, trusted, grant } = evaluate(ctx, name, args)?;
+    let mut decision = decision;
+    if let Some(g) = grant {
+        ctx.db.grant_use(g)?;
+    }
     // Going round in circles: what would run without asking stops and asks first. From the run's log, so it works
     // the same for tools run in the MCP subprocess.
     let mut summary = describe(ctx, name, args);
@@ -405,7 +447,7 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
         None => card,
     };
     // Ticking the checklist again is progress, not a loop.
-    if matches!(decision.as_str(), "allow" | "plan") && !trusted && name != "progress_set" && looping(ctx, name, &summary) {
+    if matches!(decision.as_str(), "allow" | "plan" | "grant") && !trusted && name != "progress_set" && looping(ctx, name, &summary) {
         decision = "loop".into();
     }
     // Tools running in this process (API-key providers): say what's happening while it does.
@@ -449,7 +491,7 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
     };
     // A routine's write that went ahead is part of its usual from now on (a parked one, once approved: run_parked).
     let ran = match decision.as_str() {
-        "allow" | "plan" => true,
+        "allow" | "plan" | "grant" => true,
         "ask" | "loop" => !ctx.unattended,
         _ => false,
     };
@@ -1364,6 +1406,98 @@ mod tests {
         let sugg = db.suggestions("chat:0").unwrap();
         assert!(!sugg.iter().find(|s| s.title == "Metric units only").unwrap().tainted, "their own words");
         assert!(sugg.iter().find(|s| s.title == "Invoices").unwrap().tainted, "a page's words stay marked");
+    }
+
+    #[tokio::test]
+    async fn a_grant_covers_one_bot_in_one_chat_until_its_goal_ends_or_its_day_is_over() {
+        let p = std::env::temp_dir().join(format!("mimir-grant-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let scout = crate::db::Bot { id: 0, name: "Scout".into(), persona: String::new(), provider: "openai".into(), model: "m".into(), base_url: String::new(), tools: String::new(), look: String::new(), workdir: String::new(), file_write: String::new() };
+        let scout = db.bot_save(&scout).unwrap();
+        db.goal_set(1, 0, "Tidy my routines", "only the ones I use are left", 0, false).unwrap();
+        let ctx = ToolCtx::new(db.clone(), 1, 0).with_run(Some(db.run_start(1, 0, "message", None, "tidy").unwrap()));
+        let gone = json!({"id": 999});
+        let c = ctx.clone();
+        let waiting = tokio::spawn(async move { call(&c, "routine_delete", &json!({"id": 999})).await });
+        let a = asked(&db).await;
+        assert!(a.goal_id.is_some() && a.choices.contains(&"task") && a.choices.contains(&"day"), "{:?}", a.choices);
+        assert!(answer(&db, a.id, true, Some("task"), crate::db::Surface::App, None).unwrap().is_some());
+        waiting.await.unwrap().unwrap();
+        // The next one goes without a card, and is logged as the grant's.
+        assert_eq!(evaluate(&ctx, "routine_delete", &gone).unwrap().decision, "grant");
+        call(&ctx, "routine_delete", &gone).await.unwrap();
+        assert!(db.approvals_pending().unwrap().is_empty());
+        assert_eq!(db.grants().unwrap()[0].uses, 1);
+        // Not another bot, not another chat, not after outside content, not a task another bot handed over.
+        assert_eq!(evaluate(&ToolCtx::new(db.clone(), scout, 0), "routine_delete", &gone).unwrap().decision, "ask");
+        assert_eq!(evaluate(&ToolCtx::new(db.clone(), 1, 7), "routine_delete", &gone).unwrap().decision, "ask");
+        let read = ToolCtx::new(db.clone(), 1, 0);
+        read.pre_taint();
+        assert_eq!(evaluate(&read, "routine_delete", &gone).unwrap().decision, "ask");
+        let handed = ToolCtx { via_bot: Some(scout), depth: 1, ..ToolCtx::new(db.clone(), 1, 0) };
+        assert_eq!(evaluate(&handed, "routine_delete", &gone).unwrap().decision, "ask");
+        // The goal ends: so does the grant, kept for Settings' history.
+        db.goal_status(0, "done", "").unwrap();
+        assert_eq!(evaluate(&ctx, "routine_delete", &gone).unwrap().decision, "ask");
+        assert!(!db.grants().unwrap()[0].live);
+        // For 24 hours in a chat with no goal: "task" isn't an answer there; revoking ends it at once.
+        let id = db.approval_create(1, 7, "routine_delete", "Delete #9", 60, "rule", None).unwrap();
+        assert!(!db.approval(id).unwrap().unwrap().choices.contains(&"task"));
+        assert!(answer(&db, id, true, Some("task"), crate::db::Surface::App, None).is_err());
+        assert_eq!(db.approval_status(id).unwrap(), "pending", "a refused answer changes nothing");
+        answer(&db, id, true, Some("day"), crate::db::Surface::App, None).unwrap().unwrap();
+        let in7 = ToolCtx::new(db.clone(), 1, 7);
+        assert_eq!(evaluate(&in7, "routine_delete", &gone).unwrap().decision, "grant");
+        let g = db.grants().unwrap().into_iter().find(|g| g.live).unwrap();
+        assert!(g.expires_at > crate::db::now() + 86000 && g.chat_id == 7);
+        assert!(db.grant_revoke(g.id).unwrap() && !db.grant_revoke(g.id).unwrap());
+        assert_eq!(evaluate(&in7, "routine_delete", &gone).unwrap().decision, "ask");
+        // Answers the card doesn't offer are refused, wherever they come from.
+        for (kind, scope) in [("shell", "always"), ("userfile", "always"), ("send", "day"), ("guarded", "task"), ("rule", "nope")] {
+            let id = db.approval_create(1, 0, "routine_delete", "x", 60, kind, None).unwrap();
+            assert!(answer(&db, id, true, Some(scope), crate::db::Surface::App, None).is_err(), "{kind} {scope}");
+        }
+        let id = db.approval_create(1, 0, "routine_delete", "x", 60, "guarded", None).unwrap();
+        assert!(answer(&db, id, true, Some("always"), crate::db::Surface::ChatApp, None).is_err(), "a button can't skip the app's confirmation");
+        // Denying ignores any scope.
+        let id = db.approval_create(1, 7, "routine_delete", "x", 60, "rule", None).unwrap();
+        assert_eq!(answer(&db, id, false, Some("day"), crate::db::Surface::App, None).unwrap().unwrap().status, "denied");
+        assert!(!db.grants().unwrap().iter().any(|g| g.live));
+    }
+
+    #[test]
+    fn the_access_preview_says_what_the_gate_would_do() {
+        let p = std::env::temp_dir().join(format!("mimir-preview-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let said = |tool: &str, site: Option<&str>, outside: bool, sensitive: bool| {
+            let v = preview(&db, 1, tool, site, outside, sensitive).unwrap();
+            (v["decision"].as_str().unwrap().to_string(), v["why"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>().join(" "))
+        };
+        let (d, why) = said("routine_delete", None, false, false);
+        assert!(d == "ask" && why.contains("Your rules say ask"), "{why}");
+        let (d, why) = said("routine_create", None, false, false);
+        assert!(d == "allow" && why.contains("After outside content it would ask"), "{why}");
+        let (d, why) = said("routine_create", None, true, false);
+        assert!(d == "ask" && why.contains("outside content"), "{why}");
+        // A new memory after outside content is kept unconfirmed instead of asking: the preview knows, as the gate does.
+        let (d, why) = said("memory_store", None, false, false);
+        assert!(d == "allow" && !why.contains("would ask"), "{why}");
+        let (d, why) = said("web_fetch", Some("https://Example.com/"), true, false);
+        assert!(d == "allow" && why.contains("only reads"), "{why}");
+        let (d, why) = said("email_send", None, false, true);
+        assert!(d == "deny" && why.contains("isn't in its tools") || d == "ask", "{d} {why}");
+        db.set_rule("routine_delete", "always").unwrap();
+        let (d, why) = said("routine_delete", None, true, false);
+        assert!(d == "allow" && why.contains("every bot"), "{why}");
+        db.set_rule("routine_delete", "deny").unwrap();
+        assert_eq!(said("routine_delete", None, false, false).0, "deny");
+        db.set_rule("routine_delete", "default").unwrap();
+        db.set_hands_off(1, true).unwrap();
+        let (d, why) = said("routine_delete", None, true, false);
+        assert!(d == "allow" && why.contains("Don’t ask me first"), "{why}");
+        assert_eq!(said("shell_run", None, false, false).0, "deny", "no working folder, no commands");
     }
 
     /// The first pending ask, once the waiting call has made it.

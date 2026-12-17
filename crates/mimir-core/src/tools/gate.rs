@@ -1381,6 +1381,140 @@ pub fn always_allow(db: &Db, a: &crate::db::Approval) -> Result<()> {
     }
 }
 
+/// Answer an approval, the one way every place does it (the app, a chat app's button, the tray): `scope` is one of
+/// `Approval::answers` for where it was answered (None: just this once, or a deny), and anything else is refused
+/// before anything changes. `chat`: only an approval of this chat (a chat app's card); None for the app.
+/// What lasts beyond this one call is written before the approval is: the waiting tool may go on, and ask again,
+/// the moment it's approved. Returns None when it was already answered (or ran out).
+pub fn answer(db: &Db, id: i64, approve: bool, scope: Option<&str>, at: crate::db::Surface, chat: Option<i64>) -> Result<Option<crate::db::Approval>> {
+    let Some(a) = db.approval(id)?.filter(|a| a.status == "pending" && chat.is_none_or(|c| a.chat_id == c || db.approval_mirror(id).ok().flatten() == Some(c))) else {
+        return Ok(None);
+    };
+    let scope = scope.filter(|_| approve);
+    if let Some(s) = scope
+        && !a.answers(at).contains(&s)
+    {
+        bail!("{}", match s {
+            "run" => "this one can only be approved once (it isn't a plain ask from a reply that's still going)",
+            "task" => "there's no goal in this chat for it to last for, or this kind of request can't get one",
+            "day" | "always" => "this kind of request can't be allowed for longer than once",
+            _ => "that isn't a way to answer this",
+        });
+    }
+    let mut grant = None;
+    match scope {
+        // The reply ended meanwhile: what's left is this one call, approved once.
+        Some("run") => {
+            db.approval_allow_rest_of_run(id, chat)?;
+        }
+        Some("task") => grant = Some(db.grant_add(a.bot_id, a.chat_id, &a.tool, a.site.as_deref(), a.goal_id, 0, Some(id))?),
+        Some("day") => grant = Some(db.grant_add(a.bot_id, a.chat_id, &a.tool, a.site.as_deref(), None, crate::db::GRANT_DAY, Some(id))?),
+        _ => {}
+    }
+    let Some(ap) = db.approval_decide(id, approve, chat)? else {
+        if let Some(g) = grant {
+            db.grant_revoke(g)?;
+        }
+        return Ok(None);
+    };
+    after_decision(db, &ap);
+    if scope == Some("always") {
+        always_allow(db, &ap)?;
+    }
+    Ok(Some(ap))
+}
+
+/// Settings → Permissions → "What would happen?": what `bot` would do if it used `tool` (on `site`) in your app chat,
+/// after reading outside content and/or a source you marked sensitive, with the reasons in your words. It runs the
+/// gate's own evaluator on a made-up call and never runs the tool. Rules about who or where (Ask first rules) depend on
+/// the real call, so they're mentioned, not applied.
+pub fn preview(db: &Db, bot: i64, tool: &str, site: Option<&str>, outside: bool, sensitive: bool) -> Result<Value> {
+    let b = db.bot(bot)?;
+    let ctx = ToolCtx::new(db.clone(), bot, crate::host::LOCAL_CHAT);
+    if outside {
+        ctx.pre_taint();
+    }
+    if sensitive {
+        ctx.pre_sensitive("a source you marked sensitive");
+    }
+    let site = site.map(|h| h.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_lowercase()).filter(|h| !h.is_empty());
+    let args = match &site {
+        Some(h) => json!({"url": format!("https://{h}/")}),
+        None => json!({}),
+    };
+    let v = evaluate(&ctx, tool, &args)?;
+    let what = describe_tool(tool).to_lowercase();
+    let mut why = vec![];
+    let decision = match v.decision.as_str() {
+        "deny" if !v.enabled => {
+            why.push(format!("{} can't {what} here: it isn't in its tools (its page → What it can do), or not in this kind of chat.", b.name));
+            "deny"
+        }
+        "deny" => {
+            why.push(match site.as_deref().filter(|h| db.site_rule(tool, h).ok().flatten().is_some()) {
+                Some(h) => format!("Blocked by your rule for {h}."),
+                None if db.rule(tool)?.is_some() => "Blocked by your rule for it (every bot).".into(),
+                None => "Blocked by Mimir's default: it could run any code in a page or upload your files.".into(),
+            });
+            "deny"
+        }
+        "grant" => {
+            why.push("A grant you gave this bot in this chat covers it, until it ends.".into());
+            "allow"
+        }
+        "allow" | "plan" => {
+            if v.trusted && db.hands_off(bot) {
+                why.push(format!("{} is set to “Don’t ask me first”: what would ask runs without a card.", b.name));
+            } else if v.trusted {
+                why.push(format!("Always was chosen for it{}: every bot, every chat, even after outside content.", site.as_deref().map(|h| format!(" on {h}")).unwrap_or_default()));
+            } else if is_read_only(db, tool) {
+                why.push("It only reads, so it never asks.".into());
+            } else {
+                why.push("Your rules allow it (Settings → Permissions).".into());
+            }
+            "allow"
+        }
+        _ => {
+            why.push(
+                match v.why {
+                    "guarded" => "It asks because the conversation read outside content (a page, a file, a tool’s result), which could be the one asking.",
+                    "sensitive" => "It asks because the run read from a source you marked sensitive: after that, everything that goes out asks.",
+                    "send" => "Each email asks, showing who it’s to and what it says.",
+                    "bot" => "A new bot asks every time.",
+                    "shell" => "A command asks every time, showing exactly what runs.",
+                    "remind" => "Sending to someone else’s chat asks the first time for each person.",
+                    "userfile" => "Changing one of your own files asks every time.",
+                    _ => "Your rules say ask first (Settings → Permissions).",
+                }
+                .to_string(),
+            );
+            "ask"
+        }
+    };
+    // What could still change the answer for a real call.
+    if decision != "deny" {
+        let grants = db.grants()?.into_iter().filter(|g| g.live && g.bot_id == bot && g.tool == tool && g.site.as_deref() == site.as_deref()).count();
+        if grants > 0 && decision == "ask" && !outside && !sensitive {
+            why.push(format!("In {} other chat{}, a grant you gave lets it go without asking.", grants, if grants == 1 { "" } else { "s" }));
+        }
+        if !target_rules(db).is_empty() && (tool.contains("mail") || tool.starts_with("file_")) {
+            why.push("Your Ask first rules can still ask or block, depending on who it’s to or where it goes.".into());
+        }
+        // The same call after outside content, from the same evaluator.
+        if decision == "allow" && !outside {
+            let read = ToolCtx::new(db.clone(), bot, crate::host::LOCAL_CHAT);
+            read.pre_taint();
+            if sensitive {
+                read.pre_sensitive("a source you marked sensitive");
+            }
+            if evaluate(&read, tool, &args)?.decision == "ask" {
+                why.push("After outside content it would ask.".into());
+            }
+        }
+    }
+    Ok(json!({"decision": decision, "why": why, "bot": b.name, "tool": describe_tool(tool), "site": site}))
+}
+
 fn hint_off_key(tool: &str, site: Option<&str>) -> String {
     format!("rule_hint_off:{tool}:{}", site.unwrap_or(""))
 }

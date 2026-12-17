@@ -720,7 +720,7 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
           {local && !incognito && conv.data?.tainted && !pending && (
             <div className="guarded" role="status">
               <Icon name="shield" size={14} />
-              <span>{me.name} read outside content (a web page, a file, a tool’s result) in this conversation, so anything that changes your memory or data asks you first.</span>
+              <span>{me.name} read outside content (a web page, a file, a tool’s result) in this conversation, so what changes your memory or data asks you first, unless you chose Always for it or set {me.name} to “Don’t ask me first”.</span>
               <button className="btn btn-sm btn-ghost" onClick={startFresh} title="Start a fresh conversation. Memories are kept.">Start fresh</button>
             </div>
           )}

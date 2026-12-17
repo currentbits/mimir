@@ -5,7 +5,7 @@ import { openLink } from '../markdown'
 import { ask, tell, Empty, Group, Icon, Row, Segmented, Switch } from '../ui'
 import { SignInChatGPT, SignInGrok, ConnectOpenRouter, SignInBrowser } from './accounts'
 import { useLoad, Bots, SECRETS_AT, LOCAL } from '../shared'
-import type { Bot, ComputerStatus, Chat, Account, ToolServer } from '../types'
+import type { Bot, ComputerStatus, Chat, Account, ToolServer, Grant, Preview } from '../types'
 import { DIRECTORY, type Listed } from '../directory'
 
 type VaultEntry = { name: string; domains: string[]; bot?: number; totp?: boolean }
@@ -22,6 +22,8 @@ const SETTING_WORDS: Record<string, string> = {
   'Daily digest': 'quiet hours notifications summary weekly review do not disturb',
   'Limits': 'cap budget tokens cost usage limit plan subscription quota five hour weekly cheaper model haiku',
   'Permissions': 'allow ask deny approve rules tools safety always',
+  'Active access': 'grant grants revoke always allow task 24 hours expire exceptions don\'t ask me first hands off',
+  'What would happen?': 'preview simulate check test permission would ask allow deny outside content sensitive',
   'Main bot': 'main primary first contact coordinator team bots tidy',
   'Export folders': 'export copy files folder skills file_export',
   'Ask first rules': 'email domain outside recipient folder ask deny rule target',
@@ -150,6 +152,8 @@ export function SettingsView({ onComputer, find = '' }: { onComputer: () => void
         <ToolServerSettings onChange={toolsChanged} />
         </div>
         <div className="set-cat" data-cat="permissions">
+        <ActiveAccess key={'a' + tools} />
+        <AccessPreview key={'p' + tools} />
         <SensitiveSettings key={'s' + tools} />
         <Permissions key={tools} />
         <AskFirstRules />
@@ -1388,6 +1392,101 @@ function ExportFolders() {
         {pickHere && <button type="button" className="btn btn-sm btn-ghost" onClick={() => localInvoke<string | null>('pick_folder').then(p => { if (p) void save([...all, p]) }, e => setErr(String(e)))}>Choose…</button>}
         <button type="submit" className="btn btn-sm" disabled={!add.trim()}>Add</button>
       </form>
+    </Group>
+  )
+}
+
+/** Everything that lets a bot skip an ask, in one list with who it covers and until when, each one revocable:
+ *  grants (one bot, one chat, for a task or 24 hours), Always (every bot, no end), sites, and bots set to
+ *  “Don’t ask me first”. */
+function ActiveAccess() {
+  const botOf = useContext(Bots)
+  const grants = useLoad(() => invoke<Grant[]>('grants'), [], 30000)
+  const rules = useLoad(() => invoke<Rule[]>('rules'), [], 60000)
+  const sites = useLoad(() => invoke<{ tool: string; host: string; action: string }[]>('site_rules'), [], 60000)
+  const free = useLoad(() => invoke<number[]>('hands_off_bots'), [], 60000)
+  const chats = useLoad(() => invoke<Chat[]>('chats'), [], 60000)
+  const [err, setErr] = useState<string | null>(null)
+  const chatName = (id: number) => id === LOCAL ? 'the app chat' : chats.data?.find(c => c.chat_id === id)?.title ?? `chat ${id}`
+  const done = (p: Promise<unknown>, reload: () => unknown) => p.then(() => { setErr(null); reload() }, e => setErr(String(e)))
+  const live = (grants.data ?? []).filter(g => g.live)
+  const ended = (grants.data ?? []).filter(g => !g.live).slice(0, 5)
+  const always = (rules.data ?? []).filter(r => r.action === 'always')
+  const siteAlways = (sites.data ?? []).filter(r => r.action === 'always')
+  const offBots = free.data ?? []
+  const what = (tool: string, site: string | null) => `${toolLabel(tool)}${site ? ` on ${site}` : ''}`
+  const used = (g: Grant) => g.uses ? `used ${g.uses} ${g.uses === 1 ? 'time' : 'times'}, last ${ago(g.last_used!)}` : 'not used yet'
+  const nothing = !live.length && !always.length && !siteAlways.length && !offBots.length
+  return (
+    <Group title="Active access" note={err ?? 'What lets a bot go ahead without asking you, and who it covers. Revoking takes effect on the next step; anything after outside content still asks unless it says otherwise here.'}>
+      {nothing && <Row icon={<Icon name="shield" size={15} />} title="Nothing beyond your rules" desc="No bot has extra access: what asks is set under Permissions below." />}
+      {live.map(g => (
+        <Row key={'g' + g.id} icon={<Icon name="clock" size={15} />} title={`${botOf(g.bot_id).name}: ${what(g.tool, g.site)}`}
+          desc={`In ${chatName(g.chat_id)}, ${g.goal_id ? `until the goal “${g.goal ?? ''}” is done or paused` : `until ${fullTime(g.expires_at)}`} · ${used(g)} · outside content still asks`}>
+          <button className="btn btn-sm btn-ghost btn-danger" onClick={() => done(invoke('grant_revoke', { id: g.id }), grants.reload)}>Revoke</button>
+        </Row>
+      ))}
+      {always.map(r => (
+        <Row key={'a' + r.tool} icon={<Icon name="alert" size={15} />} title={`Every bot: ${toolLabel(r.tool)}`}
+          desc="Always: in every chat, with no end, not even after outside content. Your Ask first rules, commands and changes to your own files still ask.">
+          <button className="btn btn-sm btn-ghost btn-danger" onClick={() => done(invoke('set_rule', { tool: r.tool, action: 'ask' }), rules.reload)}>Back to ask</button>
+        </Row>
+      ))}
+      {siteAlways.map(r => (
+        <Row key={'s' + r.tool + r.host} icon={<Icon name="globe" size={15} />} title={`Every bot: ${what(r.tool, r.host)}`}
+          desc="Always on this site: every chat, no end, not even after outside content.">
+          <button className="btn btn-sm btn-ghost btn-danger" onClick={() => done(invoke('set_site_rule', { tool: r.tool, host: r.host, action: 'default' }), sites.reload)}>Remove</button>
+        </Row>
+      ))}
+      {offBots.map(id => (
+        <Row key={'b' + id} icon={<Icon name="user" size={15} />} title={`${botOf(id).name}: Don’t ask me first`}
+          desc="What would ask runs without a card, even after outside content. Your Ask first rules, commands, your own files, signing in and a guest’s chat still need you.">
+          <button className="btn btn-sm btn-ghost btn-danger" onClick={() => done(invoke('set_hands_off', { botId: id, on: false }), free.reload)}>Ask me again</button>
+        </Row>
+      ))}
+      {ended.length > 0 && <details className="inbox-raw" style={{ padding: '8px 16px 12px' }}>
+        <summary>Ended this week ({ended.length})</summary>
+        {ended.map(g => <div key={'e' + g.id} className="row-desc">{botOf(g.bot_id).name}: {what(g.tool, g.site)} in {chatName(g.chat_id)} · {used(g)}</div>)}
+      </details>}
+    </Group>
+  )
+}
+
+/** "What would happen?": pick a bot and an action; the gate's own evaluator says whether it would ask, and why.
+ *  Nothing runs. */
+function AccessPreview() {
+  const bots = useLoad(() => invoke<Bot[]>('bots'), []).data ?? []
+  const rules = useLoad(() => invoke<Rule[]>('rules'), [], 60000).data ?? []
+  const [f, setF] = useState({ bot: 0, tool: 'email_send', site: '', outside: false, sensitive: false })
+  const [out, setOut] = useState<Preview | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const bot = f.bot || bots[0]?.id || 0
+  const sited = ['web_fetch', 'computer_open', 'browser__browser_navigate'].includes(f.tool)
+  useEffect(() => {
+    if (!bot) return
+    let on = true
+    invoke<Preview>('access_preview', { botId: bot, tool: f.tool, site: sited && f.site.trim() ? f.site.trim() : null, outside: f.outside, sensitive: f.sensitive })
+      .then(p => { if (on) { setOut(p); setErr(null) } }, e => on && setErr(String(e)))
+    return () => { on = false }
+  }, [bot, f.tool, f.site, f.outside, f.sensitive, sited])
+  const label = { allow: 'Goes ahead without asking', ask: 'Asks you first', deny: 'Can’t do it' }
+  return (
+    <Group title="What would happen?" note="Check what a bot would do before it does it. This uses the same rules as a real step, and runs nothing. Rules about who an email is to or where a file goes depend on the real step.">
+      <Row title="Bot">
+        <select className="input" aria-label="Bot" value={bot} onChange={e => setF({ ...f, bot: Number(e.target.value) })}>{bots.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</select>
+      </Row>
+      <Row title="Does">
+        <select className="input" aria-label="Does" value={f.tool} onChange={e => setF({ ...f, tool: e.target.value })}>
+          {rules.map(r => <option key={r.tool} value={r.tool}>{r.tool.includes('__') ? `${r.tool.split('__')[0]}: ` : ''}{toolLabel(r.tool)}</option>)}
+        </select>
+      </Row>
+      {sited && <Row title="On site"><input className="input" aria-label="On site" placeholder="example.com" value={f.site} onChange={e => setF({ ...f, site: e.target.value })} /></Row>}
+      <Row title="After reading outside content" desc="A web page, a file, a message or a tool’s result"><Switch label="After reading outside content" checked={f.outside} onChange={v => setF({ ...f, outside: v })} /></Row>
+      <Row title="After reading a sensitive source" desc="One you marked under Sensitive sources"><Switch label="After reading a sensitive source" checked={f.sensitive} onChange={v => setF({ ...f, sensitive: v })} /></Row>
+      {err ? <p className="error" style={{ padding: '0 16px 12px' }}>{err}</p> : out && <div className={'preview-out preview-' + out.decision} role="status" aria-live="polite">
+        <b>{label[out.decision]}</b>
+        <ul>{out.why.map(w => <li key={w}>{w}</li>)}</ul>
+      </div>}
     </Group>
   )
 }

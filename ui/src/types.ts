@@ -38,7 +38,21 @@ export type Approval = { id: number; bot_id: number; chat_id: number; tool: stri
   /** A card whose text you can edit before it goes: its fields (subject and body editable; to, cc and account shown). */
   draft?: Record<string, string> | null
   /** shown:<where> once a card or the app showed it; failed:<error> (or shown:app; card failed:…) if its chat-app card couldn't be sent. */
-  delivery?: string | null }
+  delivery?: string | null
+  /** The chat's goal while it's on (For this task ends with it). */
+  goal_id?: number | null
+  /** How this may be answered here, least lasting first (the core's list; decide refuses anything else). */
+  choices?: Answer[] }
+
+/** once and deny always; run: anything like it until this reply ends; task: this bot, this chat, until its goal ends;
+ *  day: this bot, this chat, for 24 hours; always: every bot, every chat, no end. */
+export type Answer = 'once' | 'deny' | 'run' | 'task' | 'day' | 'always'
+
+/** Access you gave one bot for a while (Settings → Permissions → Active access). */
+export type Grant = { id: number; bot_id: number; chat_id: number; tool: string; site: string | null; goal_id: number | null; goal: string | null; expires_at: number; uses: number; last_used: number | null; created_at: number; live: boolean }
+
+/** What a bot would do with a tool, from the gate's own evaluator (nothing runs). */
+export type Preview = { decision: 'allow' | 'ask' | 'deny'; why: string[]; bot: string; tool: string; site: string | null }
 
 export type Busy = { bot_id: number; chat_id: number; trigger: string; step: string | null }
 
