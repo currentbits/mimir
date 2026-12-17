@@ -772,6 +772,12 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
         }
         "skill_view" => {
             let name = s(args, "name")?;
+            // Trying a proposed fix: its steps stand in for the skill's, in a rehearsal only (nothing is counted).
+            if let Some(p) = ctx.try_skill.filter(|_| ctx.rehearsing()).map(|id| ctx.db.skill_proposal(&scope, id)).transpose()?.flatten()
+                && p.name.eq_ignore_ascii_case(name.trim())
+            {
+                return Ok(format!("{}\n{}", p.name, skill_part(&p.body, args["section"].as_str())));
+            }
             match ctx.db.skills_active(&scope, ctx.bot_id)?.into_iter().find(|k| k.name.eq_ignore_ascii_case(name.trim())) {
                 Some(k) => {
                     // Each use is counted: how skills earn their keep, and which run to look at when one goes wrong.

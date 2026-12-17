@@ -239,6 +239,28 @@ pub fn is_api_chat(chat: i64) -> bool {
 }
 
 impl Host {
+
+    /// A routine or skill run as a rehearsal: anything that would change or send something only says what it would
+    /// do, and nothing lands in the chat. With `try_skill`, that proposal's steps stand in for its skill's.
+    async fn rehearse(&self, chat: i64, mut r: crate::db::Routine, try_skill: Option<i64>) -> Result<Value> {
+        r.delivery = "log".into();
+        r.prompt.push_str(
+            "\n\n[Rehearsal run: do this exactly as in a real run, calling your tools as you normally would. It's safe: Mimir \
+             catches every tool call that would change or send something and answers with what would have happened instead. \
+             Then reply with what you found and what you did.]",
+        );
+        let provider = self.provider(r.bot_id)?;
+        let mut ctx = ToolCtx::new(self.db.clone(), r.bot_id, chat);
+        ctx.rehearsal = true;
+        ctx.try_skill = try_skill;
+        let reply = boxed(|| turn(&provider, &ctx, Trigger::Routine(&r))).await?;
+        let run = self.db.runs(Some(chat), 20)?.into_iter().find(|x| x.trigger == "rehearsal" && x.bot_id == r.bot_id).map(|x| x.id);
+        let (would, looked) = match run {
+            Some(run) => self.db.rehearsal_steps(run)?,
+            None => (vec![], vec![]),
+        };
+        Ok(json!({"reply": reply, "would": would, "looked": looked}))
+    }
     pub fn new(db: Db, home: PathBuf, secrets: Arc<dyn SecretStore>, rt: tokio::runtime::Handle, mode: &'static str) -> Self {
         let _ = MODE.set(mode);
         // For the tools process this host spawns (mac.rs: the Mac's own apps only from the desktop app).
@@ -1457,51 +1479,43 @@ impl Host {
             // something (or ask you) only says what it would do. Nothing lands in the chat.
             "rehearse" => {
                 let chat: i64 = arg(a, "chat_id")?;
-                let mut r = match arg::<Option<i64>>(a, "routine_id")? {
+                let r = match arg::<Option<i64>>(a, "routine_id")? {
                     Some(id) => self.db.routines(chat)?.into_iter().find(|r| r.id == id).context("no such routine")?,
                     None => {
                         let (bot, skill): (i64, i64) = (arg(a, "bot_id")?, arg(a, "skill_id")?);
                         let k = self.db.skills_active(&format!("chat:{chat}"), bot)?.into_iter().find(|k| k.id == skill).context("no such skill for this bot")?;
                         let input = arg::<Option<String>>(a, "input")?.unwrap_or_default();
-                        crate::db::Routine {
-                            id: 0,
-                            bot_id: bot,
-                            chat_id: chat,
-                            cron: String::new(),
-                            prompt: format!("/{} {}", crate::skill_slug(&k.name), input.trim()),
-                            next_fire: 0,
-                            quiet: false,
-                            paused: false,
-                            delivery: String::new(),
-                            tainted: false,
-                            once: true,
-                            watch: String::new(),
-                            retries: 0,
-                            urgent: String::new(),
-                            ends: 0,
-                            followup: false,
-                            goal_held: false,
-                            for_goal: false,
-                            only_when: String::new(),
-                        }
+                        crate::db::Routine { prompt: format!("/{} {}", crate::skill_slug(&k.name), input.trim()), ..crate::db::Routine::rehearsal(bot, chat) }
                     }
                 };
-                r.delivery = "log".into();
-                r.prompt.push_str(
-                    "\n\n[Rehearsal run: do this exactly as in a real run, calling your tools as you normally would. It's safe: Mimir \
-                     catches every tool call that would change or send something and answers with what would have happened instead. \
-                     Then reply with what you found and what you did.]",
+                ok(self.rehearse(chat, r, None).await?)
+            }
+            // A proposed fix's evidence: the runs that read the skill, what was asked and how each went.
+            "skill_cases" => {
+                let chat: i64 = arg(a, "chat_id")?;
+                let scope = format!("chat:{chat}");
+                let p = self.db.skill_proposal(&scope, arg(a, "id")?)?.context("no such suggestion")?;
+                ok(self.db.skill_cases(&scope, p.bot_id, &p.name, 6)?)
+            }
+            // Try a proposed fix on a case, before and after: the same request rehearsed with the skill as it is
+            // (after=false) or with the fix's steps (after=true). Nothing is sent or changed either way.
+            "skill_try" => {
+                let chat: i64 = arg(a, "chat_id")?;
+                let scope = format!("chat:{chat}");
+                let p = self.db.skill_proposal(&scope, arg(a, "id")?)?.context("no such suggestion")?;
+                let after: bool = arg(a, "after")?;
+                let bot = if p.bot_id == 0 { arg::<Option<i64>>(a, "bot_id")?.unwrap_or(1) } else { p.bot_id };
+                if !after && !self.db.skills_active(&scope, bot)?.iter().any(|k| k.name.eq_ignore_ascii_case(&p.name)) {
+                    bail!("there's no current version of “{}” to compare with", p.name);
+                }
+                let input = arg::<Option<String>>(a, "input")?.unwrap_or_default();
+                let mut r = crate::db::Routine::rehearsal(bot, chat);
+                r.prompt = format!(
+                    "[The person asked you to use your skill \"{}\"{}.] Read it with skill_view first, then do it.",
+                    p.name.replace('"', ""),
+                    if input.trim().is_empty() { String::new() } else { format!(" for: {}", input.trim()) }
                 );
-                let provider = self.provider(r.bot_id)?;
-                let mut ctx = ToolCtx::new(self.db.clone(), r.bot_id, chat);
-                ctx.rehearsal = true;
-                let reply = boxed(|| turn(&provider, &ctx, Trigger::Routine(&r))).await?;
-                let run = self.db.runs(Some(chat), 20)?.into_iter().find(|x| x.trigger == "rehearsal" && x.bot_id == r.bot_id).map(|x| x.id);
-                let (would, looked) = match run {
-                    Some(run) => self.db.rehearsal_steps(run)?,
-                    None => (vec![], vec![]),
-                };
-                ok(json!({"reply": reply, "would": would, "looked": looked}))
+                ok(self.rehearse(chat, r, after.then_some(p.id)).await?)
             }
             // A photo pasted or dropped into the chat: base64 in, a path under <home>/media out.
             // A PDF, Word, Excel or text file dropped into the app's chat: its text, wrapped for the bot as outside

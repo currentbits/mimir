@@ -42,6 +42,12 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 - **Only when…:** one line of your own ("the price is below $80"); the routine stays silent when it doesn't hold. A rule
   with a number is tried against the routine's last 20 results first, so you see what would have come through.
 
+### Skills
+- **Try a fix before you accept it:** a fix card rehearses a past request (or one you type) with the skill as it is and
+  with the fix, side by side. Nothing is sent or changed, and an unaccepted fix never drives a real run.
+- **More leeway is flagged:** a fix or merge that adds "without asking"-style words or a new website says so, and that
+  a skill can't change what the bot may do.
+
 ### Trackers
 - **Your ticks stay:** an item you ticked on a pinned card stays ticked when the bot or a routine writes the card
   again, until you untick it or ask the bot to clear them.

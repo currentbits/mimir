@@ -108,6 +108,20 @@ court, and you corrected it"). It can only patch text that's in the skill, never
 tool's result) are never used for fixes: a page could steer a run wrong on purpose so its "fix" carries the page's
 instructions, and a planted step is hard to spot on a card.
 
+**Try a fix before you accept it.** A fix card has *Try it on a case…*. It lists the recent runs that read the skill
+(what was asked, and a red dot where something went wrong); pick one or type a request, and **Try before and after**
+rehearses it twice, once with the skill as it is and once with the fix, side by side: what each would do and say.
+Both are [rehearsals](routines.md#rehearse-before-it-runs-for-real), so nothing is sent or changed, and the fix's steps
+are used only there: a fix you haven't accepted never drives a real run. Each try is two AI turns, so it only runs
+when you press it.
+
+**A skill can't give permission.** What a bot may do is decided by its tools, your rules and the asks
+([Tools and safety](tools-and-safety.md)), which never read skills. So a fix (or a merge) whose new text reads like
+more leeway is flagged on its card: words like "without asking", "don't confirm" or "auto-approve", and any website
+the skill didn't go to before ("Warning: this fix adds “without asking”, “shop.example”. A skill can't change what
+the bot may do: it still asks wherever it asked before."). A fix that drops a rule ("never", "only", "always",
+"unless", "don't", "must") is flagged the same way.
+
 **Upkeep, once a week.** So skills and memory don't pile up:
 - a skill nobody has used in 60 days gets a **Retire** card (**Keep it** dismisses the card for 90 days). Retired and
   removed skills stay under *retired or removed skills* for 180 days, with **Bring back**;

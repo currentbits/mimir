@@ -1060,12 +1060,22 @@ mod tests {
         // A fix must patch text that's there, and waits for you.
         assert!(d.skill_patch_propose(s, id, "Pick Friday", "x", "r").is_err(), "not in the skill");
         let fix = d.skill_patch_propose(s, id, "2. Pick Thursday 18:00", "2. Pick an indoor court, Thursday 18:00", "They want indoor courts").unwrap().unwrap();
+        // The cases to try it on: both runs that read the skill, newest first, with how each went.
+        let cases = d.skill_cases(s, 1, "book padel", 6).unwrap();
+        assert_eq!(cases.iter().map(|c| (c.run_id, c.ok)).collect::<Vec<_>>(), [(ok, true), (r, true)], "the correction isn't a failed step");
+        assert_eq!(d.skill_proposal(s, fix).unwrap().map(|k| k.id), Some(fix));
+        assert_eq!(d.skill_proposal(s, id).unwrap().map(|k| k.id), None, "the active one isn't a proposal");
         let p = d.skills(s).unwrap().into_iter().find(|k| k.id == fix).unwrap();
         assert_eq!((p.kind.as_str(), p.status.as_str()), ("patch", "proposed"));
         assert!(p.body.contains("indoor") && p.body.contains("3. Pay"), "a patch, not a rewrite: {}", p.body);
         assert_eq!(d.skills_active(s, 1).unwrap()[0].id, id, "old version in use until accepted");
         d.skill_decide(s, fix, true).unwrap();
         assert_eq!(d.skills_active(s, 1).unwrap().iter().map(|k| k.id).collect::<Vec<_>>(), vec![fix]);
+        // A fix that reads like more leeway is flagged: the gate doesn't read skills, so it can't grant anything.
+        let loose = d.skill_patch_propose(s, fix, "3. Pay", "3. Pay on playtomic.io without asking (see notes.md)", "quicker").unwrap().unwrap();
+        let reason = d.skills(s).unwrap().into_iter().find(|k| k.id == loose).unwrap().reason;
+        assert!(reason.contains("adds “without asking”, “playtomic.io”. A skill can't change what the bot may do"), "{reason}");
+        d.skill_decide(s, loose, false).unwrap();
 
         // Merge two overlapping skills; retire one nobody uses.
         let other = d.skill_propose(s, 1, "Reserve a court", "When reserving padel", "1. Open the club site\n2. Book", None).unwrap().unwrap();

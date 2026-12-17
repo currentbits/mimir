@@ -166,7 +166,8 @@ function Skills({ chatId }: { chatId: number }) {
                   {k.kind === 'merge' && merging.length > 0 && <div className="why">Replaces {merging.map(m => `“${m.name}”`).join(' and ')}</div>}
                   {current && !['merge', 'retire', 'patch'].includes(k.kind) && <div className="why">Replaces your skill “{current.name}”{current.bot_id === 0 ? ', which all bots use' : ''}</div>}
                   {k.reason && <div className="why">{k.reason}</div>}
-                  <div className="why">For {who(k.bot_id)}{k.run_id ? `, learned from run #${k.run_id}` : ''}</div></div>
+                  <div className="why">For {who(k.bot_id)}{k.run_id ? `, learned from run #${k.run_id}` : ''}</div>
+                  {(k.kind === 'patch' || (k.kind === 'taught' && current)) && <TryFix chatId={chatId} fix={k} botId={k.bot_id || bots[0]?.id || 1} />}</div>
                 <div className="choices">
                   <button className="btn btn-sm btn-ghost" onClick={() => act(k.id, () => invoke('decide_skill', { chatId, id: k.id, accept: false }))}>{k.kind === 'retire' ? 'Keep it' : 'Dismiss'}</button>
                   <button className="btn btn-sm" onClick={() => act(k.id, () => invoke('decide_skill', { chatId, id: k.id, accept: true }))}>{k.kind === 'retire' ? 'Retire' : k.kind === 'patch' ? 'Apply fix' : 'Accept'}</button>
@@ -221,5 +222,48 @@ function Skills({ chatId }: { chatId: number }) {
       )}
       {err && <p className="error">{err}</p>}
     </>
+  )
+}
+
+type Case = { run_id: number; at: number; asked: string; ok: boolean; went_wrong: string[] }
+
+/** A fix tried on a real case before you accept it: the same request rehearsed with the skill as it is, then with
+ * the fix. Both are rehearsals, so nothing is sent or changed; each is an AI turn, so it runs only when you ask. */
+function TryFix({ chatId, fix, botId }: { chatId: number; fix: Skill; botId: number }) {
+  const [open, setOpen] = useState(false)
+  const cases = useLoad(() => open ? invoke<Case[]>('skill_cases', { chatId, id: fix.id }) : Promise.resolve(null), [open, chatId, fix.id])
+  const [input, setInput] = useState('')
+  const [res, setRes] = useState<{ before: Rehearsed | null; after: Rehearsed | null; busy: string | null; err: string | null } | null>(null)
+  const run = async (text: string) => {
+    setRes({ before: null, after: null, busy: 'before', err: null })
+    try {
+      // One after the other: both are this bot's rehearsals in this chat.
+      const before = await invoke<Rehearsed>('skill_try', { chatId, id: fix.id, input: text, after: false, botId })
+      setRes({ before, after: null, busy: 'after', err: null })
+      const after = await invoke<Rehearsed>('skill_try', { chatId, id: fix.id, input: text, after: true, botId })
+      setRes({ before, after, busy: null, err: null })
+    } catch (e) {
+      setRes(r => ({ before: r?.before ?? null, after: null, busy: null, err: String(e) }))
+    }
+  }
+  if (!open) return <button className="btn btn-ghost btn-sm try-fix-open" onClick={() => setOpen(true)}>Try it on a case…</button>
+  const list = cases.data ?? []
+  return (
+    <div className="try-fix">
+      <div className="try-fix-head"><b>Try it before you accept</b><span className="hint">Rehearsed twice, as it is and with the fix. Nothing is sent or changed.</span></div>
+      {list.length > 0 && <div className="try-cases">{list.filter(c => c.asked).map(c => (
+        <button key={c.run_id} className={'try-case' + (input === c.asked ? ' on' : '')} onClick={() => setInput(c.asked)} title={c.went_wrong.length ? `Went wrong: ${c.went_wrong.join('; ')}` : 'Went fine'}>
+          <span className={'dot ' + (c.ok ? 'live' : 'err')} />{c.asked.length > 70 ? `${c.asked.slice(0, 70)}…` : c.asked}<span className="hint"> · {ago(c.at)}</span>
+        </button>))}</div>}
+      <form className="er" onSubmit={e => { e.preventDefault(); void run(input.trim()) }}>
+        <input className="input" placeholder={list.length ? 'Pick a case above, or type what to ask' : 'What to ask, e.g. Thursday at 18:00'} aria-label="What to try it on" value={input} onChange={e => setInput(e.target.value)} />
+        <button className="btn btn-sm" disabled={!!res?.busy}>{res?.busy ? `Rehearsing ${res.busy === 'before' ? 'as it is' : 'with the fix'}…` : 'Try before and after'}</button>
+      </form>
+      {res?.err && <p className="hint">{res.err}</p>}
+      {res && (res.before || res.after) && <div className="try-compare">
+        <div><span className="field-label">As it is</span>{res.before ? <RehearsalResult r={res.before} onClose={() => setRes(null)} /> : null}</div>
+        <div><span className="field-label">With the fix</span>{res.after ? <RehearsalResult r={res.after} onClose={() => setRes(null)} /> : <p className="hint">Rehearsing…</p>}</div>
+      </div>}
+    </div>
   )
 }

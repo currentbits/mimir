@@ -159,6 +159,13 @@ fn fresh_id(c: &rusqlite::Connection, id: i64) -> Result<()> {
 }
 const NEW_ID: &str = "(SELECT max(coalesce((SELECT max(id) FROM routines), 0), coalesce((SELECT max(routine_id) FROM runs), 0)) + 1)";
 
+impl Routine {
+    /// Not a stored routine: what a rehearsal runs as (a one-off, results only in the run log).
+    pub fn rehearsal(bot: i64, chat: i64) -> Self {
+        Routine { id: 0, bot_id: bot, chat_id: chat, cron: String::new(), prompt: String::new(), next_fire: 0, quiet: false, paused: false, delivery: String::new(), tainted: false, once: true, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false, only_when: String::new() }
+    }
+}
+
 impl Db {
     // ---------- routines ----------
 

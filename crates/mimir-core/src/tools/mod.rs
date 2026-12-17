@@ -60,6 +60,9 @@ pub struct ToolCtx {
     pub unattended: bool,
     /// A rehearsal: anything that would change or send something, or ask the person, only says what it would do.
     pub rehearsal: bool,
+    /// A rehearsal of a proposed fix: skill_view gives this proposal's steps for its skill (only while rehearsing,
+    /// so steps you haven't accepted never drive a real run).
+    pub try_skill: Option<i64>,
     /// Images the person sent with this message (saved under <home>/media). Host-side only.
     pub images: Vec<std::path::PathBuf>,
     /// A reply to someone other than you: whose daily allowance it counts against (`Db::allowance_person`).
@@ -101,6 +104,7 @@ impl ToolCtx {
             sticky: false,
             unattended: false,
             rehearsal: false,
+            try_skill: None,
             images: vec![],
             person: None,
             ext: Arc::default(),
@@ -241,6 +245,9 @@ impl ToolCtx {
         }
         if self.rehearsal {
             a.push("--rehearsal".into());
+        }
+        if let Some(k) = self.try_skill.filter(|_| self.rehearsal) {
+            a.extend(["--try-skill".into(), k.to_string()]);
         }
         a
     }
@@ -2064,6 +2071,27 @@ mod tests {
         assert!(call(&bare, "memory_store", &json!({"type": "knowledge", "title": "Gym", "body": "Mondays", "source": "x"})).await.unwrap().starts_with("REHEARSAL"));
         let from_args = crate::mcp::ctx_from_args(db.clone(), &ctx.mcp_args()).unwrap();
         assert!(from_args.rehearsal);
+    }
+
+    #[tokio::test]
+    async fn a_proposed_fix_is_only_tried_in_a_rehearsal() {
+        let p = std::env::temp_dir().join(format!("mimir-try-skill-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let id = db.skill_propose("chat:9", 1, "Book padel", "When booking padel", "1. Open the club site\n2. Pick Thursday 18:00", None).unwrap().unwrap();
+        db.skill_decide("chat:9", id, true).unwrap();
+        let fix = db.skill_patch_propose("chat:9", id, "2. Pick Thursday 18:00", "2. Pick an indoor court, Thursday 18:00", "indoor").unwrap().unwrap();
+        let mut ctx = ToolCtx::new(db.clone(), 1, 9);
+        ctx.try_skill = Some(fix);
+        assert!(!call(&ctx, "skill_view", &json!({"name": "Book padel"})).await.unwrap().contains("indoor"), "not a rehearsal: the skill as it is");
+        assert!(!ctx.mcp_args().contains(&"--try-skill".to_string()));
+        ctx.rehearsal = true;
+        assert!(call(&ctx, "skill_view", &json!({"name": "book padel"})).await.unwrap().contains("indoor court"), "the fix's steps");
+        assert!(ctx.mcp_args().windows(2).any(|w| w[0] == "--try-skill" && w[1] == fix.to_string()));
+        assert!(!call(&ctx, "skill_view", &json!({"name": "Other"})).await.unwrap().contains("indoor"));
+        db.skill_decide("chat:9", fix, false).unwrap();
+        assert!(!call(&ctx, "skill_view", &json!({"name": "Book padel"})).await.unwrap().contains("indoor"), "dismissed: gone");
+        let _ = std::fs::remove_file(&p);
     }
 
     #[tokio::test]
