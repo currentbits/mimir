@@ -408,6 +408,9 @@ pub struct FileRoutine {
     /// When it stops (unix seconds; 0 = never).
     #[serde(default)]
     pub ends: i64,
+    /// Only tell me when …
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub only_when: String,
 }
 
 /// A URL without what could be a credential: the `user:password@` and the query (where a key would sit). One that
@@ -437,8 +440,8 @@ pub fn export_bot(db: &Db, id: i64) -> Result<BotFile> {
     let routines = db
         .routines_of(id)?
         .into_iter()
-        .filter(|r| !secret(&r.prompt) && !secret(&r.urgent))
-        .map(|r| FileRoutine { cron: r.cron, prompt: r.prompt, quiet: r.quiet, watch: if r.watch == "mail" { r.watch } else if r.watch.is_empty() { String::new() } else { bare_url(&r.watch) }, delivery: r.delivery, urgent: r.urgent, ends: r.ends })
+        .filter(|r| !secret(&r.prompt) && !secret(&r.urgent) && !secret(&r.only_when))
+        .map(|r| FileRoutine { cron: r.cron, prompt: r.prompt, quiet: r.quiet, watch: if r.watch == "mail" { r.watch } else if r.watch.is_empty() { String::new() } else { bare_url(&r.watch) }, delivery: r.delivery, urgent: r.urgent, ends: r.ends, only_when: r.only_when })
         .collect();
     let rules = crate::tools::all_specs(db).into_iter().filter(|(t, ..)| b.allows(t)).filter_map(|(t, ..)| Some((t.clone(), db.rule(&t).ok()??))).collect();
     let uses = |s: &str| b.allows(&format!("{s}__*")) || crate::ext::cached_tools(db, s).iter().any(|t| b.allows(&format!("{s}__{}", t.name)));
@@ -499,6 +502,9 @@ fn routine_settings(r: &FileRoutine) -> String {
         "log" => v.push("only in the run log".into()),
         "card" => v.push("on a pinned card".into()),
         _ => {}
+    }
+    if !r.only_when.is_empty() {
+        v.push(format!("only tells you when: {}", r.only_when));
     }
     if !r.urgent.is_empty() {
         v.push(format!("comes through right away when: {}", r.urgent));
@@ -618,7 +624,7 @@ pub fn preview(db: &Db, text: &str, duplicate_of: Option<i64>) -> Result<Preview
     Ok(Preview {
         name: free_name(db, &f.name)?,
         skills: f.skills.iter().map(|k| Item { title: k.name.clone(), text: k.description.clone(), body: k.body.clone(), flags: flags(&format!("{}\n{}", k.description, k.body)) }).collect(),
-        routines: f.routines.iter().map(|r| Item { title: r.cron.clone(), text: r.prompt.clone(), body: routine_settings(r), flags: flags(&format!("{}\n{}", r.prompt, r.urgent)) }).collect(),
+        routines: f.routines.iter().map(|r| Item { title: r.cron.clone(), text: r.prompt.clone(), body: routine_settings(r), flags: flags(&format!("{}\n{}\n{}", r.prompt, r.urgent, r.only_when)) }).collect(),
         look: f.look,
         role: f.role,
         provider: f.provider,
@@ -638,6 +644,7 @@ fn routine_set_all(db: &Db, chat: i64, id: i64, r: &FileRoutine) -> Result<bool>
         db.routine_set_delivery(chat, id, &r.delivery)?;
     }
     db.routine_set_urgent(chat, id, &r.urgent)?;
+    db.routine_set_only_when(chat, id, &r.only_when)?;
     db.routine_set_ends(chat, id, r.ends)
 }
 

@@ -9,6 +9,9 @@ type MeetingLine = { ts: number; who: string; text: string }
 
 type MeetingStatus = { recording: boolean; started_at: number; lines: MeetingLine[]; sources: string[]; pending: number; error?: string | null; warning?: string | null; mic_warning?: string | null; preparing?: string | null; meeting_id?: number | null }
 
+/** An action item or promise read out of the summary, and what you chose for it (kept per meeting). */
+type Commitment = { key: string; text: string; who: string; mine: boolean; chose: '' | 'mine' | 'theirs' | 'ignore'; routine_id: number | null; bot_id: number | null }
+
 type MeetingRow = { id: number; title: string; started_at: number; ended_at: number; words: number; notes: string; speakers?: Record<string, string>; summary?: string }
 
 /** "You", a name the person gave, "Speaker 2" once voices are told apart, else "Others". */
@@ -179,7 +182,7 @@ function Transcript({ lines, start, names, onName }: { lines: MeetingLine[]; sta
 const meetingTitle = (m: Pick<MeetingRow, 'title' | 'started_at'>) => m.title || `Meeting, ${new Date(m.started_at * 1000).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}`
 
 function SavedMeeting({ m, open, toggle, bots, onSent, onChange }: { m: MeetingRow; open: boolean; toggle: () => void; bots: Bot[]; onSent: (bot: number) => void; onChange: () => void }) {
-  const detail = useLoad(() => open ? localInvoke<{ lines: MeetingLine[] }>('meeting', { action: 'get', id: m.id }) : Promise.resolve(null), [open, m.id], 60000)
+  const detail = useLoad(() => open ? localInvoke<{ lines: MeetingLine[]; commitments: Commitment[] }>('meeting', { action: 'get', id: m.id }) : Promise.resolve(null), [open, m.id, m.summary], 60000)
   const [title, setTitle] = useState(m.title)
   const [jotted, setJotted] = useState(m.notes ?? '')
   const rename = () => { if (title.trim() !== m.title) localInvoke('meeting', { action: 'rename', id: m.id, title: title.trim() }).then(onChange, e => setNote(String(e))) }
@@ -190,7 +193,7 @@ function SavedMeeting({ m, open, toggle, bots, onSent, onChange }: { m: MeetingR
     // What you wrote is yours; the transcript (and the invite's title) are other people's words, so they go as an
     // attached file: outside content, which the bot reads but doesn't take orders from.
     const said = `Summarise my meeting from ${new Date(m.started_at * 1000).toLocaleString()} (${mmss(m.ended_at - m.started_at)} long), attached: `
-      + 'decisions, action items with who owns them, and anything I promised.'
+      + 'decisions; action items as a list under “Action items”, one per line as “Name: what”; and what I promised, as a list under “I promised”.'
       + (jotted.trim() ? `\n\nMy notes during the call (what mattered to me; build around them):\n${jotted.trim()}` : '')
     const transcript = `Meeting: ${title.trim() || meetingTitle(m)}\n\n${transcriptText(lines, m.started_at, m.speakers)}`
     // Base64 in pieces: one call over an hour's transcript would overflow the stack.
@@ -216,6 +219,7 @@ function SavedMeeting({ m, open, toggle, bots, onSent, onChange }: { m: MeetingR
         <input className="input" style={{ marginTop: 10 }} placeholder="Name it, e.g. Weekly standup" aria-label="Meeting title" value={title}
           onChange={e => setTitle(e.target.value)} onBlur={rename} onKeyDown={e => e.key === 'Enter' && e.currentTarget.blur()} autoFocus={!m.title} />
         {m.summary && <div className="meeting-summary selectable"><Markdown text={m.summary} /></div>}
+        {!!detail.data?.commitments.length && <Commitments m={m} items={detail.data.commitments} bot={bot} bots={bots} onChange={detail.reload} />}
         <textarea className="input meeting-notes" placeholder="Your notes (what mattered to you)" aria-label="Your notes" value={jotted} rows={Math.min(8, Math.max(2, jotted.split('\n').length))}
           onChange={e => setJotted(e.target.value)} onBlur={() => { if (jotted !== m.notes) localInvoke('meeting', { action: 'notes', id: m.id, notes: jotted }).then(onChange, e => setNote(String(e))) }} />
         {lines.length ? <Transcript lines={lines} start={m.started_at} names={m.speakers} onName={key => {
@@ -233,5 +237,87 @@ function SavedMeeting({ m, open, toggle, bots, onSent, onChange }: { m: MeetingR
         {note && <p className="hint">{note}</p>}
       </>}
     </article>
+  )
+}
+
+/** 9:00 tomorrow, or `days` from now: when a reminder or a check comes. */
+const morning = (days: number) => {
+  const d = new Date()
+  d.setDate(d.getDate() + days)
+  d.setHours(9, 0, 0, 0)
+  return Math.floor(d.getTime() / 1000)
+}
+
+const when = (at: number) => new Date(at * 1000).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })
+
+/** What was promised in the meeting: each one tracked as yours (a reminder), theirs (the bot checks on it), or
+ * ignored. Chosen once per meeting, so opening it again (or summarising again) never makes a second reminder. */
+function Commitments({ m, items, bot, bots, onChange }: { m: MeetingRow; items: Commitment[]; bot: number; bots: Bot[]; onChange: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const [made, setMade] = useState<Record<string, number>>({})
+  const choose = (c: Commitment, chose: string, extra: Record<string, unknown> = {}) =>
+    localInvoke<boolean>('meeting', { action: 'choose', id: m.id, key: c.key, chose, ...extra })
+  const track = async (c: Commitment, kind: 'mine' | 'theirs' | 'ignore') => {
+    setBusy(c.key)
+    setNote(null)
+    try {
+      // Kept first: a second click (or another window) finds it taken and makes nothing.
+      if (!await choose(c, kind)) return
+      if (kind !== 'ignore') {
+        const at = kind === 'mine' ? morning(1) : morning(3)
+        try {
+          const r = await invoke<{ id: number }>('track', { botId: bot, kind, text: c.text, who: c.who, meeting: meetingTitle(m), at })
+          await choose(c, kind, { routineId: r.id, botId: bot })
+          setMade(x => ({ ...x, [c.key]: at }))
+        } catch (e) {
+          await choose(c, '').catch(() => {})
+          throw e
+        }
+      }
+    } catch (e) {
+      setNote(String(e))
+    } finally {
+      setBusy(null)
+      onChange()
+    }
+  }
+  const undo = async (c: Commitment) => {
+    setBusy(c.key)
+    try {
+      if (c.routine_id) await invoke('delete_routine', { chatId: LOCAL, id: c.routine_id }).catch(() => {})
+      await choose(c, '')
+    } catch (e) {
+      setNote(String(e))
+    } finally {
+      setBusy(null)
+      onChange()
+    }
+  }
+  const botName = (id: number | null) => bots.find(b => b.id === id)?.name ?? 'your bot'
+  const open = items.filter(c => !c.chose).length
+  return (
+    <section className="commitments">
+      <div className="commitments-head"><strong>What was promised</strong><span className="hint">{open ? `${open} to sort` : 'All sorted'}</span></div>
+      {items.map(c => (
+        <div key={c.key} className={'commitment' + (c.chose ? ' done' : '')}>
+          <div className="commitment-text">
+            <span>{c.text}</span>
+            <span className="hint">{c.mine ? 'You' : c.who || 'Not said who'}</span>
+          </div>
+          {c.chose ? <div className="commitment-ctl">
+            <span className="hint">{c.chose === 'ignore' ? 'Ignored'
+              : c.chose === 'mine' ? `${botName(c.bot_id)} reminds you${made[c.key] ? ` ${when(made[c.key])}` : ''}`
+              : `${botName(c.bot_id)} checks on it${made[c.key] ? ` ${when(made[c.key])}` : ''}`}</span>
+            <button className="btn btn-ghost btn-sm" disabled={busy === c.key} onClick={() => undo(c)}>Undo</button>
+          </div> : <div className="commitment-ctl">
+            <button className={'btn btn-sm ' + (c.mine ? 'btn-primary' : 'btn-ghost')} disabled={!!busy} title="A reminder for you, tomorrow at 9:00" onClick={() => track(c, 'mine')}>Track mine</button>
+            <button className={'btn btn-sm ' + (!c.mine && c.who ? 'btn-primary' : 'btn-ghost')} disabled={!!busy} title="The bot checks whether it was done, in 3 days, and offers a nudge you can send" onClick={() => track(c, 'theirs')}>Wait for them</button>
+            <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => track(c, 'ignore')}>Ignore</button>
+          </div>}
+        </div>
+      ))}
+      {note && <p className="hint">{note}</p>}
+    </section>
   )
 }

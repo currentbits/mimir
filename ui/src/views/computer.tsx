@@ -97,3 +97,38 @@ export function ComputerView({ bots, chats, chatName }: { bots: Bot[]; chats: Ch
     </>
   )
 }
+
+export type ComputerNow = { state: 'using' | 'waiting' | 'you' | 'signin'; site?: string | null; holder?: string }
+
+/** In the chat, while its bot works: what it's doing with the computer, with Watch (the screen, here) and Take over
+ * (the Computer sheet, where your clicks and typing go to it). Nothing to watch while it's signing in. */
+export function ComputerStrip({ now, botName }: { now: ComputerNow; botName: string }) {
+  const [watch, setWatch] = useState(false)
+  const [shot, setShot] = useState<string | null>(null)
+  useEffect(() => {
+    if (!watch || now.state !== 'using') return
+    let live = true
+    const tick = () => invoke<{ image: string }>('computer_screen')
+      .then(s => { if (live) setShot(s.image) }, () => {})
+      .finally(() => { if (live) setTimeout(tick, 1000) })
+    tick()
+    return () => { live = false }
+  }, [watch, now.state])
+  const takeOver = () => { location.hash = ''; location.hash = '#computer' }
+  return (
+    <div className="computer-strip" role="status">
+      <div className="computer-strip-row">
+        <Icon name="laptop" size={13} />
+        {now.state === 'using' ? <><span><b>{botName}</b> is using the computer{now.site ? <> on <b>{now.site}</b></> : null}</span>
+          <span className="grow" />
+          <button className="btn btn-ghost btn-sm" aria-expanded={watch} onClick={() => setWatch(w => !w)}>{watch ? 'Hide' : 'Watch'}</button>
+          <button className="btn btn-ghost btn-sm" onClick={takeOver}>Take over</button></>
+        : now.state === 'waiting' ? <span>Waiting for the computer: {now.holder ?? 'another bot'} is using it</span>
+        : now.state === 'you' ? <><span>You have the computer. {botName} waits until you give it back.</span><span className="grow" />
+          <button className="btn btn-ghost btn-sm" onClick={() => invoke('computer_release').catch(() => {})}>Give back</button></>
+        : <span>{botName} is signing in on the computer. Nothing to watch while a password is typed.</span>}
+      </div>
+      {watch && now.state === 'using' && (shot ? <img className="computer-strip-shot" src={`data:image/jpeg;base64,${shot}`} alt={`The computer's screen, as ${botName} uses it`} /> : <p className="hint">Loading the screen…</p>)}
+    </div>
+  )
+}

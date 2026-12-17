@@ -1038,6 +1038,13 @@ fn num_ctx(params: &str) -> Option<u64> {
 
 impl Provider {
     /// One tiny real round-trip, for "Test" buttons. Returns (reply, seconds).
+    /// One reply with tools off and nothing remembered: a sample result before anything is connected.
+    pub async fn once(&self, db: &crate::db::Db, system: &str, message: &str) -> Result<String> {
+        let mut ctx = ToolCtx::new(db.clone(), 1, crate::host::LOCAL_CHAT);
+        ctx.tools_off = true;
+        Ok(self.run(&ctx, system, &[], message, None).await?.text.trim().to_string())
+    }
+
     pub async fn check(&self, db: &crate::db::Db) -> Result<(String, f64)> {
         let mut ctx = ToolCtx::new(db.clone(), 1, crate::host::LOCAL_CHAT);
         ctx.tools_off = true;

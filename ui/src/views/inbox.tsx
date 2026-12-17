@@ -2,8 +2,10 @@ import { useContext, useEffect, useState } from 'react'
 import { invoke } from '../api'
 import { ago, ahead, fullTime, IDLE } from '../format'
 import { Markdown, openLink } from '../markdown'
-import { ask, tell, Avatar, Empty, Icon, Row } from '../ui'
+import { ask, tell, Avatar, Empty, Icon, Row, Segmented } from '../ui'
 import { RUN_TITLE } from './activity'
+import { closeGoal } from './cards'
+import { FollowingView } from './following'
 import { toolLabel } from './settings'
 import { Bots, INCOGNITO } from '../shared'
 import type { Approval, Chat, Hold, Inbox, Run, Tab } from '../types'
@@ -53,12 +55,27 @@ const alwaysLabel = (a: Approval) => a.site ? `Always on ${a.site}` : a.kind ===
 
 /** Always means never asking, not even after outside content; in a guest's chat it's a plain allow (still guarded). */
 const neverAsks = (a: Approval) => a.kind !== 'guest'
-/** Asks only because of the tool's rule (not a guard): allowed a few times, the card offers Always first. */
-const plainAsk = (a: Approval) => !a.kind || a.kind === 'rule' || a.kind === 'guest'
 
-type Decide = (id: number, approve: boolean, always?: 'tool' | 'site' | 'run', more?: { edits?: Record<string, string>; reason?: string }) => void
+type Scope = 'run' | 'task' | 'day' | 'always'
+const LONGER: Scope[] = ['run', 'task', 'day', 'always']
 
-/** One approval: what it does, and Deny / Always / Allow once. Shared by the floating banner and the inbox. An email's
+/** What each longer-lasting answer covers, said before you pick it: who, where, until when, and what still asks. */
+function scopeWords(a: Approval, bot: string): Record<Scope, { label: string; desc: string }> {
+  const what = `${toolLabel(a.tool).toLowerCase()}${a.site ? ` on ${a.site}` : ''}`
+  const until = new Date((Math.floor(Date.now() / 1000) + 86400) * 1000).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })
+  return {
+    run: { label: 'Until this reply ends', desc: `This, and anything like it, while ${bot} finishes this reply.` },
+    task: { label: 'For this task', desc: `${bot} may ${what} in this chat without asking until the chat’s goal is done or paused. Other bots, other chats and anything after outside content still ask.` },
+    day: { label: 'For 24 hours', desc: `${bot} may ${what} in this chat without asking until ${until}. Other bots, other chats and anything after outside content still ask.` },
+    always: { label: alwaysLabel(a), desc: `Every bot, in every chat, with no end${neverAsks(a) ? ', not even after outside content' : ''}. Undo it in Settings → Permissions.` },
+  }
+}
+
+type Decide = (id: number, approve: boolean, always?: 'tool' | 'site' | Exclude<Scope, 'always'>, more?: { edits?: Record<string, string>; reason?: string }) => void
+
+/** One approval: what it does, and Deny / Allow for… / Allow once. Shared by the floating banner and the inbox.
+ *  Allow once is always the main button, however often you allowed this before: how often you said yes isn't a yes
+ *  for longer. The longer answers are the core's (`a.choices`), each said in full before you pick it. An email's
  *  subject and text can be edited first (who it's to can't); Deny can say why, for the bot. */
 function ApprovalCard({ a, where, leaving, decide, inline }: {
   a: Approval; where: string; leaving: boolean; decide: Decide; inline?: boolean
@@ -66,20 +83,22 @@ function ApprovalCard({ a, where, leaving, decide, inline }: {
   const botOf = useContext(Bots)
   const b = botOf(a.bot_id)
   const risk = approvalRisk(a)
-  // Allowed the same plain thing a few times already: offer to stop asking (never a nudge to drop a guard).
-  const learned = risk.always && plainAsk(a) && (a.allowed_before ?? 0) >= 2
+  const longer = LONGER.filter(s => a.choices ? a.choices.includes(s) : s === 'always' && risk.always)
   const [edits, setEdits] = useState<Record<string, string> | null>(null)
   const [why, setWhy] = useState<string | null>(null)
+  const [picking, setPicking] = useState(false)
   const d = a.draft
   // Only what changed goes back; approving sends what's on the card.
   const changed = edits && d ? Object.fromEntries(Object.entries(edits).filter(([k, v]) => v !== d[k])) : {}
-  const approve = (always?: 'tool' | 'site' | 'run') => decide(a.id, true, always, Object.keys(changed).length ? { edits: changed } : undefined)
+  const approve = (always?: 'tool' | 'site' | Exclude<Scope, 'always'>) => decide(a.id, true, always, Object.keys(changed).length ? { edits: changed } : undefined)
   // After outside content or a sensitive source, Always turns that guard off for the tool: said once, before it does.
   const always = async () => {
     if (['guarded', 'sensitive', 'unasked'].includes(a.kind ?? '') && !await ask(`${alwaysLabel(a)}? ${b.name} asked because ${a.kind === 'sensitive' ? 'it read from something you marked sensitive' : a.kind === 'unasked' ? 'this didn’t look like what you asked for' : 'it read a web page, file or message, which could be the one asking'}. From now on no bot asks before this, not even then. Change it in Settings → Permissions.`, 'Always allow', true)) return
     approve(a.site ? 'site' : 'tool')
   }
+  const pick = (s: Scope) => s === 'always' ? void always() : approve(s)
   const deny = () => decide(a.id, false, undefined, why?.trim() ? { reason: why.trim() } : undefined)
+  const words = scopeWords(a, b.name)
   return (
     <div className={'approval tone-' + risk.tone + (inline ? ' inline' : '') + (leaving ? ' leaving' : '')}>
       <Avatar id={b.id} name={b.name} size={32} mood="asking" />
@@ -91,9 +110,16 @@ function ApprovalCard({ a, where, leaving, decide, inline }: {
           <textarea className="textarea" aria-label="Text" rows={6} value={edits.body ?? ''} onChange={e => setEdits({ ...edits, body: e.target.value })} />
         </div> : <div className={'what selectable' + (a.kind === 'plan' ? ' plan' : '')}>{a.summary}</div>}
         <div className="risk"><Icon name={risk.icon} size={12} />{risk.label}</div>
-        {learned && <div className="learned">You've allowed this {a.allowed_before} times. Stop asking?</div>}
+        {a.kind === 'rule' && (a.allowed_before ?? 0) >= 2 && longer.length > 0 && <div className="learned">You’ve allowed this {a.allowed_before} times. To be asked less, pick how long under Allow for….</div>}
         {a.delivery?.includes('failed:') && <div className="parked">Its card couldn't be sent on {a.delivery.split('failed:')[1].split(':')[0]}, so answer it here.</div>}
         {a.parked && <div className="parked">From a routine. It runs when you approve; it waits {((w: string) => w.startsWith('in ') ? `for ${w.slice(3)}` : `until ${w}`)(ahead(a.expires_at))}.</div>}
+        {picking && why === null && <div className="scopes" role="group" aria-label="Allow for how long">
+          {longer.map(s => (
+            <button key={s} type="button" className={'scope' + (s === 'always' ? ' scope-always' : '')} onClick={() => pick(s)}>
+              <b>{words[s].label}</b><span>{words[s].desc}</span>
+            </button>
+          ))}
+        </div>}
       </div>
       {a.kind === 'signin' ? <div className="choices">
         <button className="btn" onClick={() => decide(a.id, false)}>Can’t now</button>
@@ -110,17 +136,8 @@ function ApprovalCard({ a, where, leaving, decide, inline }: {
       </form> : <div className="choices">
         <button className="btn" onClick={() => setWhy('')}>Deny…</button>
         {d && <button className="btn" onClick={() => setEdits(edits ? null : { subject: d.subject ?? '', body: d.body ?? '' })}>{edits ? 'Undo edits' : 'Edit'}</button>}
-        {risk.always && (
-          <button className={'btn' + (learned ? ' btn-primary' : '')} onClick={() => void always()}
-            title={`${a.site ? `Stop asking before this on ${a.site}` : `Stop asking before ${toolLabel(a.tool).toLowerCase()}`}${neverAsks(a) ? ', not even after outside content' : ''}. Change it in Settings → Permissions.`}>
-            {/* It allows the whole tool, not just this one call: say which. */}
-            {alwaysLabel(a)}
-          </button>
-        )}
-        {a.kind === 'rule' && !a.parked && (
-          <button className="btn" onClick={() => approve('run')} title="Allow this, and anything else like it while the bot finishes this reply.">All like this</button>
-        )}
-        <button className={'btn' + (learned ? '' : ' btn-primary')} onClick={() => approve()}>{a.kind === 'plan' ? 'Approve plan' : Object.keys(changed).length ? (a.tool === 'email_send' ? 'Send as edited' : 'Allow as edited') : 'Allow once'}</button>
+        {longer.length > 0 && <button className="btn" aria-expanded={picking} onClick={() => setPicking(!picking)}>{picking ? 'Back' : 'Allow for…'}</button>}
+        <button className="btn btn-primary" onClick={() => approve()}>{a.kind === 'plan' ? 'Approve plan' : Object.keys(changed).length ? (a.tool === 'email_send' ? 'Send as edited' : 'Allow as edited') : 'Allow once'}</button>
       </div>}
       {!a.parked && <Countdown until={a.expires_at} />}
     </div>
@@ -259,14 +276,26 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
   const gone = useLeave()
   const where = (id: number) => { const c = chats.find(x => x.chat_id === id); return id === INCOGNITO ? 'Incognito chat' : c ? chatName(c) : `chat ${id}` }
   const dismiss = (kind: 'run' | 'approval' | 'mail', id: number) => gone.leave(id, () => invoke('inbox_dismiss', { kind, id }).then(reload, e => { reload(); return tell(`Couldn't dismiss it: ${e}`) }))
+  // Needs you is what's waiting on you (the sidebar counts only that); Following and Finished are what every bot is
+  // on, and what it finished, for coming back after a while.
+  const [tab, setTab] = useState<'needs' | 'following' | 'finished'>('needs')
   if (!data) return null
+  const lead = { needs: 'What your bots are waiting on, and anything that stopped working.', following: 'Every goal and watch your bots are on: who is waiting, what changed, what happens next.', finished: 'What your bots finished in the last two weeks, and what it was closed on.' }[tab]
+  const head = (
+    <div className="page-head"><div><h1 className="display">{tab === 'needs' ? 'Needs you' : tab === 'following' ? 'Following' : 'Finished'}</h1>
+      <p className="lead">{lead}</p></div>
+      <Segmented size="sm" label="Show" value={tab} onChange={setTab} options={[{ id: 'needs', label: 'Needs you' }, { id: 'following', label: 'Following' }, { id: 'finished', label: 'Finished' }]} />
+    </div>
+  )
+  if (tab !== 'needs') return <div className="inbox">{head}<FollowingView tab={tab} openChat={openChat} /></div>
   if (!inboxCount(data) && !troubled.length) return (
-    <Empty icon="check" title="All clear">Nothing needs you right now. Approvals, runs that didn't work, bots that can't connect, memory suggestions and memories to confirm show up here.</Empty>
+    <div className="inbox">{head}
+      <Empty icon="check" title="All clear">Nothing needs you right now. Approvals, runs that didn't work, bots that can't connect, memory suggestions and memories to confirm show up here. What your bots are working on is under Following.</Empty>
+    </div>
   )
   return (
     <div className="inbox">
-      <div className="page-head"><div><h1 className="display">Needs you</h1>
-        <p className="lead">What your bots are waiting on, and anything that stopped working.</p></div></div>
+      {head}
       {data.damage && <>
         <div className="section-title" style={{ marginTop: 0 }}><h2>Your data</h2></div>
         <div className="group">
@@ -333,21 +362,28 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
         ))}</div>
       </>}
       {(data.rule_hints ?? []).length > 0 && <>
-        <div className="section-title"><h2>Stop asking?</h2></div>
+        <div className="section-title"><h2>Ask less?</h2></div>
         <div className="group">{data.rule_hints!.map(h => {
           const b = botOf(h.bot_id), key = `${h.tool}:${h.site ?? ''}`
-          const accept = () => (h.site ? invoke('set_site_rule', { tool: h.tool, host: h.site, action: 'always' }) : invoke('set_rule', { tool: h.tool, action: 'always' }))
+          const what = `“${toolLabel(h.tool)}”${h.site ? ` on ${h.site}` : ''}`
+          // A plain Allow, not Always: it stops the everyday ask, and still asks after a bot reads outside content.
+          // It's a rule for every bot, so that's said first.
+          const accept = async () => {
+            if (!await ask(`Allow ${what} without asking?\n\nThis is a rule for every bot in every chat, not only ${b.name}. After a bot reads a web page, a file or a message, it still asks, and your Ask first rules still apply. Undo it in Settings → Permissions.`, 'Allow without asking')) return
+            await (h.site ? invoke('set_site_rule', { tool: h.tool, host: h.site, action: 'allow' }) : invoke('set_rule', { tool: h.tool, action: 'allow' }))
+            reload()
+          }
           const dismiss = () => invoke('rule_hint_dismiss', { tool: h.tool, site: h.site })
           return (
             <div key={key} className="inbox-row">
               <Avatar id={b.id} name={b.name} size={28} still />
               <div className="inbox-main">
-                <div className="inbox-title">You allowed “{toolLabel(h.tool)}”{h.site ? ` on ${h.site}` : ''} {h.times} times. Always allow it?</div>
-                <div className="inbox-desc">Last asked by {b.name}, never denied in 30 days. For every bot, also after a bot reads outside content. Change it in Settings → Permissions.</div>
+                <div className="inbox-title">You allowed {what} {h.times} times in 30 days</div>
+                <div className="inbox-desc">Last asked by {b.name}, never denied. Allowing it would apply to every bot; after outside content it would still ask. For one bot or one task, use Allow for… on its next card instead.</div>
               </div>
               <div className="row-ctl">
-                <button className="btn btn-sm" onClick={() => accept().then(reload, e => tell(`Couldn't change the rule: ${e}`))}>Always allow</button>
-                <button className="btn btn-sm btn-ghost" onClick={() => dismiss().then(reload, e => tell(`Couldn't dismiss it: ${e}`))}>Dismiss</button>
+                <button className="btn btn-sm" onClick={() => accept().catch(e => tell(`Couldn't change the rule: ${e}`))}>Allow…</button>
+                <button className="btn btn-sm btn-ghost" onClick={() => dismiss().then(reload, e => tell(`Couldn't dismiss it: ${e}`))}>Keep asking</button>
               </div>
             </div>
           )
@@ -438,10 +474,15 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
             <div key={g.id} className="inbox-row">
               <Avatar id={b.id} name={b.name} size={28} still />
               <div className="inbox-main">
-                <div className="inbox-title">“{g.text}” {g.status === 'blocked' ? 'needs you' : 'is paused'}</div>
-                <div className="inbox-desc">{g.why ? `${g.why[0].toUpperCase()}${g.why.slice(1)}.` : ''} In {where(g.chat_id)}.{g.status === 'paused' ? ' Go on, and it gets the same budget again.' : ''}</div>
+                <div className="inbox-title">“{g.text}” {g.status === 'blocked' ? 'needs you' : g.status === 'review' ? 'is ready for your review' : 'is paused'}</div>
+                <div className="inbox-desc">{g.why ? `${g.status === 'review' ? `${b.name} says it’s done, but ` : ''}${g.status === 'review' ? g.why : g.why[0].toUpperCase() + g.why.slice(1)}.` : ''} In {where(g.chat_id)}.{g.status === 'paused' ? ' Go on, and it gets the same budget again.' : ''}{g.status === 'review' ? ' Its follow-ups keep checking until you close it.' : ''}</div>
+                {g.status === 'review' && g.evidence && <ul className="inbox-desc evidence">{g.evidence.split('\n').map(l => <li key={l}>{l}</li>)}</ul>}
               </div>
               <div className="row-ctl">
+                {g.status === 'review' && <>
+                  <button className="btn btn-sm" onClick={() => invoke('goal_status', { chatId: g.chat_id, status: 'active' }).then(reload, e => tell(`Couldn't send it back: ${e}`))}>Not yet</button>
+                  <button className="btn btn-sm btn-primary" onClick={() => closeGoal(g.chat_id, g).then(reload, e => tell(`Couldn't mark it done: ${e}`))}>It’s done</button>
+                </>}
                 {g.status === 'paused' && <button className="btn btn-sm" onClick={() => invoke('goal_status', { chatId: g.chat_id, status: 'active' }).then(reload, e => tell(`Couldn't let it go on: ${e}`))}>Go on</button>}
                 <button className="btn btn-sm btn-ghost" onClick={() => openChat(g.chat_id, 'chat')}>Open the chat</button>
               </div>

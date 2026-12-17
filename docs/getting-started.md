@@ -70,6 +70,11 @@ them on one card: a new bot from a template for each job that has one (with its 
 library. Untick what you don't want; nothing on it is set up until you press **Set them up and start**, and you can
 change or remove any of it later. A suggestion that needs something not connected yet (your email, say) says so.
 
+**See a sample first** on that card shows what you'd get before you connect anything: the AI account you picked writes
+one (a morning briefing, an email triage, meeting prep…) from a made-up day for an example person. Nothing of yours is
+read, and its tools are off. With more than one job picked, switch between their samples. Once your email or calendar
+is connected, the real thing is built from yours.
+
 ## 4. Your first bot
 
 Next, name your first bot and, if you like, say what it should focus on: its **role** ("You're my research

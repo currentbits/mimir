@@ -2,7 +2,7 @@
 //! scheduler + approval cards. Shared by the CLI (`mimir serve`) and the desktop app, which
 //! aborts/respawns it on settings change.
 
-use crate::db::{Approval, Db};
+use crate::db::{Approval, Db, Surface};
 use crate::say::{tr, trf};
 use crate::{Trigger, discord::Discord, imessage::IMessage, provider::Provider, signal::Signal, slack::Slack, telegram::Tg, tools::ToolCtx, turn, whatsapp::WhatsApp};
 use anyhow::Result;
@@ -421,14 +421,15 @@ fn branch_point(db: &Db, bot: i64, conv: i64, text: &str) -> Option<(i64, String
     db.messages_of(conv, Some(bot), None, 0, 200).ok()?.into_iter().rev().find(|m| key(&m.content).contains(&want)).map(|m| (m.id, m.content))
 }
 
-/// Button payload "ap:<id>:y|n|a" → (approval id, approve, all like this for the rest of the reply).
-/// What a button on a chat-app approval card means: "ap:<id>:<y|n|a|w>".
+/// What a button on a chat-app approval card means: "ap:<id>:<y|n|a|t|w>".
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Decision {
     Once,
     Deny,
     /// This, and anything else like it while the bot finishes this reply.
     RestOfRun,
+    /// This, and the same kind of request from this bot in this chat until the chat's goal ends (a grant).
+    Task,
     /// This, and from now on without asking (the tool, or the tool on this site).
     Always,
 }
@@ -439,26 +440,39 @@ pub fn parse_decision(data: &str) -> Option<(i64, Decision)> {
         "y" => Decision::Once,
         "n" => Decision::Deny,
         "a" => Decision::RestOfRun,
+        "t" => Decision::Task,
         "w" => Decision::Always,
         _ => return None,
     };
     Some((id.parse().ok()?, d))
 }
 
+impl Decision {
+    /// The scope `tools::answer` takes for it (None: once, or a deny).
+    pub fn scope(self) -> Option<&'static str> {
+        match self {
+            Decision::Once | Decision::Deny => None,
+            Decision::RestOfRun => Some("run"),
+            Decision::Task => Some("task"),
+            Decision::Always => Some("always"),
+        }
+    }
+}
+
 /// A chat-app approval card offers "Approve all like this" for plain rule asks from a live reply.
 pub(crate) fn offers_all(a: &Approval) -> bool {
-    a.kind == "rule" && !a.parked
+    a.answers(Surface::ChatApp).contains(&"run")
 }
 
-/// …and "Always" on every card with something to allow, like the app. Not in a guest's chat (of any kind): the guest
-/// answers there, and Always would change your rules for every chat.
+/// …"For this task" when the chat has a goal on…
+pub(crate) fn offers_task(a: &Approval) -> bool {
+    a.answers(Surface::ChatApp).contains(&"task")
+}
+
+/// …and "Always" where a button may set it (`Approval::answers`): not in a guest's chat, and not on a card that asked
+/// because of outside content, a sensitive source or a request it didn't match (the app confirms those first).
 pub fn offers_always(a: &Approval) -> bool {
-    !matches!(a.kind.as_str(), "signin" | "takeover" | "guest" | "drift" | "userfile" | "target" | "shell") && !a.guest
-}
-
-/// Allowed the same plain ask a few times already: the card offers to stop asking.
-fn learned(a: &Approval) -> bool {
-    a.kind == "rule" && a.allowed_before >= 2
+    a.answers(Surface::ChatApp).contains(&"always")
 }
 
 /// The buttons of a chat-app approval card, in rows: (label, button data "ap:<id>:<y|n|a|w>", or a link's address).
@@ -479,11 +493,12 @@ pub(crate) fn card_buttons(a: &Approval) -> Vec<Vec<(String, String)>> {
     if offers_all(a) {
         rows.push(vec![b(tr("Approve all like this").into(), 'a')]);
     }
+    if offers_task(a) {
+        rows.push(vec![b(tr("Approve for this task").into(), 't')]);
+    }
+    // Last, however often it was allowed before: how often you said yes isn't a yes to every bot, for good.
     if offers_always(a) {
-        // Allowed a few times already: Always comes right after Approve / Deny. Only on a plain ask: never a nudge to
-        // drop a guard (outside content, an email…).
-        let at = if learned(a) { 1 } else { rows.len() };
-        rows.insert(at, vec![b(crate::tools::always_label(a), 'w')]);
+        rows.push(vec![b(crate::tools::always_label(a), 'w')]);
     }
     rows
 }
@@ -684,8 +699,13 @@ pub(crate) fn card_text(a: &Approval) -> String {
     let mins = ((a.expires_at - crate::db::now()) / 60).max(1);
     let wait = if mins >= 120 { trf("{n} h", &[("n", &(mins / 60).to_string())]) } else { trf("{n} min", &[("n", &mins.to_string())]) };
     let then = if a.parked { tr("It runs when you approve.") } else { tr("No answer means deny.") };
-    // Allowed the same thing a few times already: offer to stop asking (like the app).
-    let again = if learned(a) { format!("\n{}", trf("You've allowed this {n} times. Press Always to stop being asked.", &[("n", &a.allowed_before.to_string())])) } else { String::new() };
+    // Allowed the same thing a few times already: said, with where to make it last (a rule changes every bot's asks,
+    // so it's set where it can be explained, never by the habit of pressing Approve).
+    let again = if a.kind == "rule" && a.allowed_before >= 2 {
+        format!("\n{}", trf("You've allowed this {n} times. To stop being asked, set how long in Mimir → Settings → Permissions.", &[("n", &a.allowed_before.to_string())]))
+    } else {
+        String::new()
+    };
     if a.kind == "takeover" {
         return trf("🖐 I need you on the computer\n\n{summary}\n\nWaits {wait}.", &[("summary", &a.summary), ("wait", &wait)]);
     }
@@ -722,6 +742,9 @@ pub(crate) fn verdict_for(a: &Approval, d: Decision) -> String {
                 None => tr("From now on this runs without asking (Settings → Permissions to change it).").into(),
             };
             format!("{}\n{after}", verdict(a))
+        }
+        Decision::Task if a.status == "approved" => {
+            format!("{}\n{}", verdict(a), tr("Until this chat's goal ends, I won't ask before this kind of step here again (Settings → Permissions to end it sooner)."))
         }
         _ => verdict(a),
     }
@@ -1292,15 +1315,8 @@ impl Core {
                 }
                 let mirror = self.db.approval_mirror(id)? == Some(chat) && decisions_ok(&self.db, chat);
                 let scope = (!mirror).then_some(chat);
-                if d == Decision::RestOfRun {
-                    self.db.approval_allow_rest_of_run(id, scope)?;
-                }
-                let a = self.db.approval_decide(id, approve, scope)?;
+                let a = crate::tools::answer(&self.db, id, approve, d.scope(), Surface::ChatApp, scope)?;
                 if let Some(a) = &a {
-                    crate::tools::after_decision(&self.db, a);
-                    if d == Decision::Always && offers_always(a) {
-                        crate::tools::always_allow(&self.db, a)?;
-                    }
                     // The button handler edits its own card; the approvals loop closes the other one.
                     if a.chat_id == chat {
                         self.db.approval_mark_closed(a.id)?;
@@ -1932,7 +1948,7 @@ impl Core {
             }
             // So does one for a goal that's paused, or that just went over its budget.
             if let Some(g) = self.db.goal_of("delegations", d.id)?
-                && (!["active", "blocked"].contains(&g.status.as_str()) || self.db.goal_check_budget(&g)?)
+                && (!crate::db::GOAL_LIVE.contains(&g.status.as_str()) || self.db.goal_check_budget(&g)?)
             {
                 continue;
             }
@@ -3354,10 +3370,13 @@ mod tests {
         assert!(db.site_rules().unwrap().iter().any(|(t, h, act)| t == "web_fetch" && h == "example.com" && act == "always"));
         assert_ne!(db.rule("web_fetch").unwrap().as_deref(), Some("allow"), "not the whole tool");
         // Asked for more than its rule (after outside content, an email, a new bot, a loop…): Always means never ask
-        // again, not even after outside content.
+        // again, not even after outside content. A chat app's button can't set it where the app would confirm first
+        // (outside content, a sensitive source, a request it didn't match); the app still can.
         for kind in ["guarded", "sensitive", "unasked", "send", "bot", "remind", "loop", "plan"] {
             let g = ask("routine_create", kind, None);
-            assert!(card_buttons(&g).iter().flatten().any(|(_, d)| d.ends_with(":w")), "{kind}");
+            let confirm = ["guarded", "sensitive", "unasked"].contains(&kind);
+            assert_eq!(card_buttons(&g).iter().flatten().any(|(_, d)| d.ends_with(":w")), !confirm, "{kind}");
+            assert!(g.answers(Surface::App).contains(&"always"), "{kind}");
             crate::tools::always_allow(&db, &g).unwrap();
             assert_eq!(db.rule("routine_create").unwrap().as_deref(), Some("always"), "{kind}");
             assert_eq!(crate::tools::decide(&db, "routine_create", true).unwrap(), "allow", "{kind}");
@@ -3379,11 +3398,14 @@ mod tests {
         let id = db.approval_create(1, 200, "send_file", "Send a file", 60, "send", None).unwrap();
         let theirs = db.approval(id).unwrap().unwrap();
         assert!(theirs.guest && !offers_always(&theirs));
-        // Allowed twice before: the card says so and Always moves up.
+        // Allowed twice before: the card says so, and where to make it last, but Always stays last: how often you said
+        // yes isn't a yes to every bot, for good.
         let mut again = ask("memory_store", "rule", None);
-        again.allowed_before = 2;
-        assert!(card_text(&again).contains("allowed this 2 times"));
-        assert!(card_buttons(&again)[1][0].1.ends_with(":w"), "{:?}", card_buttons(&again));
+        let order = card_buttons(&again);
+        again.allowed_before = 9;
+        assert!(card_text(&again).contains("allowed this 9 times") && !card_text(&again).contains("Press Always"));
+        assert_eq!(card_buttons(&again), order);
+        assert!(card_buttons(&again).last().unwrap()[0].1.ends_with(":w"), "{:?}", card_buttons(&again));
         let mut guarded = ask("memory_store", "send", None);
         guarded.edit_link = Some("https://mimir.example/#approval-1".into());
         let plain = card_buttons(&guarded);

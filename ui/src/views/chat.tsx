@@ -6,6 +6,8 @@ import { ago, ahead, dayLabel, fullTime, IDLE, pigment, schedule, time } from '.
 import { Markdown, SentFile, splitSent } from '../markdown'
 import { PinnedCards } from './cards'
 import { ToolCard, type ToolCardData } from './toolcard'
+import { WhyNow } from './whynow'
+import { ComputerStrip, type ComputerNow } from './computer'
 import { ask, tell, Avatar, Empty, Icon, talkLabel, useHoldToTalk } from '../ui'
 import { failure } from './inbox'
 import { Editor } from './memory'
@@ -21,7 +23,7 @@ type UsedMemory = { id: number; kind: Kind; title: string; body: string; status:
 
 type Used = { memories: UsedMemory[]; skills: [number, string][]; pages: string[] }
 
-type Message = { id: number; bot_id: number; role: string; content: string; ts: number; actions?: Action[]; run_id?: number; used?: Used; cards?: ToolCardData[] }
+type Message = { id: number; bot_id: number; role: string; content: string; ts: number; actions?: Action[]; run_id?: number; routine_id?: number; used?: Used; cards?: ToolCardData[] }
 
 /** What a reply did, in a few words: ["memory", "Saved to memory · Dentist"]. Lookups and listings aren't worth a line. */
 function actionLine(a: Action): [string, string] | null {
@@ -350,6 +352,8 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
   const [step, setStep] = useState<string | null>(null)
   const [done, setDone] = useState<{ summary: string; ok: boolean; decision: string }[]>([])
   const [checklist, setChecklist] = useState<{ step: string; done: boolean }[]>([])
+  // What the working bot is doing with the bots' computer (using it, waiting for it), for the strip under its steps.
+  const [computer, setComputer] = useState<ComputerNow | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const talk = useHoldToTalk(w => { setText(t => t.trim() ? `${t.trimEnd()} ${w}` : w); box.current?.focus() }, e => setErr(`Couldn't dictate: ${e}`))
@@ -429,6 +433,8 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
   // Search this chat: a hit loads what's needed and scrolls to it, lit for a moment.
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
+  // The routine message whose "Why now?" is open.
+  const [whyOpen, setWhyOpen] = useState<number | null>(null)
   const [hits, setHits] = useState<{ id: number; ts: number; bot_id: number; role: string; excerpt: string }[] | null>(null)
   useEffect(() => {
     const q = query.trim()
@@ -477,16 +483,17 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
     if (!working) return
     // The next look is 150 ms after the last answer, so a slow server doesn't get them stacked up.
     let t = 0, off = false
-    const poll = () => invoke<{ draft: string | null; step: string | null; done: { summary: string; ok: boolean; decision: string }[]; checklist?: { step: string; done: boolean }[] }>('live', { botId: replier, chatId: cid })
+    const poll = () => invoke<{ draft: string | null; step: string | null; done: { summary: string; ok: boolean; decision: string }[]; checklist?: { step: string; done: boolean }[]; computer?: ComputerNow | null }>('live', { botId: replier, chatId: cid })
       // done and checklist are new arrays every time: set them only when they say something new.
       .then(l => {
         setDraft(l?.draft ?? ''); setStep(l?.step ?? null)
         const d = l?.done ?? []; setDone(o => JSON.stringify(o) === JSON.stringify(d) ? o : d)
         const c = l?.checklist ?? []; setChecklist(o => JSON.stringify(o) === JSON.stringify(c) ? o : c)
+        const k = l?.computer ?? null; setComputer(o => JSON.stringify(o) === JSON.stringify(k) ? o : k)
       }, () => {})
       .finally(() => { if (!off) t = window.setTimeout(poll, 150) })
     t = window.setTimeout(poll, 150)
-    return () => { off = true; clearTimeout(t); setDraft(''); setStep(null); setDone([]); setChecklist([]) }
+    return () => { off = true; clearTimeout(t); setDraft(''); setStep(null); setDone([]); setChecklist([]); setComputer(null) }
   }, [working, replier, cid])
   useLayoutEffect(() => {
     const t = box.current
@@ -611,6 +618,10 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
           {m.content.includes(NO_REMINDER) && m === msgs[msgs.length - 1] && <button type="button" className="btn btn-sm" onClick={() => send(`@${b.name} Set the reminder you said you would.`)} disabled={working}>Set it</button>}
           {m.actions && <Actions actions={m.actions} chatId={chat.chat_id} runId={m.run_id} onChange={() => { log.reload(); onTurn() }} />}
           {m.used && <UsedLine used={m.used} chatId={chat.chat_id} onChange={() => log.reload()} />}
+          {m.routine_id && m.run_id && !incognito && <>
+            <button type="button" className="why-now-btn" aria-expanded={whyOpen === m.id} onClick={() => setWhyOpen(o => o === m.id ? null : m.id)}>Why now?</button>
+            {whyOpen === m.id && <WhyNow chatId={chat.chat_id} runId={m.run_id} onChange={onTurn} />}
+          </>}
           {last && setting && openSettings && !working && (
             <div className="msg-actions">
               <button className="btn btn-sm" onClick={() => openSettings(setting)}><Icon name="settings" size={13} />Open Settings → {setting}</button>
@@ -696,6 +707,7 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
                       {step && <li className="now" key={'now' + done.length}><span className="typing" aria-hidden="true"><i /><i /><i /></span><span className="shine">{step}…</span></li>}
                     </ol>
                   )}
+                  {computer && !incognito && <ComputerStrip now={computer} botName={them.name} />}
                   {draft ? <div className="msg-line"><div className="msg-bubble msg-body"><Markdown text={draft} caret /></div></div>
                     : !step && <div className="msg-line"><div className="msg-bubble"><span className="typing" aria-label="Thinking"><i /><i /><i /></span></div></div>}</div>
               </div>
@@ -720,7 +732,7 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
           {local && !incognito && conv.data?.tainted && !pending && (
             <div className="guarded" role="status">
               <Icon name="shield" size={14} />
-              <span>{me.name} read outside content (a web page, a file, a tool’s result) in this conversation, so anything that changes your memory or data asks you first.</span>
+              <span>{me.name} read outside content (a web page, a file, a tool’s result) in this conversation, so what changes your memory or data asks you first, unless you chose Always for it or set {me.name} to “Don’t ask me first”.</span>
               <button className="btn btn-sm btn-ghost" onClick={startFresh} title="Start a fresh conversation. Memories are kept.">Start fresh</button>
             </div>
           )}

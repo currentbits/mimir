@@ -85,7 +85,9 @@ pub mod tidy;
 pub mod totp;
 pub mod mcp;
 pub mod provider;
+pub mod alerts;
 pub mod receipts;
+pub mod samples;
 pub mod runtime;
 pub mod say;
 pub mod server_update;
@@ -1150,6 +1152,11 @@ fn card_brief(ctx: &ToolCtx, r: &db::Routine) -> Result<String> {
 
 async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) -> Result<(String, db::Usage)> {
     let scope = ctx.scope();
+    // A routine with "only tell me when …" stays silent when it doesn't hold, like a quiet check (but can still act).
+    let only_when = match &trigger {
+        Trigger::Routine(r) if !r.only_when.is_empty() => Some(r.only_when.as_str()),
+        _ => None,
+    };
     let (text, is_routine, quiet) = match &trigger {
         Trigger::Message(t) => (t.to_string(), false, false),
         // Like a routine: fresh session, and not part of the user's conversation (the asking bot relays the answer).
@@ -1173,7 +1180,8 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
             let prompt = skill_command(&ctx.db, &scope, ctx.bot_id, &r.prompt).unwrap_or_else(|| r.prompt.clone());
             let urgent = urgent_rule(r, ctx).map(|u| format!("\n\n[This result waits to be sent, unless the person's own rule holds now: \"{u}\". Only if it does, make the first line of your reply exactly URGENT.]")).unwrap_or_default();
             let card = if r.delivery == "card" { card_brief(ctx, r)? } else { String::new() };
-            (format!("[Scheduled {} #{} \"{}\"{}] {prompt}{urgent}{card}", if r.quiet { "quiet check" } else { "routine" }, r.id, r.cron, late(r.next_fire, db::now())), true, r.quiet)
+            let only = only_when.map(|w| format!("\n\n[The person only wants to hear from this when: \"{w}\". If that doesn't hold now, reply with exactly {NOTHING} and no other text.]")).unwrap_or_default();
+            (format!("[Scheduled {} #{} \"{}\"{}] {prompt}{only}{urgent}{card}", if r.quiet { "quiet check" } else { "routine" }, r.id, r.cron, late(r.next_fire, db::now())), true, r.quiet)
         }
     };
     // "/skill-name …" from the person: use that skill (the message is kept as they wrote it).
@@ -1337,7 +1345,7 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
         }
     };
     // The chat's goal, while it's on: what the bot keeps working towards here, turn after turn.
-    let goal = match ctx.db.goal(ctx.chat_id)?.filter(|g| ["active", "blocked"].contains(&g.status.as_str()) && tools::specs_for(ctx).iter().any(|s| s.0 == "goal_update")) {
+    let goal = match ctx.db.goal(ctx.chat_id)?.filter(|g| crate::db::GOAL_LIVE.contains(&g.status.as_str()) && tools::specs_for(ctx).iter().any(|s| s.0 == "goal_update")) {
         // Set or updated after reading outside content: shown as what it is, someone else's words maybe, and reading it
         // counts as reading them (like a conversation that read some).
         Some(g) if g.tainted => {
@@ -1357,11 +1365,16 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
             let flat = |s: &str| s.replace(['<', '>'], "");
             format!(
                 "\n\n<goal status=\"{}\">\nThis chat's goal, set with the person: {}\nDone when: {}\nProgress so far: {}\n</goal>\nKeep working towards it when it \
-                 comes up, book follow-ups for what you're waiting on, and goal_update its progress as it moves.",
+                 comes up, book follow-ups for what you're waiting on, and goal_update its progress as it moves.{}",
                 g.status,
                 flat(&g.text),
                 flat(&g.done_when),
-                if g.progress.is_empty() { "nothing yet".into() } else { flat(&g.progress) }
+                if g.progress.is_empty() { "nothing yet".into() } else { flat(&g.progress) },
+                if g.status == "review" {
+                    " It waits for the person's review: what you did doesn't show it's done yet. Keep checking for the outcome; only mark it done again on something new."
+                } else {
+                    ""
+                }
             )
         }
         None => String::new(),
@@ -1568,7 +1581,7 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
         ctx.db.set_session_held(ctx.bot_id, ctx.conv, &held, &prompt_hash)?;
     }
     // A quiet check that found nothing stays silent: no message, no conversation entry (the run log has it).
-    if quiet && is_nothing(&reply.text) {
+    if (quiet || only_when.is_some()) && is_nothing(&reply.text) {
         return Ok((String::new(), reply.usage));
     }
     // A result that matched the person's rule comes through now, within the day's cap (the run is marked, so the

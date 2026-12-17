@@ -15,6 +15,10 @@ pub struct Card {
     /// Last written by a run that had read outside content: reading it counts as reading that.
     pub tainted: bool,
     pub updated_at: i64,
+    /// When the bot's version before this one was written (0 = there wasn't one): what `changes` compares against.
+    pub prev_at: i64,
+    /// What the bot's last rewrite changed: a row's value, a row or item added or gone. At most 8; empty if nothing.
+    pub changes: Vec<String>,
 }
 
 /// A chat holds at most this many cards a bot made.
@@ -53,13 +57,129 @@ pub(super) fn toggle_box(line: &str) -> Option<String> {
     Some(format!("{indent}{bullet} {flip}{item}"))
 }
 
+/// A checklist item's words, for matching it across rewrites (tick, case and spacing aside).
+fn item_key(line: &str) -> Option<String> {
+    toggle_box(line)?;
+    let rest = line.trim_start().split_once(' ')?.1;
+    Some(rest.get(3..)?.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
+}
+
+fn ticked(line: &str) -> bool {
+    item_key(line).is_some() && line.trim_start().split_once(' ').is_some_and(|(_, r)| r.starts_with("[x]") || r.starts_with("[X]"))
+}
+
+/// The bot's new body, with the items you ticked ticked again (it may have written them out fresh, unticked).
+/// Returns the body and the ticks still on it (an item the bot took out is forgotten).
+fn keep_ticks(body: &str, ticks: &[String]) -> (String, Vec<String>) {
+    let mut kept = vec![];
+    let lines: Vec<String> = body
+        .lines()
+        .map(|l| match item_key(l) {
+            Some(k) if ticks.contains(&k) => {
+                kept.push(k);
+                if ticked(l) { l.to_string() } else { toggle_box(l).unwrap_or_else(|| l.to_string()) }
+            }
+            _ => l.to_string(),
+        })
+        .collect();
+    (lines.join("\n"), kept)
+}
+
+fn cells(line: &str) -> Option<Vec<String>> {
+    let t = line.trim();
+    (t.starts_with('|') && t.len() > 1).then(|| t.trim_matches('|').split('|').map(|c| c.trim().replace("**", "")).collect())
+}
+
+/// One row of a tracker: (key, label, values by column).
+type Row = (String, String, Vec<(String, String)>);
+
+/// What a tracker holds, keyed so a row is the same row from one version to the next: table rows by their first
+/// cell, "- label: value" lines by their label, checklist items by their words.
+fn rows(body: &str) -> Vec<Row> {
+    let (mut out, mut header): (Vec<Row>, Option<Vec<String>>) = (vec![], None);
+    let lines: Vec<&str> = body.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        if let Some(c) = cells(l) {
+            if c.iter().all(|x| !x.is_empty() && x.chars().all(|ch| matches!(ch, '-' | ':' | ' '))) {
+                continue; // the |---| line
+            }
+            if header.is_none() && lines.get(i + 1).and_then(|n| cells(n)).is_some_and(|n| n.iter().all(|x| x.chars().all(|ch| matches!(ch, '-' | ':' | ' ')))) {
+                header = Some(c);
+                continue;
+            }
+            let Some(first) = c.first().filter(|f| !f.is_empty()) else { continue };
+            let h = header.clone().unwrap_or_default();
+            let vals = c.iter().enumerate().skip(1).map(|(j, v)| (h.get(j).cloned().unwrap_or_default(), v.clone())).collect();
+            out.push((format!("t:{}", first.to_lowercase()), first.clone(), vals));
+            continue;
+        }
+        header = None;
+        if let Some(k) = item_key(l) {
+            let words = l.trim_start().split_once(' ').map_or("", |x| x.1).get(3..).unwrap_or("").trim().to_string();
+            out.push((format!("i:{k}"), words, vec![]));
+        } else if let Some(rest) = ["- ", "* ", "• "].iter().find_map(|p| l.trim_start().strip_prefix(p))
+            && let Some((label, value)) = rest.split_once(": ")
+            && label.chars().count() <= 40
+        {
+            let label = label.replace("**", "").trim().to_string();
+            out.push((format!("l:{}", label.to_lowercase()), label, vec![(String::new(), value.trim().to_string())]));
+        }
+    }
+    out
+}
+
+/// What changed from the bot's last version to this one, in a few short lines.
+pub fn card_changes(prev: &str, body: &str) -> Vec<String> {
+    if prev.is_empty() {
+        return vec![];
+    }
+    let (old, new) = (rows(prev), rows(body));
+    let mut out = vec![];
+    for (key, label, vals) in &new {
+        match old.iter().find(|(k, ..)| k == key) {
+            None => out.push(format!("New: {label}")),
+            Some((_, _, was)) => {
+                for (col, v) in vals {
+                    if let Some((_, w)) = was.iter().find(|(c, _)| c == col).filter(|(_, w)| w != v) {
+                        out.push(if col.is_empty() { format!("{label}: {w} → {v}") } else { format!("{label}, {col}: {w} → {v}") });
+                    }
+                }
+            }
+        }
+    }
+    for (key, label, _) in &old {
+        if !new.iter().any(|(k, ..)| k == key) {
+            out.push(format!("Gone: {label}"));
+        }
+    }
+    let n = out.len();
+    out.truncate(8);
+    if n > 8 {
+        out.push(format!("and {} more", n - 8));
+    }
+    out
+}
+
 impl Db {
     fn cards_where(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<Card>> {
         let c = self.c();
-        let mut st = c.prepare(&format!("SELECT id, bot_id, chat_id, routine_id, title, body, by_you, tainted, updated_at FROM cards WHERE {sql} ORDER BY id"))?;
+        let mut st = c.prepare(&format!("SELECT id, bot_id, chat_id, routine_id, title, body, by_you, tainted, updated_at, prev, prev_at FROM cards WHERE {sql} ORDER BY id"))?;
         let v = st
             .query_map(p, |r| {
-                Ok(Card { id: r.get(0)?, bot_id: r.get(1)?, chat_id: r.get(2)?, routine_id: r.get(3)?, title: r.get(4)?, body: r.get(5)?, by_you: r.get(6)?, tainted: r.get(7)?, updated_at: r.get(8)? })
+                let (body, prev): (String, String) = (r.get(5)?, r.get(9)?);
+                Ok(Card {
+                    id: r.get(0)?,
+                    bot_id: r.get(1)?,
+                    chat_id: r.get(2)?,
+                    routine_id: r.get(3)?,
+                    title: r.get(4)?,
+                    changes: card_changes(&prev, &body),
+                    body,
+                    by_you: r.get(6)?,
+                    tainted: r.get(7)?,
+                    updated_at: r.get(8)?,
+                    prev_at: r.get(10)?,
+                })
             })?
             .collect::<Result<_, _>>()?;
         Ok(v)
@@ -70,8 +190,9 @@ impl Db {
         self.cards_where("chat_id=?1", [chat])
     }
 
-    /// A bot writes a card whole: the one with this title in this chat, or a new one.
-    pub fn card_write(&self, bot: i64, chat: i64, title: &str, body: &str, tainted: bool) -> Result<Card> {
+    /// A bot writes a card whole: the one with this title in this chat, or a new one. The items you ticked stay ticked
+    /// unless `reset` (you asked to clear them).
+    pub fn card_write(&self, bot: i64, chat: i64, title: &str, body: &str, tainted: bool, reset: bool) -> Result<Card> {
         let (title, body) = card_check(title, body)?;
         let had = self.cards_where("chat_id=?1 AND bot_id=?2 AND lower(title)=lower(?3)", params![chat, bot, title])?.into_iter().next();
         let id = match had {
@@ -85,7 +206,26 @@ impl Db {
                 self.c().last_insert_rowid()
             }
         };
-        self.c().execute("UPDATE cards SET title=?2, body=?3, by_you=0, tainted=?4, updated_at=?5 WHERE id=?1", params![id, title, body, tainted, now()])?;
+        if reset {
+            self.c().execute("UPDATE cards SET ticks='[]' WHERE id=?1", [id])?;
+        }
+        self.card_rewrite(id, title, body, tainted)
+    }
+
+    /// The bot's new version: your ticks kept, the one before kept aside (for what changed).
+    fn card_rewrite(&self, id: i64, title: &str, body: &str, tainted: bool) -> Result<Card> {
+        let c = self.c();
+        let (old, at, ticks): (String, i64, String) = c.query_row("SELECT body, updated_at, ticks FROM cards WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let (body, kept) = keep_ticks(body, &serde_json::from_str::<Vec<String>>(&ticks).unwrap_or_default());
+        // A rewrite that only re-ticks (or changes nothing) keeps the comparison it had.
+        let strip = |b: &str| b.lines().map(|l| if ticked(l) { toggle_box(l).unwrap_or_default() } else { l.to_string() }).collect::<Vec<_>>().join("\n");
+        let moved = !old.is_empty() && strip(&old) != strip(&body);
+        c.execute(
+            "UPDATE cards SET title=?2, body=?3, by_you=0, tainted=?4, updated_at=?5, ticks=?6,
+               prev = CASE WHEN ?7 THEN body ELSE prev END, prev_at = CASE WHEN ?7 THEN ?8 ELSE prev_at END WHERE id=?1",
+            params![id, title, body, tainted, now(), serde_json::to_string(&kept)?, moved, at],
+        )?;
+        drop(c);
         self.cards_where("id=?1", [id])?.pop().context("card gone")
     }
 
@@ -107,10 +247,7 @@ impl Db {
         let body = body.replace('<', "‹");
         let (title, body) = card_check(&title, &body)?;
         match had {
-            Some(k) => {
-                self.c().execute("UPDATE cards SET title=?2, body=?3, by_you=0, tainted=?4, updated_at=?5 WHERE id=?1", params![k.id, title, body, tainted, now()])?;
-                self.cards_where("id=?1", [k.id])?.pop().context("card gone")
-            }
+            Some(k) => self.card_rewrite(k.id, title, body, tainted),
             None => {
                 self.c().execute(
                     "INSERT INTO cards(bot_id, chat_id, routine_id, title, body, tainted, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -129,7 +266,14 @@ impl Db {
         let mut lines: Vec<String> = k.body.lines().map(String::from).collect();
         let l = lines.get_mut(line).filter(|l| l.as_str() == was).context("the card changed; look again")?;
         *l = toggle_box(l).context("that line isn't a checklist item")?;
-        self.c().execute("UPDATE cards SET body=?2, by_you=1, updated_at=?3 WHERE id=?1", params![id, lines.join("\n"), now()])?;
+        // Remembered by its words, so the bot writing the list out again doesn't untick it.
+        let (key, on) = (item_key(l).unwrap_or_default(), ticked(l));
+        let mut ticks: Vec<String> = serde_json::from_str(&self.c().query_row("SELECT ticks FROM cards WHERE id=?1", [id], |r| r.get::<_, String>(0))?).unwrap_or_default();
+        ticks.retain(|t| *t != key);
+        if on {
+            ticks.push(key);
+        }
+        self.c().execute("UPDATE cards SET body=?2, by_you=1, updated_at=?3, ticks=?4 WHERE id=?1", params![id, lines.join("\n"), now(), serde_json::to_string(&ticks)?])?;
         self.cards_where("id=?1", [id])?.pop().context("card gone")
     }
 

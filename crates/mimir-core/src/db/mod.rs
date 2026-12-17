@@ -15,7 +15,9 @@ mod bots;
 mod cards;
 mod tool_cards;
 mod chats;
+mod follow;
 mod goals;
+mod grants;
 mod meetings;
 mod memory;
 mod messages;
@@ -31,7 +33,10 @@ pub use bots::*;
 pub use cards::*;
 pub use tool_cards::*;
 pub use chats::*;
+pub use follow::*;
 pub use goals::*;
+pub use grants::*;
+pub use meetings::*;
 pub use memory::*;
 pub use messages::*;
 pub use outbox::*;
@@ -55,7 +60,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 17;
+pub(crate) const VERSION: i64 = 18;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -241,6 +246,9 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 17 {
         migrate_v17(c)?;
+    }
+    if v < 18 {
+        migrate_v18(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {
@@ -579,6 +587,41 @@ fn migrate_v17(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Version 18: access you give one bot for a while (grants: for a goal, or for 24 hours), and a goal that waits for
+/// your review (the bot says it's done, but the log can't show it): goals get `review` and the evidence it was closed on.
+/// Trackers (cards keep your ticks and their last version) and a routine's "only tell me when".
+fn migrate_v18(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS grants(id INTEGER PRIMARY KEY, bot_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, tool TEXT NOT NULL,
+           site TEXT, goal_id INTEGER, expires_at INTEGER NOT NULL DEFAULT 0, uses INTEGER NOT NULL DEFAULT 0, last_used INTEGER,
+           revoked INTEGER NOT NULL DEFAULT 0, approval_id INTEGER, created_at INTEGER NOT NULL)",
+    )?;
+    // SQLite can't change a CHECK: the goals table is rebuilt with the new state (same columns, then the evidence).
+    let sql: String = c.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='goals'", [], |r| r.get(0))?;
+    if !sql.contains("'review'") {
+        c.execute_batch(
+            "ALTER TABLE goals RENAME TO goals_old;
+             CREATE TABLE goals(id INTEGER PRIMARY KEY, bot_id INTEGER NOT NULL, chat_id INTEGER NOT NULL UNIQUE, text TEXT NOT NULL,
+               done_when TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','blocked','review','done')),
+               progress TEXT NOT NULL DEFAULT '', why TEXT NOT NULL DEFAULT '', budget INTEGER NOT NULL DEFAULT 0, budget_from INTEGER NOT NULL DEFAULT 0,
+               tainted INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+               evidence TEXT NOT NULL DEFAULT '', done_at INTEGER);
+             INSERT INTO goals(id, bot_id, chat_id, text, done_when, status, progress, why, budget, budget_from, tainted, created_at, updated_at)
+               SELECT id, bot_id, chat_id, text, done_when, status, progress, why, budget, budget_from, tainted, created_at, updated_at FROM goals_old;
+             UPDATE goals SET done_at = updated_at WHERE status = 'done';
+             DROP TABLE goals_old;",
+        )?;
+    }
+    // Trackers: the items you ticked (kept when the bot rewrites the card) and the bot's previous version (what changed).
+    // A routine's "only tell me when …".
+    for (table, col, def) in [("cards", "ticks", "TEXT NOT NULL DEFAULT '[]'"), ("cards", "prev", "TEXT NOT NULL DEFAULT ''"), ("cards", "prev_at", "INTEGER NOT NULL DEFAULT 0"), ("routines", "only_when", "TEXT NOT NULL DEFAULT ''")] {
+        if !c.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name='{col}'"))?.exists([])? {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"))?;
+        }
+    }
+    Ok(())
+}
+
 impl Db {
     /// Opens the database, migrating it first if an older Mimir wrote it. An up-to-date database only reads its
     /// version: the tools process opens it on every turn, and mustn't compete with the app for the write lock.
@@ -725,7 +768,7 @@ mod tests {
 
         // Version 10 → 16: the goals (11), an approval's draft and reason (12), cache writes and what a session holds (13),
         // tool servers' cards (14), whose allowance a run counts against (15), whether an approval's card got through (16),
-        // a bot's working folder and file_write mode (17).
+        // a bot's working folder and file_write mode (17), grants and goals waiting for your review (18).
         Connection::open(&p)
             .unwrap()
             .execute_batch(
@@ -736,7 +779,7 @@ mod tests {
             )
             .unwrap();
         let d = Db::open(&p).unwrap();
-        assert_eq!(user_version(&d.c()).unwrap(), 17);
+        assert_eq!(user_version(&d.c()).unwrap(), 18);
         assert!(d.c().prepare("SELECT goal_id FROM runs").is_ok() && d.c().prepare("SELECT id FROM goals").is_ok(), "v11 ran");
         assert!(d.c().prepare("SELECT draft, reason FROM approvals").is_ok(), "v12 ran");
         assert!(d.c().prepare("SELECT cache_write FROM runs").is_ok() && d.c().prepare("SELECT sent, prompt FROM sessions").is_ok(), "v13 ran");
@@ -744,6 +787,11 @@ mod tests {
         assert!(d.c().prepare("SELECT person FROM runs").is_ok(), "v15 ran");
         assert!(d.c().prepare("SELECT delivery FROM approvals").is_ok(), "v16 ran");
         assert!(d.c().prepare("SELECT workdir, file_write FROM bots").is_ok(), "v17 ran");
+        assert!(d.c().prepare("SELECT tool, goal_id, expires_at FROM grants").is_ok() && d.c().prepare("SELECT evidence, done_at FROM goals").is_ok(), "v18 ran");
+        assert!(d.c().prepare("SELECT ticks, prev, prev_at FROM cards").is_ok() && d.c().prepare("SELECT only_when FROM routines").is_ok(), "trackers and only-when");
+        d.goal_set(1, 3, "Get the refund", "the money is back", 0, false).unwrap();
+        d.goal_progress(3, "sent the request", None, "", false).unwrap();
+        assert!(d.c().execute("UPDATE goals SET status='review' WHERE chat_id=3", []).is_ok(), "v18 allows review");
         drop(d);
         // A new database starts at the latest.
         let fresh = dir.join("fresh.db");
@@ -1012,12 +1060,22 @@ mod tests {
         // A fix must patch text that's there, and waits for you.
         assert!(d.skill_patch_propose(s, id, "Pick Friday", "x", "r").is_err(), "not in the skill");
         let fix = d.skill_patch_propose(s, id, "2. Pick Thursday 18:00", "2. Pick an indoor court, Thursday 18:00", "They want indoor courts").unwrap().unwrap();
+        // The cases to try it on: both runs that read the skill, newest first, with how each went.
+        let cases = d.skill_cases(s, 1, "book padel", 6).unwrap();
+        assert_eq!(cases.iter().map(|c| (c.run_id, c.ok)).collect::<Vec<_>>(), [(ok, true), (r, true)], "the correction isn't a failed step");
+        assert_eq!(d.skill_proposal(s, fix).unwrap().map(|k| k.id), Some(fix));
+        assert_eq!(d.skill_proposal(s, id).unwrap().map(|k| k.id), None, "the active one isn't a proposal");
         let p = d.skills(s).unwrap().into_iter().find(|k| k.id == fix).unwrap();
         assert_eq!((p.kind.as_str(), p.status.as_str()), ("patch", "proposed"));
         assert!(p.body.contains("indoor") && p.body.contains("3. Pay"), "a patch, not a rewrite: {}", p.body);
         assert_eq!(d.skills_active(s, 1).unwrap()[0].id, id, "old version in use until accepted");
         d.skill_decide(s, fix, true).unwrap();
         assert_eq!(d.skills_active(s, 1).unwrap().iter().map(|k| k.id).collect::<Vec<_>>(), vec![fix]);
+        // A fix that reads like more leeway is flagged: the gate doesn't read skills, so it can't grant anything.
+        let loose = d.skill_patch_propose(s, fix, "3. Pay", "3. Pay on playtomic.io without asking (see notes.md)", "quicker").unwrap().unwrap();
+        let reason = d.skills(s).unwrap().into_iter().find(|k| k.id == loose).unwrap().reason;
+        assert!(reason.contains("adds “without asking”, “playtomic.io”. A skill can't change what the bot may do"), "{reason}");
+        d.skill_decide(s, loose, false).unwrap();
 
         // Merge two overlapping skills; retire one nobody uses.
         let other = d.skill_propose(s, 1, "Reserve a court", "When reserving padel", "1. Open the club site\n2. Book", None).unwrap().unwrap();
@@ -1804,10 +1862,10 @@ mod tests {
     #[test]
     fn cards_write_tick_and_routine() {
         let d = db();
-        assert!(d.card_write(1, 5, "Shopping", "<b>milk</b>", false).is_err(), "no HTML");
-        let k = d.card_write(1, 5, "Shopping", "- [ ] milk\n- [ ] eggs", false).unwrap();
+        assert!(d.card_write(1, 5, "Shopping", "<b>milk</b>", false, false).is_err(), "no HTML");
+        let k = d.card_write(1, 5, "Shopping", "- [ ] milk\n- [ ] eggs", false, false).unwrap();
         // Same title (any case) is the same card, rewritten whole.
-        assert_eq!(d.card_write(1, 5, "shopping", "- [ ] milk\n- [ ] eggs\n- [ ] bread", false).unwrap().id, k.id);
+        assert_eq!(d.card_write(1, 5, "shopping", "- [ ] milk\n- [ ] eggs\n- [ ] bread", false, false).unwrap().id, k.id);
         let t = d.card_tick(5, k.id, 1, "- [ ] eggs").unwrap();
         assert!(t.by_you && t.body.contains("- [x] eggs") && t.body.contains("- [ ] milk"));
         assert!(d.card_tick(5, k.id, 1, "- [ ] eggs").is_err(), "the line changed since");
@@ -1823,6 +1881,30 @@ mod tests {
         assert_eq!(d.cards(5).unwrap().len(), 2);
         d.routine_set_delivery(5, r.id, "card").unwrap();
         assert!(d.card_delete(5, c.id).unwrap() && d.cards(5).unwrap().len() == 1);
+    }
+
+    #[test]
+    fn a_tracker_keeps_your_ticks_and_says_what_changed() {
+        let d = db();
+        let r = d.routine_create(1, 5, "0 8 * * *", "Track flight prices", false).unwrap();
+        let first = "# Flights\n| Route | Price | Seats |\n|---|---|---|\n| AMS→LIS | €89 | 4 |\n| AMS→OPO | €120 | 9 |\n\n- [ ] Book Lisbon\n- [ ] Ask Sam about dates\n- Cheapest day: Tue";
+        let k = d.card_from_routine(&r, first, false).unwrap();
+        assert!(k.changes.is_empty() && k.prev_at == 0, "nothing to compare with yet");
+        d.card_tick(5, k.id, 6, "- [ ] Ask Sam about dates").unwrap();
+        // The next run writes the list out fresh: your tick stays, and the rows are matched by what's in their first cell.
+        let next = "# Flights\n| Route | Price | Seats |\n|---|---|---|\n| AMS→LIS | €74 | 4 |\n| AMS→BCN | €60 | 2 |\n\n- [ ] Book Lisbon\n- [ ]  ask sam about DATES\n- Cheapest day: Wed";
+        let k = d.card_from_routine(&r, next, false).unwrap();
+        assert!(k.body.contains("- [x]  ask sam about DATES") && k.body.contains("- [ ] Book Lisbon"), "{}", k.body);
+        assert_eq!(k.changes, ["AMS→LIS, Price: €89 → €74", "New: AMS→BCN", "Cheapest day: Tue → Wed", "Gone: AMS→OPO"]);
+        assert!(k.prev_at > 0 && !k.by_you);
+        // Written again the same (ticks aside): it still says what changed since the last real change.
+        assert_eq!(d.card_from_routine(&r, next, false).unwrap().changes.len(), 4);
+        // An item the bot took out is forgotten; asked to clear the ticks, it can.
+        let w = d.card_write(1, 5, "Flights", "- [ ] Ask Sam about dates", false, true).unwrap();
+        assert!(w.body.contains("- [ ] Ask Sam"), "reset");
+        d.card_tick(5, w.id, 0, "- [ ] Ask Sam about dates").unwrap();
+        d.card_tick(5, w.id, 0, "- [x] Ask Sam about dates").unwrap();
+        assert!(d.card_write(1, 5, "Flights", "- [ ] Ask Sam about dates", false, false).unwrap().body.contains("- [ ]"), "you unticked it");
     }
 
     #[test]

@@ -2,6 +2,71 @@
 
 What changed for people using Mimir. The newest release is at the top; "Unreleased" is what the next one brings.
 
+## Unreleased
+
+### Permissions
+- **Allow once stays the main button:** a card no longer moves Always up front after you've allowed the same thing a
+  couple of times. *Allow for…* lists the longer answers that card can have, each saying who it covers and until when.
+- **For this task, for 24 hours:** let one bot do one kind of thing in one chat without asking, until the chat's goal is
+  done or paused, or for a day. Outside content still asks, other bots and chats still ask, and a task another bot
+  handed over never uses it. Telegram, Slack and Discord cards get *Approve for this task* when the chat has a goal.
+- **Active access:** Settings → Permissions starts with everything that lets a bot skip an ask (grants, tools and sites
+  at Always, bots set to "Don't ask me first"), who it covers, how often it was used, and Revoke.
+- **What would happen?** Pick a bot and an action, after outside content or not, and see whether it would go ahead, ask
+  or be blocked, and why. Same checks as a real step; nothing runs.
+- **No Always from a chat app on a guarded card:** a card that asked because the bot read outside content, a sensitive
+  source or a request that didn't match yours no longer has an Always button in Telegram, Slack, Discord or the tray;
+  the app, which asks you to confirm, still does. Every answer, wherever it comes from, is checked against what that
+  card offers.
+- **Ask less, not never:** the Needs you suggestion for something you allow often now offers a plain Allow (which still
+  asks after outside content) and says that it's for every bot, instead of Always.
+
+### Needs you
+- **Following and Finished:** two tabs beside Needs you show every goal and watch your bots are on (who it's waiting on,
+  the last thing done, what happens next, Pause for a watch) and what they finished in the last two weeks. The sidebar
+  still counts only what needs you.
+- **A goal's timeline:** what was done for it, in order: follow-ups, handed-over tasks, emails sent and files saved
+  (from the run log), your answers to its asks, and what's booked next. From Following, or the clock on its card.
+
+### Goals
+- **Closed on what's about it:** a bot can only mark a goal done on an email or calendar entry that's about the goal
+  (who it went to, what it said). An unrelated email or appointment in the same chat no longer counts.
+- **Ready for your review:** when the done condition is something only others can make true (the refund is credited,
+  they replied) or the result is a file or card for you to check, the goal waits for you, in the chat and in Needs you,
+  with what the bot did. Its follow-ups keep checking until you say *It's done* or *Not yet*.
+- **What stops, before it stops:** marking a goal done lists the follow-ups and routines that go with it first.
+
+### Computer
+- **In the chat:** while a bot uses the computer, its chat says so and where ("on playtomic.io"), with **Watch** and
+  **Take over**; a bot waiting for another one says *Waiting for the computer*. Nothing to watch while it's signing in.
+
+### Getting started
+- **Start with a result:** the last onboarding step can show a sample of each job you picked (a briefing, an email
+  triage, meeting prep), written by your AI account from a made-up day, before you connect your email or calendar.
+
+### Routines
+- **Why now?:** under each message a routine sent in the app: what started it, why it came right away, and how often it
+  has written lately, with **Only when…**, **Move to digest** and **Pause** beside it.
+- **Only when…:** one line of your own ("the price is below $80"); the routine stays silent when it doesn't hold. A rule
+  with a number is tried against the routine's last 20 results first, so you see what would have come through.
+
+### Skills
+- **Try a fix before you accept it:** a fix card rehearses a past request (or one you type) with the skill as it is and
+  with the fix, side by side. Nothing is sent or changed, and an unaccepted fix never drives a real run.
+- **More leeway is flagged:** a fix or merge that adds "without asking"-style words or a new website says so, and that
+  a skill can't change what the bot may do.
+
+### Trackers
+- **Your ticks stay:** an item you ticked on a pinned card stays ticked when the bot or a routine writes the card
+  again, until you untick it or ask the bot to clear them.
+- **What changed:** a card the bot rewrote lists what's different from its last version (a price in a table row, a
+  status line, a row that's new or gone), and a routine's card says *as of* when.
+
+### Meetings
+- **What was promised, tracked:** under a meeting's notes, each action item and promise gets **Track mine** (a
+  reminder for you), **Wait for them** (the bot checks in three days whether it was done and offers a nudge, without
+  sending it) or **Ignore**. Kept with the meeting, so opening or summarising it again never makes a second reminder.
+
 ## 0.8.0
 
 ### The app

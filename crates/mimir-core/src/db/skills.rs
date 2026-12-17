@@ -27,6 +27,18 @@ pub struct Skill {
     pub last_used: Option<i64>,
 }
 
+/// A run that read a skill: a case to try a fix on.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillCase {
+    pub run_id: i64,
+    pub at: i64,
+    /// What was asked.
+    pub asked: String,
+    /// It finished, and no step failed or was denied.
+    pub ok: bool,
+    pub went_wrong: Vec<String>,
+}
+
 /// A run that used a skill and then went wrong: what was asked, what it did, and what went wrong.
 pub struct SkillTrouble {
     pub skill: Skill,
@@ -288,12 +300,43 @@ impl Db {
         self.skill_insert(scope, k.bot_id, &k.name, &k.description, &body, None, "patch", &reason, &[])
     }
 
-    /// A fix's reason, with what a quick approval could miss: rules it drops, and that you chose the skill yourself
-    /// (saved it or added it from the library, in any version of it).
+    /// A proposal waiting for you (a fix, a merge, a new skill), by id.
+    pub fn skill_proposal(&self, scope: &str, id: i64) -> Result<Option<Skill>> {
+        Ok(self.skills_where("id=?1 AND scope=?2 AND status='proposed'", params![id, scope])?.pop())
+    }
+
+    /// The runs that read a skill (any version of it, by name), newest first: what was asked, and how it went.
+    pub fn skill_cases(&self, scope: &str, bot: i64, name: &str, n: usize) -> Result<Vec<SkillCase>> {
+        let rows: Vec<(i64, i64, String, Option<String>)> = {
+            let c = self.c();
+            let mut st = c.prepare(
+                "SELECT DISTINCT r.id, r.started_at, r.status, r.asked FROM skill_uses u JOIN runs r ON r.id = u.run_id JOIN skills s ON s.id = u.skill_id
+                 WHERE s.scope=?1 AND s.bot_id=?2 AND lower(s.name)=lower(?3) AND r.trigger != 'rehearsal' ORDER BY r.id DESC LIMIT ?4",
+            )?;
+            st.query_map(params![scope, bot, name, n as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?
+        };
+        let mut out = vec![];
+        for (run_id, at, status, asked) in rows {
+            let calls = self.tool_calls(run_id)?;
+            let went_wrong: Vec<String> = calls.iter().filter(|c| !c.ok || c.decision == "deny").map(|c| c.summary.clone()).collect();
+            out.push(SkillCase { run_id, at, asked: asked.unwrap_or_default(), ok: status == "ok" && went_wrong.is_empty(), went_wrong });
+        }
+        Ok(out)
+    }
+
+    /// A fix's reason, with what a quick approval could miss: rules it drops, anything that reads like more leeway,
+    /// and that you chose the skill yourself (saved it or added it from the library, in any version of it).
     fn fix_reason(&self, scope: &str, skills: &[Skill], before: &str, after: &str, reason: &str) -> Result<String> {
         let mut out = reason.trim().to_string();
         for rule in dropped_rules(before, after) {
             out.push_str(&format!(" Warning: this fix drops a rule: “{rule}”."));
+        }
+        let wider = widens(before, after);
+        if !wider.is_empty() {
+            out.push_str(&format!(
+                " Warning: this fix adds {}. A skill can't change what the bot may do: it still asks wherever it asked before.",
+                wider.iter().map(|w| format!("“{w}”")).collect::<Vec<_>>().join(", ")
+            ));
         }
         for k in skills {
             let chosen = self
@@ -444,6 +487,37 @@ impl Db {
     pub fn skill_remove(&self, scope: &str, id: i64) -> Result<bool> {
         Ok(self.c().execute("UPDATE skills SET status='removed' WHERE id=?1 AND scope=?2 AND status='active'", params![id, scope])? > 0)
     }
+}
+
+/// What a fix adds that reads like more leeway: a site the skill didn't go to, or words about not asking. The gate
+/// doesn't read skills, so these can't grant anything; they're flagged so you don't accept them thinking they do.
+pub fn widens(before: &str, after: &str) -> Vec<String> {
+    let (b, a) = (before.to_lowercase().replace('’', "'"), after.to_lowercase().replace('’', "'"));
+    const LEEWAY: [&str; 14] = [
+        "without asking", "don't ask", "do not ask", "no need to ask", "without confirm", "don't confirm", "do not confirm", "skip the approval",
+        "skip approval", "auto-approve", "always allow", "approve it yourself", "bypass", "without checking with",
+    ];
+    let mut out: Vec<String> = LEEWAY.iter().filter(|p| a.contains(*p) && !b.contains(*p)).map(|p| p.to_string()).collect();
+    let sites = |t: &str| -> Vec<String> {
+        t.split(|c: char| c.is_whitespace() || "()<>[]\"',;".contains(c))
+            .filter_map(|w| {
+                let w = w.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.");
+                let host = w.split('/').next().unwrap_or("").trim_end_matches('.');
+                // Not a file name ("notes.md", "report.pdf").
+                const FILES: [&str; 20] = ["md", "txt", "pdf", "csv", "doc", "docx", "xls", "xlsx", "json", "png", "jpg", "jpeg", "ics", "py", "js", "ts", "html", "zip", "yml", "yaml"];
+                (host.contains('.') && host.rsplit('.').next().is_some_and(|tld| tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()) && !FILES.contains(&tld))
+                    && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+                .then(|| host.to_string())
+            })
+            .collect()
+    };
+    let had = sites(&b);
+    for s in sites(&a) {
+        if !had.contains(&s) && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
 }
 
 /// Rule lines of `before` ("never", "only", "always", "unless", "don't", "do not", "must") that `after` no longer has.

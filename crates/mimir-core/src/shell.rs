@@ -123,12 +123,23 @@ mod tests {
         assert!(out.starts_with("exit 0") && out.contains("hi") && out.contains(&dir.display().to_string()), "{out}");
         assert_eq!(std::fs::read_to_string(dir.join("sub/a.txt")).unwrap(), "hi\n");
         // Writing outside, the network, the home folder's other files, Mimir's secrets: none of them.
+        // The temp folder: refused (macOS), or written to the sandbox's own empty /tmp, gone when it ends (Linux).
         let outside = std::env::temp_dir().join(format!("mimir-shell-outside-{}", std::process::id()));
         let out = super::run(&dir, &format!("echo x > {}", outside.display())).await.unwrap();
-        assert!(!out.starts_with("exit 0") && !outside.exists(), "{out}");
+        assert!(!outside.exists(), "nothing reaches the real temp folder: {out}");
+        // Anywhere else outside the folder: refused.
+        let elsewhere = std::path::Path::new("/var/tmp").join(format!("mimir-shell-outside-{}", std::process::id()));
+        let out = super::run(&dir, &format!("echo x > {}", elsewhere.display())).await.unwrap();
+        assert!(!out.starts_with("exit 0") && !elsewhere.exists(), "{out}");
         let home = crate::user_home().unwrap();
-        let out = super::run(&dir, &format!("ls {}", home.display())).await.unwrap();
-        assert!(!out.starts_with("exit 0"), "the home folder isn't readable: {out}");
+        // Refused (macOS), or an empty folder in its place (Linux): none of what's really there shows, or can be read.
+        let out = super::run(&dir, &format!("ls -A {}", home.display())).await.unwrap();
+        let real: Vec<String> = std::fs::read_dir(&home).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(!out.lines().skip(1).any(|l| real.iter().any(|r| r == l.trim())), "the home folder isn't readable: {out}");
+        if let Some(file) = std::fs::read_dir(&home).unwrap().filter_map(|e| e.ok()).find(|e| e.path().is_file()) {
+            let out = super::run(&dir, &format!("cat '{}'", file.path().display())).await.unwrap();
+            assert!(!out.starts_with("exit 0"), "{out}");
+        }
         let out = super::run(&dir, "env").await.unwrap();
         assert!(!out.contains("API_KEY") && !out.contains("TOKEN"), "{out}");
         if std::process::Command::new("curl").arg("--version").output().is_ok() {

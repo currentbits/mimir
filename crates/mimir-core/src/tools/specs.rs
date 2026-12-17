@@ -280,8 +280,10 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             "goal_update",
             "Update this chat's goal after working on it: progress is one line on where it stands now. status: active \
              (still going), blocked (waiting on the person: say what for in why, and ask them in your reply), or done. \
-             done only when its done condition holds and this chat's run log shows it (an email sent, an event added): \
-             otherwise it's refused, and you say what's left instead.",
+             done only when its done condition holds and the run log shows something done about it (an email sent to the \
+             people it's about, an event added, a file or card saved): otherwise it's refused, and you say what's left. \
+             When the condition is something only others can make true (the money arrived, they replied) or a result the \
+             person should check, done puts it up for their review instead: its follow-ups stay on until they close it.",
             json!({"type":"object","properties":{"progress":{"type":"string"},"status":{"type":"string","enum":["active","blocked","done"]},"why":{"type":"string","description":"blocked: what you need from the person"}},"required":["progress"]}),
         ),
         ("card_read", "Read this chat's pinned cards (a shopping list, bills due, a project's state): each one's title and what it says now, including items the person ticked.", json!({"type":"object","properties":{}})),
@@ -289,9 +291,11 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             "card_write",
             "Write a card pinned in this chat, whole: the one with this title, or a new one. Use it for a list or state the \
              person keeps coming back to (\"add oat milk to my shopping list\"): it's quieter than a message. card_read \
-             first, and keep what's there (and the person's ticks) unless they asked otherwise. Markdown only: text, \
-             checklists (- [ ] item / - [x] item), tables and links; never HTML. Up to 6,000 characters.",
-            json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"]}),
+             first, and keep what's there unless they asked otherwise; items the person ticked stay ticked when you write them \
+             again. Markdown only: text, checklists (- [ ] item / - [x] item), tables and links; never HTML. Up to 6,000 \
+             characters. For a tracker, keep each row's first cell (or \"- label: value\" label) the same from one version to \
+             the next: the app shows what changed by it.",
+            json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"reset_ticks":{"type":"boolean","description":"only when the person asked to clear their ticks"}},"required":["title","body"]}),
         ),
         (
             "routine_update",

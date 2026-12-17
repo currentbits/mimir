@@ -198,9 +198,10 @@ async fn api(app: AppHandle, host: State<'_, Host>, cmd: String, args: Value) ->
             "search" => host.db.meeting_search(args["query"].as_str().unwrap_or(""), 50)
                 .map(|v| json!(v.into_iter().map(|(id, title, started_at, ts, who, text)| json!({"id": id, "title": title, "started_at": started_at, "ts": ts, "who": who, "text": text})).collect::<Vec<_>>()))
                 .map_err(|e| format!("{e:#}")),
-            "get" | "rename" | "notes" | "speaker" | "summary" | "delete" => {
+            "get" | "rename" | "notes" | "speaker" | "summary" | "delete" | "choose" => {
                 let cmd = match action {
                     "get" => "meeting",
+                    "choose" => "meeting_choose",
                     "rename" => "meeting_rename",
                     "notes" => "meeting_notes",
                     "speaker" => "meeting_speaker",

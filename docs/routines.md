@@ -48,17 +48,27 @@ buttons, and they work in Mimir itself, whatever the AI is doing:
 
 - **Pause:** its follow-ups don't run, and a task it handed to another bot stops, even mid-run. Its result
   is never told. **Resume** picks up where it was, without a rush of missed runs.
-- **Done:** it's finished. Its follow-ups are removed. After reading outside content, a bot's *done* asks you first,
-  and the card says what it removes.
+- **Done:** it's finished. Its follow-ups are removed; before you mark it done, Mimir lists the follow-ups and routines
+  that stop. After reading outside content, a bot's *done* asks you first, and the card says what it removes.
 - **Remove:** the goal goes, and so do its follow-ups and handed-over tasks.
 
 **Blocked.** When the bot needs something from you (which quote to take), it marks the goal *blocked*, says what it
 needs, and the goal shows in **Needs you** until you answer in the chat. Its follow-ups keep running.
 
-**Done means done.** A bot can only mark a goal done when the chat's run log shows something done towards it since the
-goal was set, like an email sent or an event added. Saying so isn't enough, and neither is booking another follow-up.
-Otherwise it's refused, and the bot says what's left. You can always mark it done yourself. A done goal stays done:
-remove it, or ask for a new one.
+**Done means done.** A bot can only mark a goal done on what the run log shows was done for it since it was set: in
+its chat, and in tasks it handed to other bots. Saying so isn't enough, and neither is booking another follow-up.
+
+- **An action about the goal** closes it: an email sent or an event added whose recipient, subject or title shares a
+  telling word with the goal or its done condition ("refund for order 1842" and a goal about order 1842). Something
+  else done in the chat meanwhile (a dentist's appointment) doesn't count, and the bot is told so.
+- **An outcome only others decide** doesn't close it: when the done condition is that the money arrived, someone
+  replied, a booking was confirmed, a sent email only shows it was asked for. The goal waits as **Ready for your
+  review**, with what the bot did, in the chat and in Needs you. Its follow-ups keep checking meanwhile.
+- **A result for you to look at** (a file saved, a card pinned, a file sent to you) also goes to your review.
+
+On a goal ready for your review, **It's done** closes it, and **Not yet** sends it back to the bot. You can always mark
+a goal done yourself. A done goal stays done, with what it was closed on: remove it, or ask for a new one. The matching
+is on English words, so a goal described in other words may go to your review rather than close by itself.
 
 **Outside content.** Working on a goal usually means reading pages and email, so a bot can update its progress after
 reading outside content without asking you. The goal is marked as such (its card says so): from then on bots read it as
@@ -277,8 +287,8 @@ Each routine is sent:
   checks ran; nothing needed you";
 - **on a card**: nothing is sent; the result replaces a card pinned at the top of the chat in the app (bills due,
   this week's to-buy list). A first line `# Title` names the card. Each run is shown the card as it is now, including
-  items you ticked, and told to keep your ticks unless an item is done with. Remove the card and the next run makes a
-  new one. See [Pinned cards](bots-and-chats.md#pinned-cards).
+  items you ticked; your ticks stay on items it writes again, and the card lists what changed since its last version.
+  Remove the card and the next run makes a new one. See [Pinned cards](bots-and-chats.md#pinned-cards).
 - **just logged**: nothing is sent; Activity shows what it found.
 
 Every run's reply is kept in **Activity**.
@@ -290,6 +300,18 @@ delayed or cancelled", instead of waiting. At most 3 results a day come through 
 that, the result waits as usual and says it matched. You set the rule in the Routines tab (Edit); a bot can't set or
 change it, so nothing it reads on a web page can widen it. A page can still try to make the AI think your rule holds,
 which is what the daily cap is for. Rehearsals and **Run now** don't use it.
+
+**Why now?** In the app, every message a routine sent has a *Why now?* link under it. It says what started it (its
+schedule, a one-off reminder, a follow-up the bot booked, a watched page that changed), why it came right away rather
+than waiting (results set to come right away, or your *come through right away* rule), and how often it has written
+to you lately ("wrote to you in 4 of its last 20 runs"). Three ways to hear from it less, right there:
+
+- **Only when…**: one line of your own, like "the price is below $80" or "Sam replied". The bot is told it on each
+  run and stays silent when it doesn't hold (as a quiet check does when there's nothing). As you type, Mimir tries a
+  rule with a number in it ("below $80", "over 25%") against the routine's last 20 results and shows which would have
+  come through; a rule without a number it can't check, and says so. Like *come through right away*, only you set it.
+- **Move to digest**: its results wait for the daily digest.
+- **Pause**: it stops until you resume it in Routines.
 
 You can reply to what a routine sent ("skip the crypto stuff"), and the same goes for the digest and the weekly review.
 A new routine's first three results end by asking "Anything here you didn't need, or something missing?": reply, and
@@ -325,6 +347,23 @@ The first item in the sidebar collects what's waiting on you: approvals, runs th
 fix button: "Couldn't reach the AI. Is it running?" → *Check the AI account*), bots that can't connect (a rejected
 token, an AI account that's signed out; the bot's chat says so too, with a way to its settings), approvals nobody
 answered in time, memory suggestions, and [goals](#goals) that are over their budget or blocked on you.
+
+A suggestion appears when you've allowed the same plain ask five times in 30 days and never denied it: **Allow…**
+sets that tool (or that tool on that site) to Allow for every bot, after saying so; it still asks after outside
+content. **Keep asking** dismisses it. For one bot or one task instead, use *Allow for…* on its next card.
+
+**Following and Finished.** Two more tabs at the top of Needs you answer "what changed while I was away?" across every
+bot, without opening each chat (the sidebar's count stays what needs you):
+
+- **Following:** every goal still on, with its bot, who it's waiting on ("Waiting on you", "Ready for your review",
+  "Checks again tomorrow at 9:00"), the last thing done for it and when; and every quiet check and watch, with what
+  it found last time ("No change"), when it looks next, and Pause / Resume.
+- **Finished:** goals finished in the last two weeks, with what each was closed on.
+
+**Timeline** on a goal (here, or the clock on its pinned card) lists what was done for it, oldest first: when it was
+set, each follow-up and handed-over task, each email sent or file saved (from the run log), each ask and your answer,
+and when it went to your review or was done; then what's booked next. Turns in its chat that only talked are counted,
+not listed; Activity has every run.
 
 Routines run with nobody watching, so an approval a routine needs is **parked** there for 24 hours instead of being
 denied after 5 minutes; when you approve, that exact action runs and the chat says so. The menu-bar / tray icon shows

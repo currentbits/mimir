@@ -40,6 +40,12 @@ computer while another bot has it waits up to 30 seconds, then says it's busy. T
 too. When you take over, the browser shows the profile of the bot that used it last (the one asking you, at a
 handoff).
 
+**In the chat.** While a bot works on the computer, the app's chat shows it under the bot's steps: "Ada is using the
+computer on playtomic.io", with **Watch** (the screen, live, right there) and **Take over** (opens Computer). A bot
+that's waiting for another one says "Waiting for the computer: Bo is using it"; while you have it, "You have the
+computer" with **Give back**. While a bot is signing in (a password being typed), the strip only says so: there's
+nothing to watch. The strip shows only in your own chats, not in a guest's or a group's.
+
 ## Signing in from your phone
 
 At a sign-in page, a bot asks Mimir to sign in (`computer_signin`). It never types a password itself, and never sees one.

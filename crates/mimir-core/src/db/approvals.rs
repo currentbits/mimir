@@ -32,6 +32,56 @@ pub struct Approval {
     /// A link to this card in the app, for chat-app cards you can edit there. Not stored.
     #[serde(skip)]
     pub edit_link: Option<String>,
+    /// The chat's goal while it's on, for "For this task" (a grant that ends with it).
+    pub goal_id: Option<i64>,
+    /// How the app may answer it (`Approval::answers`), so its buttons and `decide` agree.
+    pub choices: Vec<&'static str>,
+}
+
+/// Where an approval is answered: the app (which can show what each choice means, and confirm), or a chat app, the
+/// tray or a short channel (a button, no room to explain): fewer choices there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Surface {
+    App,
+    ChatApp,
+}
+
+impl Approval {
+    /// Every way this approval may be answered, least lasting first, in one place: the app's buttons, a chat app's
+    /// card, the tray and `decide` all go by it, and `decide` refuses anything else.
+    /// - `once`, `deny`: always.
+    /// - `run`: anything like it until this reply ends; a plain ask from a reply still going.
+    /// - `task`, `day`: a grant for this bot, in this chat, for this kind of request: until the chat's goal ends, or
+    ///   for 24 hours. Only a plain ask, never in a guest's chat; a sent email, a saved login, a command never get one.
+    ///   The app offers both; a chat app only `task` (and only with a goal).
+    /// - `always`: every bot, every chat, no end. Not for what needs you every time (signing in, taking over, a
+    ///   command, your files, your own Ask first rules, a routine's drift), and never in a guest's chat. In a chat app
+    ///   not on a card that asked because of outside content, a sensitive source or a request it didn't match: there
+    ///   the app asks you to confirm first, and a button can't.
+    pub fn answers(&self, at: Surface) -> Vec<&'static str> {
+        let mut v = vec!["once", "deny"];
+        if matches!(self.kind.as_str(), "signin" | "takeover") {
+            return v;
+        }
+        let plain = self.kind == "rule" && !self.guest;
+        if plain && !self.parked {
+            v.push("run");
+        }
+        if plain && self.goal_id.is_some() {
+            v.push("task");
+        }
+        if plain && at == Surface::App {
+            v.push("day");
+        }
+        let never = matches!(self.kind.as_str(), "drift" | "userfile" | "target" | "shell") || self.guest;
+        let confirm = matches!(self.kind.as_str(), "guarded" | "sensitive" | "unasked");
+        // A guest's card answered in your app: a plain allow for that tool (still guarded), not never-ask.
+        let guest_kind = self.kind == "guest" && at == Surface::ChatApp;
+        if !never && !guest_kind && !(confirm && at == Surface::ChatApp) {
+            v.push("always");
+        }
+        v
+    }
 }
 
 /// (tool, site, times allowed, the bot that asked last).
@@ -249,7 +299,8 @@ impl Db {
             "SELECT id, chat_id, tool, summary, status, created_at, expires_at, tg_message_id, bot_id, kind, site, parked_args IS NOT NULL,
              (SELECT COUNT(*) FROM approvals p WHERE p.tool = approvals.tool AND p.site IS approvals.site AND p.kind = 'rule' AND p.status = 'approved' AND p.id < approvals.id),
              draft, reason, coalesce((SELECT guest FROM chats WHERE chats.chat_id = approvals.chat_id AND approvals.chat_id != 0), 0),
-             delivery FROM approvals WHERE {sql} ORDER BY id"
+             delivery, (SELECT id FROM goals WHERE goals.chat_id = approvals.chat_id AND goals.status IN ('active','blocked','review'))
+             FROM approvals WHERE {sql} ORDER BY id"
         ))?;
         let v = st
             .query_map([p], |r| {
@@ -272,10 +323,12 @@ impl Db {
                     guest: r.get(15)?,
                     delivery: r.get(16)?,
                     edit_link: None,
+                    goal_id: r.get(17)?,
+                    choices: vec![],
                 })
             })?
-            .collect::<Result<_, _>>()?;
-        Ok(v)
+            .collect::<Result<Vec<Approval>, _>>()?;
+        Ok(v.into_iter().map(|mut a| { a.choices = a.answers(Surface::App); a }).collect())
     }
 
     pub fn approval(&self, id: i64) -> Result<Option<Approval>> {

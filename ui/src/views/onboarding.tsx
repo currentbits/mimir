@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { inDesktop, invoke, remoteServer } from '../api'
 import { schedule, type Look } from '../format'
-import { openLink } from '../markdown'
+import { Markdown, openLink } from '../markdown'
 import { Avatar, Icon } from '../ui'
 import { ACCOUNT_ORDER, KEYED, ACCOUNTS, SignInGrok, SignInChatGPT, ConnectOpenRouter, ModelInput } from './accounts'
 import { TEMPLATES, BLANK, addStarterRoutines } from './bot'
@@ -44,6 +44,13 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const [skip, setSkip] = useState<string[]>([])
   const [library, setLibrary] = useState<LibrarySkill[]>([])
   const [busy, setBusy] = useState(false)
+  // Start with a result: a sample from a made-up day, written by the account they just picked (nothing of theirs is read).
+  const [sample, setSample] = useState<{ kind: string; text: string | null; err?: string } | null>(null)
+  const trySample = (kind: string) => {
+    setSample({ kind, text: null })
+    invoke<string>('sample_result', { provider, model: model.trim() || null, baseUrl: provider === 'local' ? acc?.base : null, kind })
+      .then(text => setSample({ kind, text }), e => setSample({ kind, text: null, err: String(e) }))
+  }
   // Suggestions already set up: trying again after an error doesn't make a second copy.
   const made = useRef(new Set<string>())
   useEffect(() => { invoke<LibrarySkill[]>('skill_library', { chatId: LOCAL }).then(setLibrary, () => {}) }, [])
@@ -199,6 +206,17 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
             <div>
               <h1>{name.trim() || 'Your bot'} is ready</h1>
               <p className="lead">{plate.length ? `${name.trim() || 'It'} suggests a starter team. Untick what you don’t want; change any of it later.` : 'Tell it about yourself. Everything it remembers shows up in Memory, where you can correct or forget it.'}</p>
+            </div>
+            <div className="sample">
+              {!sample ? <button className="btn btn-sm" onClick={() => trySample(plate[0] ?? 'brief')}><Icon name="bolt" size={13} />See a sample first</button>
+                : <>
+                  <div className="sample-head"><b>{PLATE.find(p => p.id === sample.kind)?.label ?? 'A morning briefing'}</b>
+                    <span className="hint">A sample from a made-up day. Nothing of yours was read; once your email or calendar is connected, it’s built from yours.</span></div>
+                  {plate.length > 1 && <div className="chips">{plate.map(id => <button key={id} className={'chip' + (sample.kind === id ? ' on' : '')} disabled={sample.kind === id && !sample.text && !sample.err} onClick={() => trySample(id)}>{PLATE.find(p => p.id === id)?.label}</button>)}</div>}
+                  {sample.text ? <div className="sample-body selectable"><Markdown text={sample.text} /></div>
+                    : sample.err ? <p className="hint">Couldn’t make a sample: {sample.err}</p>
+                    : <p className="hint">Writing it…</p>}
+                </>}
             </div>
             {plate.length > 0 ? (
               <ul className="tips plan" aria-label="Starter team">

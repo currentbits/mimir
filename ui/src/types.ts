@@ -21,7 +21,7 @@ export type Kind = 'convention' | 'knowledge' | 'task'
 
 export type Delivery = 'now' | 'digest' | 'log' | 'card'
 
-export type Routine = { id: number; bot_id: number; quiet: boolean; paused: boolean; chat_id: number; cron: string; prompt: string; next_fire: number; delivery: Delivery; once?: boolean; watch?: string; urgent?: string; ends?: number; followup?: boolean; goal_held?: boolean; for_goal?: boolean }
+export type Routine = { id: number; bot_id: number; quiet: boolean; paused: boolean; chat_id: number; cron: string; prompt: string; next_fire: number; delivery: Delivery; once?: boolean; watch?: string; urgent?: string; ends?: number; followup?: boolean; goal_held?: boolean; for_goal?: boolean; only_when?: string }
 
 export type Tab = 'chat' | 'memory' | 'skills' | 'routines' | 'activity'
 
@@ -38,7 +38,21 @@ export type Approval = { id: number; bot_id: number; chat_id: number; tool: stri
   /** A card whose text you can edit before it goes: its fields (subject and body editable; to, cc and account shown). */
   draft?: Record<string, string> | null
   /** shown:<where> once a card or the app showed it; failed:<error> (or shown:app; card failed:…) if its chat-app card couldn't be sent. */
-  delivery?: string | null }
+  delivery?: string | null
+  /** The chat's goal while it's on (For this task ends with it). */
+  goal_id?: number | null
+  /** How this may be answered here, least lasting first (the core's list; decide refuses anything else). */
+  choices?: Answer[] }
+
+/** once and deny always; run: anything like it until this reply ends; task: this bot, this chat, until its goal ends;
+ *  day: this bot, this chat, for 24 hours; always: every bot, every chat, no end. */
+export type Answer = 'once' | 'deny' | 'run' | 'task' | 'day' | 'always'
+
+/** Access you gave one bot for a while (Settings → Permissions → Active access). */
+export type Grant = { id: number; bot_id: number; chat_id: number; tool: string; site: string | null; goal_id: number | null; goal: string | null; expires_at: number; uses: number; last_used: number | null; created_at: number; live: boolean }
+
+/** What a bot would do with a tool, from the gate's own evaluator (nothing runs). */
+export type Preview = { decision: 'allow' | 'ask' | 'deny'; why: string[]; bot: string; tool: string; site: string | null }
 
 export type Busy = { bot_id: number; chat_id: number; trigger: string; step: string | null }
 
@@ -49,7 +63,10 @@ export type Model = { id: string; tools: boolean | null; name?: string }
 export type Hold = { key: string; bot_id: number; routine_id: number | null; routine?: string | null; person?: string | null; until: number; why: string; cap: boolean }
 
 /** A chat's goal: one lasting objective its bot works on until it's done. */
-export type Goal = { id: number; bot_id: number; chat_id: number; text: string; done_when: string; status: 'active' | 'paused' | 'blocked' | 'done'; progress: string; why: string; budget: number; spent: number; tainted: boolean; updated_at: number }
+/** review: the bot says it's done, but the log can only show part of it (it asked, or saved something): you close it. */
+export type Goal = { id: number; bot_id: number; chat_id: number; text: string; done_when: string; status: 'active' | 'paused' | 'blocked' | 'review' | 'done'; progress: string; why: string; budget: number; spent: number; tainted: boolean; created_at: number; updated_at: number
+  /** What it was closed on, or put up for review with: one receipt or result per line. */
+  evidence?: string; done_at?: number | null }
 
 /** A plain ask you keep allowing (5 times in 30 days, never denied): Needs you offers to stop asking. */
 export type RuleHint = { tool: string; site: string | null; times: number; bot_id: number }
