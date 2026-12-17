@@ -268,6 +268,18 @@ a card as HTML anyway. Tick an item and it's saved as your edit: the card shows 
 sees your ticks the next time it reads or rewrites the card. Each card folds away from its title, and the bin removes
 it. A chat holds up to 20 cards.
 
+**Trackers.** A card that's kept up to date (flight prices, an order's status, who still owes a reply) works as a
+tracker:
+
+- **Your ticks stay.** An item you ticked stays ticked when the bot writes the card again, as long as the item is
+  still there (matched by its words, whatever the case or spacing). Untick it and that sticks too. Only if you ask the
+  bot to clear your ticks does it start fresh.
+- **What changed.** Under the card, *Changed since …* lists what the bot's last rewrite changed: a value in a table
+  row ("AMS→LIS, Price: €89 → €74"), a `- label: value` line, a row or item that's new or gone. Rows are matched by
+  their first cell, so the bot keeps those the same from one version to the next. A rewrite that only re-ticks your
+  items doesn't count as a change.
+- **As of.** A routine's card says when it was true ("as of 10 min ago"), not just when it was touched.
+
 ## Incognito
 
 The mask button in the app's chat starts an incognito chat: the bot can't see or save memories, routines or meetings,

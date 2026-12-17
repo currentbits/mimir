@@ -465,6 +465,9 @@ button.chat-pill:active { transform: translateX(-50%) scale(0.97); }
 .pinned-card .hint { font-size: 11px; }
 .pinned-card[open] summary { margin-bottom: 6px; }
 .pinned-card .md { max-height: 260px; overflow-y: auto; }
+.card-changes { margin-top: 6px; padding-top: 6px; border-top: 0.5px solid var(--line); font-size: 12px; }
+.card-changes ul { margin: 3px 0 0; padding-left: 16px; color: var(--text-2); }
+.card-changes li { margin: 1px 0; }
 .caret { display: inline-block; width: 7px; height: 1.05em; margin-left: 2px; vertical-align: -0.15em; border-radius: 2px; background: var(--pig, var(--text)); animation: blink 1s steps(2, start) infinite; }
 @keyframes blink { to { visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) { .caret { animation: none; opacity: .6; } }

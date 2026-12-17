@@ -291,9 +291,11 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             "card_write",
             "Write a card pinned in this chat, whole: the one with this title, or a new one. Use it for a list or state the \
              person keeps coming back to (\"add oat milk to my shopping list\"): it's quieter than a message. card_read \
-             first, and keep what's there (and the person's ticks) unless they asked otherwise. Markdown only: text, \
-             checklists (- [ ] item / - [x] item), tables and links; never HTML. Up to 6,000 characters.",
-            json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"]}),
+             first, and keep what's there unless they asked otherwise; items the person ticked stay ticked when you write them \
+             again. Markdown only: text, checklists (- [ ] item / - [x] item), tables and links; never HTML. Up to 6,000 \
+             characters. For a tracker, keep each row's first cell (or \"- label: value\" label) the same from one version to \
+             the next: the app shows what changed by it.",
+            json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"reset_ticks":{"type":"boolean","description":"only when the person asked to clear their ticks"}},"required":["title","body"]}),
         ),
         (
             "routine_update",

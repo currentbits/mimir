@@ -589,6 +589,7 @@ fn migrate_v17(c: &Connection) -> Result<()> {
 
 /// Version 18: access you give one bot for a while (grants: for a goal, or for 24 hours), and a goal that waits for
 /// your review (the bot says it's done, but the log can't show it): goals get `review` and the evidence it was closed on.
+/// Trackers (cards keep your ticks and their last version) and a routine's "only tell me when".
 fn migrate_v18(c: &Connection) -> Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS grants(id INTEGER PRIMARY KEY, bot_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, tool TEXT NOT NULL,
@@ -610,6 +611,13 @@ fn migrate_v18(c: &Connection) -> Result<()> {
              UPDATE goals SET done_at = updated_at WHERE status = 'done';
              DROP TABLE goals_old;",
         )?;
+    }
+    // Trackers: the items you ticked (kept when the bot rewrites the card) and the bot's previous version (what changed).
+    // A routine's "only tell me when …".
+    for (table, col, def) in [("cards", "ticks", "TEXT NOT NULL DEFAULT '[]'"), ("cards", "prev", "TEXT NOT NULL DEFAULT ''"), ("cards", "prev_at", "INTEGER NOT NULL DEFAULT 0"), ("routines", "only_when", "TEXT NOT NULL DEFAULT ''")] {
+        if !c.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name='{col}'"))?.exists([])? {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"))?;
+        }
     }
     Ok(())
 }
@@ -780,6 +788,7 @@ mod tests {
         assert!(d.c().prepare("SELECT delivery FROM approvals").is_ok(), "v16 ran");
         assert!(d.c().prepare("SELECT workdir, file_write FROM bots").is_ok(), "v17 ran");
         assert!(d.c().prepare("SELECT tool, goal_id, expires_at FROM grants").is_ok() && d.c().prepare("SELECT evidence, done_at FROM goals").is_ok(), "v18 ran");
+        assert!(d.c().prepare("SELECT ticks, prev, prev_at FROM cards").is_ok() && d.c().prepare("SELECT only_when FROM routines").is_ok(), "trackers and only-when");
         d.goal_set(1, 3, "Get the refund", "the money is back", 0, false).unwrap();
         d.goal_progress(3, "sent the request", None, "", false).unwrap();
         assert!(d.c().execute("UPDATE goals SET status='review' WHERE chat_id=3", []).is_ok(), "v18 allows review");
@@ -1843,10 +1852,10 @@ mod tests {
     #[test]
     fn cards_write_tick_and_routine() {
         let d = db();
-        assert!(d.card_write(1, 5, "Shopping", "<b>milk</b>", false).is_err(), "no HTML");
-        let k = d.card_write(1, 5, "Shopping", "- [ ] milk\n- [ ] eggs", false).unwrap();
+        assert!(d.card_write(1, 5, "Shopping", "<b>milk</b>", false, false).is_err(), "no HTML");
+        let k = d.card_write(1, 5, "Shopping", "- [ ] milk\n- [ ] eggs", false, false).unwrap();
         // Same title (any case) is the same card, rewritten whole.
-        assert_eq!(d.card_write(1, 5, "shopping", "- [ ] milk\n- [ ] eggs\n- [ ] bread", false).unwrap().id, k.id);
+        assert_eq!(d.card_write(1, 5, "shopping", "- [ ] milk\n- [ ] eggs\n- [ ] bread", false, false).unwrap().id, k.id);
         let t = d.card_tick(5, k.id, 1, "- [ ] eggs").unwrap();
         assert!(t.by_you && t.body.contains("- [x] eggs") && t.body.contains("- [ ] milk"));
         assert!(d.card_tick(5, k.id, 1, "- [ ] eggs").is_err(), "the line changed since");
@@ -1862,6 +1871,30 @@ mod tests {
         assert_eq!(d.cards(5).unwrap().len(), 2);
         d.routine_set_delivery(5, r.id, "card").unwrap();
         assert!(d.card_delete(5, c.id).unwrap() && d.cards(5).unwrap().len() == 1);
+    }
+
+    #[test]
+    fn a_tracker_keeps_your_ticks_and_says_what_changed() {
+        let d = db();
+        let r = d.routine_create(1, 5, "0 8 * * *", "Track flight prices", false).unwrap();
+        let first = "# Flights\n| Route | Price | Seats |\n|---|---|---|\n| AMS→LIS | €89 | 4 |\n| AMS→OPO | €120 | 9 |\n\n- [ ] Book Lisbon\n- [ ] Ask Sam about dates\n- Cheapest day: Tue";
+        let k = d.card_from_routine(&r, first, false).unwrap();
+        assert!(k.changes.is_empty() && k.prev_at == 0, "nothing to compare with yet");
+        d.card_tick(5, k.id, 6, "- [ ] Ask Sam about dates").unwrap();
+        // The next run writes the list out fresh: your tick stays, and the rows are matched by what's in their first cell.
+        let next = "# Flights\n| Route | Price | Seats |\n|---|---|---|\n| AMS→LIS | €74 | 4 |\n| AMS→BCN | €60 | 2 |\n\n- [ ] Book Lisbon\n- [ ]  ask sam about DATES\n- Cheapest day: Wed";
+        let k = d.card_from_routine(&r, next, false).unwrap();
+        assert!(k.body.contains("- [x]  ask sam about DATES") && k.body.contains("- [ ] Book Lisbon"), "{}", k.body);
+        assert_eq!(k.changes, ["AMS→LIS, Price: €89 → €74", "New: AMS→BCN", "Cheapest day: Tue → Wed", "Gone: AMS→OPO"]);
+        assert!(k.prev_at > 0 && !k.by_you);
+        // Written again the same (ticks aside): it still says what changed since the last real change.
+        assert_eq!(d.card_from_routine(&r, next, false).unwrap().changes.len(), 4);
+        // An item the bot took out is forgotten; asked to clear the ticks, it can.
+        let w = d.card_write(1, 5, "Flights", "- [ ] Ask Sam about dates", false, true).unwrap();
+        assert!(w.body.contains("- [ ] Ask Sam"), "reset");
+        d.card_tick(5, w.id, 0, "- [ ] Ask Sam about dates").unwrap();
+        d.card_tick(5, w.id, 0, "- [x] Ask Sam about dates").unwrap();
+        assert!(d.card_write(1, 5, "Flights", "- [ ] Ask Sam about dates", false, false).unwrap().body.contains("- [ ]"), "you unticked it");
     }
 
     #[test]

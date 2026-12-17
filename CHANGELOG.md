@@ -36,6 +36,12 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   with what the bot did. Its follow-ups keep checking until you say *It's done* or *Not yet*.
 - **What stops, before it stops:** marking a goal done lists the follow-ups and routines that go with it first.
 
+### Trackers
+- **Your ticks stay:** an item you ticked on a pinned card stays ticked when the bot or a routine writes the card
+  again, until you untick it or ask the bot to clear them.
+- **What changed:** a card the bot rewrote lists what's different from its last version (a price in a table row, a
+  status line, a row that's new or gone), and a routine's card says *as of* when.
+
 ### Meetings
 - **What was promised, tracked:** under a meeting's notes, each action item and promise gets **Track mine** (a
   reminder for you), **Wait for them** (the bot checks in three days whether it was done and offers a nudge, without

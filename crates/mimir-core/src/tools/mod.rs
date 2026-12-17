@@ -2079,7 +2079,7 @@ mod tests {
         assert!(out.contains("## Shopping") && out.contains("- [x] oat milk") && out.contains("changed by the person"), "{out}");
         assert!(!ctx.is_tainted());
         // Written after reading a page: whoever reads it next has read that page too.
-        ctx.db.card_write(1, 9, "News", "- a headline", true).unwrap();
+        ctx.db.card_write(1, 9, "News", "- a headline", true, false).unwrap();
         call(&ctx, "card_read", &json!({})).await.unwrap();
         assert!(ctx.is_tainted());
         assert!(!usable(&ToolCtx::new(ctx.db.clone(), 1, crate::INCOGNITO_CHAT), "card_write"), "incognito keeps nothing");

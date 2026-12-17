@@ -912,7 +912,7 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             }
         }
         "card_write" => {
-            let k = ctx.db.card_write(ctx.bot_id, ctx.chat_id, s(args, "title")?, s(args, "body")?, ctx.is_tainted())?;
+            let k = ctx.db.card_write(ctx.bot_id, ctx.chat_id, s(args, "title")?, s(args, "body")?, ctx.is_tainted(), args["reset_ticks"].as_bool() == Some(true))?;
             format!("card \"{}\" updated; the person sees it pinned in this chat", k.title)
         }
         "routine_delete" => {

@@ -287,8 +287,8 @@ Each routine is sent:
   checks ran; nothing needed you";
 - **on a card**: nothing is sent; the result replaces a card pinned at the top of the chat in the app (bills due,
   this week's to-buy list). A first line `# Title` names the card. Each run is shown the card as it is now, including
-  items you ticked, and told to keep your ticks unless an item is done with. Remove the card and the next run makes a
-  new one. See [Pinned cards](bots-and-chats.md#pinned-cards).
+  items you ticked; your ticks stay on items it writes again, and the card lists what changed since its last version.
+  Remove the card and the next run makes a new one. See [Pinned cards](bots-and-chats.md#pinned-cards).
 - **just logged**: nothing is sent; Activity shows what it found.
 
 Every run's reply is kept in **Activity**.

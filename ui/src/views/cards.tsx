@@ -8,7 +8,7 @@ import { Markdown } from '../markdown'
 import type { Goal } from '../types'
 import { GoalTimeline } from './following'
 
-type Card = { id: number; bot_id: number; chat_id: number; routine_id: number | null; title: string; body: string; by_you: boolean; updated_at: number }
+type Card = { id: number; bot_id: number; chat_id: number; routine_id: number | null; title: string; body: string; by_you: boolean; updated_at: number; prev_at: number; changes: string[] }
 
 const tokens = (n: number) => n >= 10000 ? `${Math.round(n / 1000)}k` : String(n)
 
@@ -84,10 +84,15 @@ export function PinnedCards({ chatId, botId, botName }: { chatId: number; botId?
         <details key={k.id} className="pinned-card" open style={{ '--pig': pigment(k.bot_id) } as React.CSSProperties}>
           <summary>
             <Icon name="pin" size={13} /><span className="pinned-title">{k.title}</span>
-            <span className="mono hint" title={fullTime(k.updated_at)}>{k.by_you ? 'you' : botName(k.bot_id)} · {ago(k.updated_at)}</span>
+            {/* A routine's card is a snapshot: say when it was true, not just when it was touched. */}
+            <span className="mono hint" title={fullTime(k.updated_at)}>{k.by_you ? 'you' : botName(k.bot_id)} · {k.routine_id && !k.by_you ? `as of ${ago(k.updated_at)}` : ago(k.updated_at)}</span>
             <button className="btn btn-ghost btn-danger btn-sm" title="Remove this card" aria-label="Remove this card" onClick={e => { e.preventDefault(); void remove(k) }}><Icon name="trash" size={13} /></button>
           </summary>
           <Markdown text={k.body} onTick={tick(k)} />
+          {k.changes.length > 0 && <div className="card-changes" title={`Compared with the version from ${fullTime(k.prev_at)}`}>
+            <span className="hint">Changed since {ago(k.prev_at)}</span>
+            <ul>{k.changes.map((c, i) => <li key={i}>{c}</li>)}</ul>
+          </div>}
         </details>
       ))}
     </div>
