@@ -2,9 +2,10 @@ import { useContext, useEffect, useState } from 'react'
 import { invoke } from '../api'
 import { ago, ahead, fullTime, IDLE } from '../format'
 import { Markdown, openLink } from '../markdown'
-import { ask, tell, Avatar, Empty, Icon, Row } from '../ui'
+import { ask, tell, Avatar, Empty, Icon, Row, Segmented } from '../ui'
 import { RUN_TITLE } from './activity'
 import { closeGoal } from './cards'
+import { FollowingView } from './following'
 import { toolLabel } from './settings'
 import { Bots, INCOGNITO } from '../shared'
 import type { Approval, Chat, Hold, Inbox, Run, Tab } from '../types'
@@ -135,7 +136,7 @@ function ApprovalCard({ a, where, leaving, decide, inline }: {
       </form> : <div className="choices">
         <button className="btn" onClick={() => setWhy('')}>Deny…</button>
         {d && <button className="btn" onClick={() => setEdits(edits ? null : { subject: d.subject ?? '', body: d.body ?? '' })}>{edits ? 'Undo edits' : 'Edit'}</button>}
-        {longer.length > 0 && <button className="btn" aria-expanded={picking} onClick={() => setPicking(!picking)}>{picking ? 'Just this once' : 'Allow for…'}</button>}
+        {longer.length > 0 && <button className="btn" aria-expanded={picking} onClick={() => setPicking(!picking)}>{picking ? 'Back' : 'Allow for…'}</button>}
         <button className="btn btn-primary" onClick={() => approve()}>{a.kind === 'plan' ? 'Approve plan' : Object.keys(changed).length ? (a.tool === 'email_send' ? 'Send as edited' : 'Allow as edited') : 'Allow once'}</button>
       </div>}
       {!a.parked && <Countdown until={a.expires_at} />}
@@ -275,14 +276,26 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
   const gone = useLeave()
   const where = (id: number) => { const c = chats.find(x => x.chat_id === id); return id === INCOGNITO ? 'Incognito chat' : c ? chatName(c) : `chat ${id}` }
   const dismiss = (kind: 'run' | 'approval' | 'mail', id: number) => gone.leave(id, () => invoke('inbox_dismiss', { kind, id }).then(reload, e => { reload(); return tell(`Couldn't dismiss it: ${e}`) }))
+  // Needs you is what's waiting on you (the sidebar counts only that); Following and Finished are what every bot is
+  // on, and what it finished, for coming back after a while.
+  const [tab, setTab] = useState<'needs' | 'following' | 'finished'>('needs')
   if (!data) return null
+  const lead = { needs: 'What your bots are waiting on, and anything that stopped working.', following: 'Every goal and watch your bots are on: who is waiting, what changed, what happens next.', finished: 'What your bots finished in the last two weeks, and what it was closed on.' }[tab]
+  const head = (
+    <div className="page-head"><div><h1 className="display">{tab === 'needs' ? 'Needs you' : tab === 'following' ? 'Following' : 'Finished'}</h1>
+      <p className="lead">{lead}</p></div>
+      <Segmented size="sm" label="Show" value={tab} onChange={setTab} options={[{ id: 'needs', label: 'Needs you' }, { id: 'following', label: 'Following' }, { id: 'finished', label: 'Finished' }]} />
+    </div>
+  )
+  if (tab !== 'needs') return <div className="inbox">{head}<FollowingView tab={tab} openChat={openChat} /></div>
   if (!inboxCount(data) && !troubled.length) return (
-    <Empty icon="check" title="All clear">Nothing needs you right now. Approvals, runs that didn't work, bots that can't connect, memory suggestions and memories to confirm show up here.</Empty>
+    <div className="inbox">{head}
+      <Empty icon="check" title="All clear">Nothing needs you right now. Approvals, runs that didn't work, bots that can't connect, memory suggestions and memories to confirm show up here. What your bots are working on is under Following.</Empty>
+    </div>
   )
   return (
     <div className="inbox">
-      <div className="page-head"><div><h1 className="display">Needs you</h1>
-        <p className="lead">What your bots are waiting on, and anything that stopped working.</p></div></div>
+      {head}
       {data.damage && <>
         <div className="section-title" style={{ marginTop: 0 }}><h2>Your data</h2></div>
         <div className="group">

@@ -1447,7 +1447,11 @@ pub fn preview(db: &Db, bot: i64, tool: &str, site: Option<&str>, outside: bool,
     let mut why = vec![];
     let decision = match v.decision.as_str() {
         "deny" if !v.enabled => {
-            why.push(format!("{} can't {what} here: it isn't in its tools (its page → What it can do), or not in this kind of chat.", b.name));
+            why.push(if b.allows(tool) {
+                format!("{} can't {what} here yet: it needs setting up first (an email account, a calendar, a search service…), or it doesn't work in this kind of chat.", b.name)
+            } else {
+                format!("{} can't {what}: it isn't in its tools (its page → What it can do).", b.name)
+            });
             "deny"
         }
         "deny" => {

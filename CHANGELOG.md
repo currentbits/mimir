@@ -21,6 +21,13 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 - **Ask less, not never:** the Needs you suggestion for something you allow often now offers a plain Allow (which still
   asks after outside content) and says that it's for every bot, instead of Always.
 
+### Needs you
+- **Following and Finished:** two tabs beside Needs you show every goal and watch your bots are on (who it's waiting on,
+  the last thing done, what happens next, Pause for a watch) and what they finished in the last two weeks. The sidebar
+  still counts only what needs you.
+- **A goal's timeline:** what was done for it, in order: follow-ups, handed-over tasks, emails sent and files saved
+  (from the run log), your answers to its asks, and what's booked next. From Following, or the clock on its card.
+
 ### Goals
 - **Closed on what's about it:** a bot can only mark a goal done on an email or calendar entry that's about the goal
   (who it went to, what it said). An unrelated email or appointment in the same chat no longer counts.

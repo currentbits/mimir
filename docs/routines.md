@@ -336,6 +336,23 @@ fix button: "Couldn't reach the AI. Is it running?" → *Check the AI account*),
 token, an AI account that's signed out; the bot's chat says so too, with a way to its settings), approvals nobody
 answered in time, memory suggestions, and [goals](#goals) that are over their budget or blocked on you.
 
+A suggestion appears when you've allowed the same plain ask five times in 30 days and never denied it: **Allow…**
+sets that tool (or that tool on that site) to Allow for every bot, after saying so; it still asks after outside
+content. **Keep asking** dismisses it. For one bot or one task instead, use *Allow for…* on its next card.
+
+**Following and Finished.** Two more tabs at the top of Needs you answer "what changed while I was away?" across every
+bot, without opening each chat (the sidebar's count stays what needs you):
+
+- **Following:** every goal still on, with its bot, who it's waiting on ("Waiting on you", "Ready for your review",
+  "Checks again tomorrow at 9:00"), the last thing done for it and when; and every quiet check and watch, with what
+  it found last time ("No change"), when it looks next, and Pause / Resume.
+- **Finished:** goals finished in the last two weeks, with what each was closed on.
+
+**Timeline** on a goal (here, or the clock on its pinned card) lists what was done for it, oldest first: when it was
+set, each follow-up and handed-over task, each email sent or file saved (from the run log), each ask and your answer,
+and when it went to your review or was done; then what's booked next. Turns in its chat that only talked are counted,
+not listed; Activity has every run.
+
 Routines run with nobody watching, so an approval a routine needs is **parked** there for 24 hours instead of being
 denied after 5 minutes; when you approve, that exact action runs and the chat says so. The menu-bar / tray icon shows
 the count, and its menu lists what's waiting with Allow and Deny, so you can answer without opening the window.

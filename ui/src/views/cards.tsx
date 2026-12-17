@@ -6,6 +6,7 @@ import { ago, fullTime, pigment } from '../format'
 import { ask, Icon, tell } from '../ui'
 import { Markdown } from '../markdown'
 import type { Goal } from '../types'
+import { GoalTimeline } from './following'
 
 type Card = { id: number; bot_id: number; chat_id: number; routine_id: number | null; title: string; body: string; by_you: boolean; updated_at: number }
 
@@ -30,8 +31,9 @@ export async function closeGoal(chatId: number, g: Goal): Promise<boolean> {
 
 /** The goal pinned above the cards: yours to pause, resume, mark done or remove, whatever the bot is doing. Waiting
  *  for your review, it says what the bot did and what only you can tell, with It's done / Not yet. */
-function GoalCard({ chatId, botName, onTimeline }: { chatId: number; botName: (id: number) => string; onTimeline?: () => void }) {
+function GoalCard({ chatId, botName }: { chatId: number; botName: (id: number) => string }) {
   const { goal: g, setGoal, load } = useGoal(chatId)
+  const [showTimeline, setShowTimeline] = useState(false)
   if (!g) return null
   const status = (s: Goal['status']) => invoke<Goal>('goal_status', { chatId, status: s }).then(setGoal, e => tell(String(e)))
   const done = () => closeGoal(chatId, g).then(load, e => tell(`Couldn't mark it done: ${e}`))
@@ -44,7 +46,7 @@ function GoalCard({ chatId, botName, onTimeline }: { chatId: number; botName: (i
       <summary>
         <Icon name="bolt" size={13} /><span className="pinned-title">{g.text}</span>
         <span className="mono hint" title={fullTime(g.updated_at)}>{shown[g.status]} · {botName(g.bot_id)} · {ago(g.updated_at)}</span>
-        {onTimeline && <button className="btn btn-ghost btn-sm" title="What was done for it, and what’s next" aria-label="The goal's timeline" onClick={e => { e.preventDefault(); onTimeline() }}><Icon name="clock" size={13} /></button>}
+        <button className="btn btn-ghost btn-sm" title="What was done for it, and what’s next" aria-label="The goal's timeline" aria-pressed={showTimeline} onClick={e => { e.preventDefault(); setShowTimeline(!showTimeline) }}><Icon name="clock" size={13} /></button>
         {on && <button className="btn btn-ghost btn-sm" title="Pause: its follow-ups wait, and tasks it handed over stop" aria-label="Pause the goal" onClick={e => { e.preventDefault(); void status('paused') }}><Icon name="pause" size={13} /></button>}
         {g.status === 'paused' && <button className="btn btn-ghost btn-sm" title="Go on (its budget starts over)" aria-label="Resume the goal" onClick={e => { e.preventDefault(); void status('active') }}><Icon name="play" size={13} /></button>}
         {g.status !== 'done' && g.status !== 'review' && <button className="btn btn-ghost btn-sm" title="It's done: its follow-ups are removed" aria-label="Mark the goal done" onClick={e => { e.preventDefault(); void done() }}><Icon name="check" size={13} /></button>}
@@ -61,6 +63,7 @@ function GoalCard({ chatId, botName, onTimeline }: { chatId: number; botName: (i
       <p className="hint">Done when {g.done_when}.{g.budget > 0 && ` ${tokens(g.spent)} of ${tokens(g.budget)} tokens used.`}{g.why && g.status !== 'review' && ` ${g.why[0].toUpperCase()}${g.why.slice(1)}.`}{g.tainted && ' Written after reading outside content: bots treat it as such.'}</p>
       {g.status === 'done' && g.evidence && <p className="hint">Closed on: {g.evidence.split('\n').join('; ')}</p>}
       {g.progress && <Markdown text={g.progress} />}
+      {showTimeline && <GoalTimeline chatId={chatId} />}
     </details>
   )
 }

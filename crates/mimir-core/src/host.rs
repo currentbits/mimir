@@ -1540,6 +1540,10 @@ impl Host {
             // The chat's goal, and yours to pause, resume, mark done or remove: local, whatever the AI is doing. Pausing or
             // removing it also cuts off tasks it handed to other bots.
             "goal" => ok(self.db.goal(arg(a, "chat_id")?)?),
+            // What was done for the chat's goal, ask by ask and receipt by receipt, who it waits on and what's next.
+            "goal_timeline" => ok(self.db.goal_timeline(arg(a, "chat_id")?)?),
+            // Needs you → Following and Finished: every bot's goals and watches, and goals finished lately.
+            "following" => ok(self.db.following()?),
             // What stops when the goal is done or removed: its follow-ups and routines (shown before you close it).
             "goal_routines" => ok(self.db.goal_routines(arg(a, "chat_id")?)?.into_iter().map(|r| json!({"id": r.id, "prompt": r.prompt, "next_fire": r.next_fire, "once": r.once, "followup": r.followup})).collect::<Vec<_>>()),
             "goal_status" => {

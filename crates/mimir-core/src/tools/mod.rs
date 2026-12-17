@@ -1487,7 +1487,7 @@ mod tests {
         let (d, why) = said("web_fetch", Some("https://Example.com/"), true, false);
         assert!(d == "allow" && why.contains("only reads"), "{why}");
         let (d, why) = said("email_send", None, false, true);
-        assert!(d == "deny" && why.contains("isn't in its tools") || d == "ask", "{d} {why}");
+        assert!(d == "deny" && why.contains("needs setting up first"), "no email account here: {d} {why}");
         db.set_rule("routine_delete", "always").unwrap();
         let (d, why) = said("routine_delete", None, true, false);
         assert!(d == "allow" && why.contains("every bot"), "{why}");

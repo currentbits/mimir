@@ -1188,6 +1188,28 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .perm-all { display: flex; gap: 4px; }
 .goal-check { margin: 4px 0 8px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 13px; }
 .goal-check p { margin: 0; }
+.inbox .page-head { align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.inbox .page-head > .segmented { margin-left: auto; }
+.inbox-row-more { padding: 0 16px 12px 54px; }
+.follow-item + .follow-item { border-top: 0.5px solid var(--line); }
+.inbox-desc.waiting-you { color: var(--pending); }
+.goal-tl { font-size: 12.5px; }
+.goal-tl ol { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 8px; }
+.goal-tl ol > li { display: grid; grid-template-columns: 92px 1fr; gap: 10px; align-items: baseline; }
+.goal-tl-at { color: var(--text-3); font-size: 11.5px; }
+.goal-tl-next { color: var(--text-3); }
+.goal-tl-review b, .goal-tl-asked b { color: var(--pending); }
+.goal-tl-receipts { list-style: none; margin: 3px 0 0; padding: 0; color: var(--text-2); }
+.goal-tl-receipts li { display: flex; gap: 5px; align-items: center; }
+.goal-tl .hint { margin-top: 8px; }
+@media (max-width: 560px) {
+  .inbox-row-more { padding-left: 16px; }
+  .goal-tl ol > li { grid-template-columns: 1fr; gap: 2px; }
+  /* Buttons go under the text on a phone, so neither squeezes the other. */
+  .inbox-row { grid-template-columns: 26px 1fr; }
+  .inbox-row .row-ctl { grid-column: 2; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .inbox .page-head > .segmented { margin-left: 0; }
+}
 .inbox-desc.evidence { margin: 4px 0 0; padding-left: 18px; }
 .goal-check ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); }
 .goal-check-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; }
