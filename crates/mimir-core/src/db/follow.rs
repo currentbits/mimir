@@ -225,7 +225,13 @@ mod tests {
         assert!(watch["routine"]["id"] == w.id && watch["last"]["said"] == "No change", "{watch}");
         assert!(all["finished"].as_array().unwrap().is_empty());
         // Waiting for review: it's the person's; done, it moves to Finished, with nothing next.
-        d.goal_review(9, &["Sent an email to returns@north.example".into()], "Asked North", "only you can say whether the $84 is credited to my card").unwrap();
+        d.goal_review(9, &["Sent an email to returns@north.example".into()], "Asked North", "only you can say whether the $84 is credited to my card", false).unwrap();
+        assert!(!d.goal(9).unwrap().unwrap().tainted);
+        // Moved to review by a run that had read outside content: the goal stays marked.
+        d.goal_review(9, &[], "", "check it", true).unwrap();
+        assert!(d.goal(9).unwrap().unwrap().tainted);
+        d.goal_review(9, &["Sent an email to returns@north.example".into()], "Asked North", "only you can say whether the $84 is credited to my card", false).unwrap();
+        assert!(d.goal(9).unwrap().unwrap().tainted, "and stays marked");
         assert_eq!(d.goal_timeline(9).unwrap()["waiting_on"], "you");
         d.goal_status(9, "done", "").unwrap();
         let all = d.following().unwrap();

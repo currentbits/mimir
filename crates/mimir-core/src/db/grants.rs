@@ -48,6 +48,12 @@ impl Db {
         Ok(c.last_insert_rowid())
     }
 
+    /// A goal's grants end with it (done or removed): revoked for good.
+    pub(crate) fn grants_end_goal(&self, goal: i64) -> Result<()> {
+        self.c().execute("UPDATE grants SET revoked=1 WHERE goal_id=?1", [goal])?;
+        Ok(())
+    }
+
     /// The live grant that covers this request, if any.
     pub fn grant_live(&self, bot: i64, chat: i64, tool: &str, site: Option<&str>) -> Result<Option<i64>> {
         Ok(self

@@ -161,6 +161,8 @@ impl Db {
                 self.routine_delete(r.chat_id, r.id)?;
             }
             self.c().execute("UPDATE goals SET done_at=?2 WHERE id=?1", params![g.id, t])?;
+            // A done goal isn't taken up again, so access given for it ends for good.
+            self.grants_end_goal(g.id)?;
         }
         // Not yet (from review): back to work, with what was shown kept for the record.
         self.c().execute("UPDATE goals SET status=?2, why=?3, updated_at=?4 WHERE id=?1", params![g.id, status, why, t])?;
@@ -173,15 +175,17 @@ impl Db {
 
     /// The bot says it's done, but the log can only show part of it (it asked, or saved something for you to check):
     /// it waits for you, saying `why`, with its follow-ups still on. Only you close it then.
-    pub fn goal_review(&self, chat: i64, evidence: &[String], progress: &str, why: &str) -> Result<Goal> {
+    /// `tainted`: written by a run that had read outside content (the goal stays marked, as with goal_progress).
+    pub fn goal_review(&self, chat: i64, evidence: &[String], progress: &str, why: &str, tainted: bool) -> Result<Goal> {
         let g = self.goal(chat)?.context("this chat has no goal")?;
         if !GOAL_LIVE.contains(&g.status.as_str()) {
             bail!("the goal is {}; only the person can change it now", g.status);
         }
         let progress = crate::tools::truncate(progress.split_whitespace().collect::<Vec<_>>().join(" ").trim(), 300);
         self.c().execute(
-            "UPDATE goals SET status='review', why=?2, evidence=?3, progress=CASE WHEN ?4 = '' THEN progress ELSE ?4 END, updated_at=?5 WHERE id=?1",
-            params![g.id, why, evidence.join("\n"), progress, now()],
+            "UPDATE goals SET status='review', why=?2, evidence=?3, progress=CASE WHEN ?4 = '' THEN progress ELSE ?4 END, updated_at=?5,
+               tainted = tainted OR ?6 WHERE id=?1",
+            params![g.id, why, evidence.join("\n"), progress, now(), tainted],
         )?;
         self.goal(chat)?.context("goal gone")
     }
@@ -216,6 +220,8 @@ impl Db {
             self.routine_delete(r.chat_id, r.id)?;
         }
         let stopped = self.goal_stop_tasks(g.id, true)?;
+        // Revoked, not just unused: SQLite can give a later goal this id, and the grants mustn't come back with it.
+        self.grants_end_goal(g.id)?;
         self.c().execute("DELETE FROM goals WHERE id=?1", [g.id])?;
         Ok(stopped)
     }

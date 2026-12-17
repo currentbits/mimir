@@ -1445,9 +1445,21 @@ mod tests {
         let handed = ToolCtx { via_bot: Some(scout), depth: 1, ..ToolCtx::new(db.clone(), 1, 0) };
         assert_eq!(evaluate(&handed, "routine_delete", &gone).unwrap().decision, "ask");
         // The goal ends: so does the grant, kept for Settings' history.
+        let old_goal = db.goal(0).unwrap().unwrap().id;
         db.goal_status(0, "done", "").unwrap();
         assert_eq!(evaluate(&ctx, "routine_delete", &gone).unwrap().decision, "ask");
         assert!(!db.grants().unwrap()[0].live);
+        // A new goal that SQLite gives the same id doesn't bring the old goal's grants back.
+        let next = db.goal_set(1, 0, "Tidy my memory", "nothing stale is left", 0, false).unwrap();
+        assert_eq!(next.id, old_goal, "the id is reused");
+        assert_eq!(evaluate(&ctx, "routine_delete", &gone).unwrap().decision, "ask");
+        // Removed rather than done: the same.
+        let id = db.grant_add(1, 0, "routine_delete", None, Some(next.id), 0, None).unwrap();
+        assert_eq!(evaluate(&ctx, "routine_delete", &gone).unwrap().decision, "grant");
+        db.goal_delete(0).unwrap();
+        assert_eq!(db.goal_set(1, 0, "Tidy my skills", "unused ones are gone", 0, false).unwrap().id, next.id);
+        assert_eq!(evaluate(&ctx, "routine_delete", &gone).unwrap().decision, "ask", "grant #{id} stays ended");
+        db.goal_delete(0).unwrap();
         // For 24 hours in a chat with no goal: "task" isn't an answer there; revoking ends it at once.
         let id = db.approval_create(1, 7, "routine_delete", "Delete #9", 60, "rule", None).unwrap();
         assert!(!db.approval(id).unwrap().unwrap().choices.contains(&"task"));

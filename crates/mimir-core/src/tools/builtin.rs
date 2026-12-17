@@ -905,7 +905,7 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
                     // Something real, but not the outcome itself: the person checks.
                     let shown: Vec<String> = about.iter().chain(&results).cloned().collect();
                     let why = if !about.is_empty() { format!("only you can say whether {}", g.done_when) } else { format!("check {} against: {}", if results.len() == 1 { "the result" } else { "the results" }, g.done_when) };
-                    ctx.db.goal_review(ctx.chat_id, &shown, progress, &why)?;
+                    ctx.db.goal_review(ctx.chat_id, &shown, progress, &why, ctx.is_tainted())?;
                     format!(
                         "Not closed yet: it waits for the person's review ({why}), on: {}. Its follow-ups stay on, so keep checking for the outcome; tell the person what to look at. If something new shows it's done, goal_update done again.",
                         shown.join("; ")
