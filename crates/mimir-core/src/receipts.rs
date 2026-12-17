@@ -190,6 +190,82 @@ pub fn backing(calls: &[ToolCall]) -> Vec<String> {
     calls.iter().filter(|c| done(c) && c.tool != "routine_create").filter_map(receipt).collect()
 }
 
+/// One thing the log shows was done for a goal: what to say (a receipt), what it was about (who it went to, what it
+/// said or was called), and whether it's an action that reached someone (an email, a calendar entry) or a result for
+/// the person to look at (a file saved, a card pinned, a file sent to them).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Evidence {
+    pub line: String,
+    pub about: String,
+    pub action: bool,
+}
+
+/// What the log shows was done, as evidence a goal could be closed on: actions with their receipts, and results.
+/// Booking a follow-up or a routine is more work, not a result.
+pub fn evidence(calls: &[ToolCall]) -> Vec<Evidence> {
+    let mut v = vec![];
+    for c in calls.iter().filter(|c| done(c)) {
+        let s = c.summary.as_str();
+        let e = match c.tool.as_str() {
+            "email_send" | "calendar_create" => receipt(c).map(|line| Evidence { line, about: s.to_string(), action: true }),
+            "mail_send" | "messages_send" => Some(Evidence { line: format!("Sent: {}", crate::tools::truncate(s, 120)), about: s.to_string(), action: true }),
+            // "Create notes/plan.md: …": the file is the result; what it says counts for what it's about.
+            "file_write" | "file_export" => {
+                let path = s.split_once(' ').map_or(s, |(_, r)| r).split(": ").next().unwrap_or(s);
+                Some(Evidence { line: format!("Saved {path}"), about: s.to_string(), action: false })
+            }
+            "card_write" => Some(Evidence { line: s.replace("Update the card", "Pinned the card"), about: s.to_string(), action: false }),
+            "send_file" => Some(Evidence { line: crate::tools::truncate(s, 120), about: s.to_string(), action: false }),
+            _ => None,
+        };
+        if let Some(e) = e.filter(|e| !v.contains(e)) {
+            v.push(e);
+        }
+    }
+    v
+}
+
+/// Words that tie a receipt to a goal: lower case, 4+ letters (or numbers of 2+ digits: an order number), not the
+/// everyday ones, with a plural's s off; an address is split into its parts (returns@north.example: returns, north).
+// ponytail: English word lists and a plural's s; a goal said in other words or another language matches less
+fn key_words(text: &str) -> std::collections::HashSet<String> {
+    const COMMON: &[&str] = &[
+        "send", "sent", "email", "mail", "with", "from", "that", "this", "have", "will", "your", "about", "done", "when", "they", "them", "their", "there",
+        "what", "which", "would", "should", "could", "into", "been", "were", "after", "before", "make", "sure", "back", "need", "more", "some", "just",
+        "than", "then", "also", "only", "over", "each", "other", "here", "today", "tomorrow", "week", "add", "added", "calendar", "event", "create", "update",
+        "card", "file", "saved", "save", "note", "notes", "example", "http", "https", "www", "com", "org", "net", "subject", "text", "body", "find", "found",
+        "know", "tell", "told", "said", "says", "please", "thanks", "thank", "hello", "dear", "regards", "best", "pinned", "rewrite",
+    ];
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| (w.chars().count() >= 4 && !w.chars().all(|c| c.is_ascii_digit())) || (w.len() >= 2 && w.chars().all(|c| c.is_ascii_digit())))
+        .map(|w| if w.chars().count() > 4 && w.ends_with('s') && !w.ends_with("ss") { w[..w.len() - 1].to_string() } else { w.to_string() })
+        .filter(|w| !COMMON.contains(&w.as_str()))
+        .collect()
+}
+
+/// This piece of evidence is about the goal: it shares a telling word with what the goal is or when it's done (or
+/// one starting the same: plumber and plumbing, insurance and insurer).
+pub fn about_goal(e: &Evidence, goal: &str, done_when: &str) -> bool {
+    let g = key_words(&format!("{goal} {done_when}"));
+    let stem = |w: &str| w.chars().take(5).collect::<String>();
+    key_words(&e.about).iter().any(|w| g.contains(w) || (w.chars().count() >= 5 && g.iter().any(|x| x.chars().count() >= 5 && stem(x) == stem(w))))
+}
+
+/// "Done when" names something someone else has to do or that has to arrive (the money is back, they replied, the
+/// booking is confirmed): what the bot did can show it asked, never that it happened. Only the person can say so.
+// ponytail: English phrase list
+pub fn needs_others(done_when: &str) -> bool {
+    const OUTCOMES: &[&str] = &[
+        "receive", "credited", "credit ", "refunded", "reimburs", "arrive", "deliver", "replied", "replies", "reply", "respond", "answered", "confirmed",
+        "confirms", "accepted", "accepts", "approved", "approves", "agreed", "agrees", "paid", "pays", "signed", "fixed", "resolved", "repaired", "returned",
+        "back in", "is back", "are back", "in my account", "in the account", "in our account", "on my card", "landed", "comes through", "goes through",
+        "came through", "shipped", "granted", "issued", "processed",
+    ];
+    let d = format!("{} ", done_when.to_lowercase());
+    OUTCOMES.iter().any(|w| d.contains(w))
+}
+
 /// Every call a run made, and those of the runs it handed tasks to (what another bot did counts for the reply).
 pub fn calls_of(db: &Db, run: i64) -> anyhow::Result<Vec<ToolCall>> {
     let mut calls = db.tool_calls(run)?;
@@ -205,6 +281,33 @@ mod tests {
 
     fn call(tool: &str, summary: &str, decision: &str, ok: bool, result: &str) -> ToolCall {
         ToolCall { id: 0, tool: tool.into(), summary: summary.into(), decision: decision.into(), ok, result: result.into(), ts: 0 }
+    }
+
+    #[test]
+    fn evidence_counts_for_a_goal_only_when_its_about_it() {
+        let sent = call("email_send", "Send an email to returns@north.example: \"Order 1842: when is my refund?\"", "allow", true, "sent");
+        let dentist = call("calendar_create", "Add to Home: Tue 14 Oct 15:00, \"Dentist\" at the clinic", "allow", true, "added");
+        let report = call("file_write", "Create suppliers/comparison.md: | Supplier | Price |", "allow", true, "ok");
+        let refused = call("email_send", "Send an email to boss@work.example: \"Refund\"", "deny", false, "blocked");
+        let ev = evidence(&[sent, dentist, report, refused]);
+        assert_eq!(ev.iter().map(|e| (e.line.as_str(), e.action)).collect::<Vec<_>>(), vec![
+            ("Sent an email to returns@north.example", true),
+            ("Added Tue 14 Oct 15:00, \"Dentist\"", true),
+            ("Saved suppliers/comparison.md", false),
+        ]);
+        let refund = ("Get my $84 refund for order 1842 from North", "the $84 is credited to my card");
+        assert!(about_goal(&ev[0], refund.0, refund.1), "the order number and the shop");
+        assert!(!about_goal(&ev[1], refund.0, refund.1), "a dentist's appointment isn't the refund");
+        assert!(!about_goal(&ev[0], "Find a plumber", "a plumber is booked"));
+        assert!(about_goal(&Evidence { line: String::new(), about: "Send an email to bob@plumbing.example: \"Tuesday works\"".into(), action: true }, "Find a plumber who can come this week", "a plumber is booked"));
+        assert!(about_goal(&ev[2], "Compare three suppliers' prices", "a comparison table is saved"));
+        // What only others can make true: a sent email shows it was asked for, never that it happened.
+        for d in ["the $84 is credited to my card", "Dana replied with a quote", "the booking is confirmed", "the refund is in the account", "the parcel arrived"] {
+            assert!(needs_others(d), "{d}");
+        }
+        for d in ["the email to Dana is sent", "a plumber is booked", "a comparison table is saved", "the appointment is in my calendar"] {
+            assert!(!needs_others(d), "{d}");
+        }
     }
 
     #[test]

@@ -1948,7 +1948,7 @@ impl Core {
             }
             // So does one for a goal that's paused, or that just went over its budget.
             if let Some(g) = self.db.goal_of("delegations", d.id)?
-                && (!["active", "blocked"].contains(&g.status.as_str()) || self.db.goal_check_budget(&g)?)
+                && (!crate::db::GOAL_LIVE.contains(&g.status.as_str()) || self.db.goal_check_budget(&g)?)
             {
                 continue;
             }

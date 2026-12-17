@@ -2143,9 +2143,47 @@ mod tests {
         db.approval_decide(a.id, false, None).unwrap();
         assert!(ask.await.unwrap().is_err());
         assert_eq!(db.routines(9).unwrap().len(), 2, "denied: both stay");
-        // Done for real: the follow-up goes with the goal, the person's routine stays.
-        call(&ctx, "goal_update", &json!({"progress": "Paid", "status": "done"})).await.unwrap();
+        // The email asked for the refund; only the person can say it's in the account. It waits for their review, its
+        // follow-up still on (the money may not be there yet).
+        let out = call(&ctx, "goal_update", &json!({"progress": "Sent the bank details", "status": "done"})).await.unwrap();
+        assert!(out.contains("Not closed yet") && out.contains("Sent an email to claims@insurer.example"), "{out}");
+        let g = db.goal(9).unwrap().unwrap();
+        assert!(g.status == "review" && g.why.contains("only you can say whether the refund is in the account") && g.evidence.contains("claims@insurer.example"), "{g:?}");
+        assert_eq!(db.routines(9).unwrap().len(), 2, "its follow-up keeps checking");
+        assert!(db.goals_waiting().unwrap().iter().any(|w| w.id == g.id), "Needs you shows it");
+        // The bot can still note progress meanwhile; it stays waiting for the person.
+        call(&ctx, "goal_update", &json!({"progress": "Insurer says 3-5 days"})).await.unwrap();
+        assert_eq!(db.goal(9).unwrap().unwrap().status, "review");
+        // The person confirms: done, and the follow-up goes with the goal, their own routine stays.
+        db.goal_status(9, "done", "").unwrap();
+        let g = db.goal(9).unwrap().unwrap();
+        assert!(g.status == "done" && g.done_at.is_some());
         assert_eq!(db.routines(9).unwrap().iter().map(|r| r.id).collect::<Vec<_>>(), vec![news.id]);
+    }
+
+    #[tokio::test]
+    async fn a_goal_isnt_closed_on_something_unrelated_and_a_saved_result_goes_to_the_person() {
+        let p = std::env::temp_dir().join(format!("mimir-goal-proof-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let ctx = ToolCtx::new(db.clone(), 1, 9);
+        call(&ctx, "goal_set", &json!({"goal": "Get my $84 refund for order 1842 from North", "done_when": "the $84 is credited to my card"})).await.unwrap();
+        // Something else done in the chat meanwhile isn't the goal.
+        db.tool_call_log(None, 9, "calendar_create", "Add to Home: Tue 14 Oct 15:00, \"Dentist\" at the clinic", "allow", true, "added").unwrap();
+        let no = call(&ctx, "goal_update", &json!({"progress": "Done", "status": "done"})).await.unwrap_err().to_string();
+        assert!(no.contains("none of it is about this goal") && no.contains("Dentist"), "{no}");
+        assert_eq!(db.goal(9).unwrap().unwrap().status, "active");
+        // A research goal's result is a file: the person checks it.
+        let c2 = ToolCtx::new(db.clone(), 1, 10);
+        call(&c2, "goal_set", &json!({"goal": "Compare three suppliers' prices", "done_when": "a comparison table is saved"})).await.unwrap();
+        db.tool_call_log(None, 10, "file_write", "Create suppliers.md: | Supplier | Price |", "allow", true, "ok").unwrap();
+        let out = call(&c2, "goal_update", &json!({"progress": "Table saved", "status": "done"})).await.unwrap();
+        assert!(out.contains("Saved suppliers.md"), "{out}");
+        let g = db.goal(10).unwrap().unwrap();
+        assert!(g.status == "review" && g.why.starts_with("check the result"), "{g:?}");
+        // Not yet: back to work.
+        db.goal_status(10, "active", "").unwrap();
+        assert_eq!(db.goal(10).unwrap().unwrap().status, "active");
     }
 
     #[tokio::test]

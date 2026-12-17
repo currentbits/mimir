@@ -4,6 +4,7 @@ import { ago, ahead, fullTime, IDLE } from '../format'
 import { Markdown, openLink } from '../markdown'
 import { ask, tell, Avatar, Empty, Icon, Row } from '../ui'
 import { RUN_TITLE } from './activity'
+import { closeGoal } from './cards'
 import { toolLabel } from './settings'
 import { Bots, INCOGNITO } from '../shared'
 import type { Approval, Chat, Hold, Inbox, Run, Tab } from '../types'
@@ -460,10 +461,15 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
             <div key={g.id} className="inbox-row">
               <Avatar id={b.id} name={b.name} size={28} still />
               <div className="inbox-main">
-                <div className="inbox-title">“{g.text}” {g.status === 'blocked' ? 'needs you' : 'is paused'}</div>
-                <div className="inbox-desc">{g.why ? `${g.why[0].toUpperCase()}${g.why.slice(1)}.` : ''} In {where(g.chat_id)}.{g.status === 'paused' ? ' Go on, and it gets the same budget again.' : ''}</div>
+                <div className="inbox-title">“{g.text}” {g.status === 'blocked' ? 'needs you' : g.status === 'review' ? 'is ready for your review' : 'is paused'}</div>
+                <div className="inbox-desc">{g.why ? `${g.status === 'review' ? `${b.name} says it’s done, but ` : ''}${g.status === 'review' ? g.why : g.why[0].toUpperCase() + g.why.slice(1)}.` : ''} In {where(g.chat_id)}.{g.status === 'paused' ? ' Go on, and it gets the same budget again.' : ''}{g.status === 'review' ? ' Its follow-ups keep checking until you close it.' : ''}</div>
+                {g.status === 'review' && g.evidence && <ul className="inbox-desc evidence">{g.evidence.split('\n').map(l => <li key={l}>{l}</li>)}</ul>}
               </div>
               <div className="row-ctl">
+                {g.status === 'review' && <>
+                  <button className="btn btn-sm" onClick={() => invoke('goal_status', { chatId: g.chat_id, status: 'active' }).then(reload, e => tell(`Couldn't send it back: ${e}`))}>Not yet</button>
+                  <button className="btn btn-sm btn-primary" onClick={() => closeGoal(g.chat_id, g).then(reload, e => tell(`Couldn't mark it done: ${e}`))}>It’s done</button>
+                </>}
                 {g.status === 'paused' && <button className="btn btn-sm" onClick={() => invoke('goal_status', { chatId: g.chat_id, status: 'active' }).then(reload, e => tell(`Couldn't let it go on: ${e}`))}>Go on</button>}
                 <button className="btn btn-sm btn-ghost" onClick={() => openChat(g.chat_id, 'chat')}>Open the chat</button>
               </div>

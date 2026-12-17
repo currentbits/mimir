@@ -21,6 +21,14 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 - **Ask less, not never:** the Needs you suggestion for something you allow often now offers a plain Allow (which still
   asks after outside content) and says that it's for every bot, instead of Always.
 
+### Goals
+- **Closed on what's about it:** a bot can only mark a goal done on an email or calendar entry that's about the goal
+  (who it went to, what it said). An unrelated email or appointment in the same chat no longer counts.
+- **Ready for your review:** when the done condition is something only others can make true (the refund is credited,
+  they replied) or the result is a file or card for you to check, the goal waits for you, in the chat and in Needs you,
+  with what the bot did. Its follow-ups keep checking until you say *It's done* or *Not yet*.
+- **What stops, before it stops:** marking a goal done lists the follow-ups and routines that go with it first.
+
 ## 0.8.0
 
 ### The app

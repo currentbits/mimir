@@ -19,25 +19,47 @@ function useGoal(chatId: number) {
   return { goal, setGoal, load }
 }
 
-/** The goal pinned above the cards: yours to pause, resume, mark done or remove, whatever the bot is doing. */
-function GoalCard({ chatId, botName }: { chatId: number; botName: (id: number) => string }) {
+/** Mark a goal done, saying first what stops with it (its follow-ups and routines). True if it was. */
+export async function closeGoal(chatId: number, g: Goal): Promise<boolean> {
+  const stops = await invoke<{ id: number; prompt: string; next_fire: number; followup: boolean }[]>('goal_routines', { chatId }).catch(() => [])
+  const list = stops.map(r => `• ${r.followup ? 'Follow-up' : 'Routine'} ${fullTime(r.next_fire)}: ${r.prompt.length > 80 ? `${r.prompt.slice(0, 80)}…` : r.prompt}`).join('\n')
+  if (!await ask(`Mark “${g.text}” done?${stops.length ? `\n\nThese stop:\n${list}` : '\n\nNothing else is scheduled for it.'}`, 'Mark done')) return false
+  await invoke('goal_status', { chatId, status: 'done' })
+  return true
+}
+
+/** The goal pinned above the cards: yours to pause, resume, mark done or remove, whatever the bot is doing. Waiting
+ *  for your review, it says what the bot did and what only you can tell, with It's done / Not yet. */
+function GoalCard({ chatId, botName, onTimeline }: { chatId: number; botName: (id: number) => string; onTimeline?: () => void }) {
   const { goal: g, setGoal, load } = useGoal(chatId)
   if (!g) return null
   const status = (s: Goal['status']) => invoke<Goal>('goal_status', { chatId, status: s }).then(setGoal, e => tell(String(e)))
+  const done = () => closeGoal(chatId, g).then(load, e => tell(`Couldn't mark it done: ${e}`))
   const remove = () => ask(`Remove the goal “${g.text}”? The follow-ups it booked go with it, and tasks it handed to other bots stop.`, 'Remove', true)
     .then(ok => { if (ok) void invoke('goal_delete', { chatId }).then(load, e => tell(`Couldn't remove it: ${e}`)) })
-  const on = g.status === 'active' || g.status === 'blocked'
+  const on = g.status === 'active' || g.status === 'blocked' || g.status === 'review'
+  const shown: Record<Goal['status'], string> = { active: 'active', paused: 'paused', blocked: 'needs you', review: 'ready for your review', done: 'done' }
   return (
-    <details className="pinned-card" open style={{ '--pig': pigment(g.bot_id) } as React.CSSProperties}>
+    <details className={'pinned-card' + (g.status === 'review' ? ' goal-review' : '')} open style={{ '--pig': pigment(g.bot_id) } as React.CSSProperties}>
       <summary>
         <Icon name="bolt" size={13} /><span className="pinned-title">{g.text}</span>
-        <span className="mono hint" title={fullTime(g.updated_at)}>{g.status} · {botName(g.bot_id)} · {ago(g.updated_at)}</span>
+        <span className="mono hint" title={fullTime(g.updated_at)}>{shown[g.status]} · {botName(g.bot_id)} · {ago(g.updated_at)}</span>
+        {onTimeline && <button className="btn btn-ghost btn-sm" title="What was done for it, and what’s next" aria-label="The goal's timeline" onClick={e => { e.preventDefault(); onTimeline() }}><Icon name="clock" size={13} /></button>}
         {on && <button className="btn btn-ghost btn-sm" title="Pause: its follow-ups wait, and tasks it handed over stop" aria-label="Pause the goal" onClick={e => { e.preventDefault(); void status('paused') }}><Icon name="pause" size={13} /></button>}
         {g.status === 'paused' && <button className="btn btn-ghost btn-sm" title="Go on (its budget starts over)" aria-label="Resume the goal" onClick={e => { e.preventDefault(); void status('active') }}><Icon name="play" size={13} /></button>}
-        {g.status !== 'done' && <button className="btn btn-ghost btn-sm" title="It's done: its follow-ups are removed" aria-label="Mark the goal done" onClick={e => { e.preventDefault(); void status('done') }}><Icon name="check" size={13} /></button>}
+        {g.status !== 'done' && g.status !== 'review' && <button className="btn btn-ghost btn-sm" title="It's done: its follow-ups are removed" aria-label="Mark the goal done" onClick={e => { e.preventDefault(); void done() }}><Icon name="check" size={13} /></button>}
         <button className="btn btn-ghost btn-danger btn-sm" title="Remove this goal" aria-label="Remove this goal" onClick={e => { e.preventDefault(); void remove() }}><Icon name="trash" size={13} /></button>
       </summary>
-      <p className="hint">Done when {g.done_when}.{g.budget > 0 && ` ${tokens(g.spent)} of ${tokens(g.budget)} tokens used.`}{g.why && ` ${g.why[0].toUpperCase()}${g.why.slice(1)}.`}{g.tainted && ' Written after reading outside content: bots treat it as such.'}</p>
+      {g.status === 'review' && <div className="goal-check">
+        <p><b>Is it done?</b> {botName(g.bot_id)} did this, but {g.why || 'only you can say whether it’s done'}.</p>
+        {g.evidence && <ul>{g.evidence.split('\n').map(l => <li key={l}>{l}</li>)}</ul>}
+        <div className="goal-check-actions">
+          <button className="btn btn-sm" onClick={() => void status('active')} title={`${botName(g.bot_id)} keeps at it`}>Not yet</button>
+          <button className="btn btn-sm btn-primary" onClick={() => void done()}>It’s done</button>
+        </div>
+      </div>}
+      <p className="hint">Done when {g.done_when}.{g.budget > 0 && ` ${tokens(g.spent)} of ${tokens(g.budget)} tokens used.`}{g.why && g.status !== 'review' && ` ${g.why[0].toUpperCase()}${g.why.slice(1)}.`}{g.tainted && ' Written after reading outside content: bots treat it as such.'}</p>
+      {g.status === 'done' && g.evidence && <p className="hint">Closed on: {g.evidence.split('\n').join('; ')}</p>}
       {g.progress && <Markdown text={g.progress} />}
     </details>
   )

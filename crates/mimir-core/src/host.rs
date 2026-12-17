@@ -1540,6 +1540,8 @@ impl Host {
             // The chat's goal, and yours to pause, resume, mark done or remove: local, whatever the AI is doing. Pausing or
             // removing it also cuts off tasks it handed to other bots.
             "goal" => ok(self.db.goal(arg(a, "chat_id")?)?),
+            // What stops when the goal is done or removed: its follow-ups and routines (shown before you close it).
+            "goal_routines" => ok(self.db.goal_routines(arg(a, "chat_id")?)?.into_iter().map(|r| json!({"id": r.id, "prompt": r.prompt, "next_fire": r.next_fire, "once": r.once, "followup": r.followup})).collect::<Vec<_>>()),
             "goal_status" => {
                 crate::runtime::stop_handed(&self.db.goal_status(arg(a, "chat_id")?, &arg::<String>(a, "status")?, "")?);
                 ok(self.db.goal(arg(a, "chat_id")?)?)

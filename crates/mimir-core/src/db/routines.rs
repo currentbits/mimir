@@ -200,7 +200,7 @@ impl Db {
     pub(super) fn routines_where(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<Routine>> {
         let c = self.c();
         let mut st = c.prepare(&format!("SELECT id, chat_id, cron, prompt, next_fire, bot_id, quiet, paused, delivery, tainted, once, watch, retries, urgent, ends, followup,
-                goal_id IS NOT NULL AND goal_id NOT IN (SELECT id FROM goals WHERE status IN ('active','blocked')), goal_id IS NOT NULL FROM routines WHERE {sql} ORDER BY id"))?;
+                goal_id IS NOT NULL AND goal_id NOT IN (SELECT id FROM goals WHERE status IN ('active','blocked','review')), goal_id IS NOT NULL FROM routines WHERE {sql} ORDER BY id"))?;
         let v = st
             .query_map(p, |r| {
                 Ok(Routine {
@@ -245,7 +245,7 @@ impl Db {
         }
         // A paused or finished goal's routines wait with it.
         self.routines_where(
-            "bot_id = ?1 AND next_fire <= ?2 AND paused = 0 AND (ends = 0 OR next_fire <= ends) AND (goal_id IS NULL OR goal_id IN (SELECT id FROM goals WHERE status IN ('active','blocked')))",
+            "bot_id = ?1 AND next_fire <= ?2 AND paused = 0 AND (ends = 0 OR next_fire <= ends) AND (goal_id IS NULL OR goal_id IN (SELECT id FROM goals WHERE status IN ('active','blocked','review')))",
             [bot, t],
         )
     }

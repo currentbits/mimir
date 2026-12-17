@@ -12,7 +12,8 @@ pub struct Goal {
     pub text: String,
     /// What has to be true for it to be done.
     pub done_when: String,
-    /// active | paused | blocked (waiting on the person) | done
+    /// active | paused | blocked (waiting on the person) | review (the bot says it's done, but the log can't show it:
+    /// the person confirms) | done
     pub status: String,
     /// Where it stands, one line, written by the bot.
     pub progress: String,
@@ -28,10 +29,18 @@ pub struct Goal {
     pub spent: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// What it was closed on, or put up for your review with: receipts and results from the log, one per line.
+    pub evidence: String,
+    /// When it was marked done.
+    pub done_at: Option<i64>,
 }
 
-/// A goal's routines run and its handed-over tasks start only in these states.
-const LIVE: &str = "('active','blocked')";
+/// A goal's routines run and its handed-over tasks start only in these states: waiting for your review, its
+/// follow-ups keep checking (the credit may still not be there).
+pub(crate) const LIVE: &str = "('active','blocked','review')";
+
+/// The states a bot works on a goal in (and that keep a grant "for this task" on).
+pub const GOAL_LIVE: [&str; 3] = ["active", "blocked", "review"];
 
 impl Db {
     /// This chat's goal (a finished one too, until a new one replaces it).
@@ -39,7 +48,7 @@ impl Db {
         let c = self.c();
         let g = c
             .query_row(
-                "SELECT id, bot_id, chat_id, text, done_when, status, progress, why, budget, budget_from, created_at, updated_at, tainted FROM goals WHERE chat_id=?1",
+                "SELECT id, bot_id, chat_id, text, done_when, status, progress, why, budget, budget_from, created_at, updated_at, tainted, evidence, done_at FROM goals WHERE chat_id=?1",
                 [chat],
                 |r| {
                     Ok(Goal {
@@ -57,6 +66,8 @@ impl Db {
                         created_at: r.get(10)?,
                         updated_at: r.get(11)?,
                         tainted: r.get(12)?,
+                        evidence: r.get(13)?,
+                        done_at: r.get(14)?,
                     })
                 },
             )
@@ -100,11 +111,12 @@ impl Db {
     }
 
     /// The bot's progress line, and optionally a new state (active or blocked; done goes through goal_status after its
-    /// check). Not on a paused or finished goal: that's the person's to change.
+    /// check). Not on a paused or finished goal: that's the person's to change. One waiting for review stays so unless
+    /// the bot moves it on (it found more to do, or needs the person).
     /// `tainted`: written by a run that had read outside content; the goal stays marked from then on.
     pub fn goal_progress(&self, chat: i64, progress: &str, status: Option<&str>, why: &str, tainted: bool) -> Result<Goal> {
         let g = self.goal(chat)?.context("this chat has no goal")?;
-        if !["active", "blocked"].contains(&g.status.as_str()) {
+        if !GOAL_LIVE.contains(&g.status.as_str()) {
             bail!("the goal is {}; only the person can change it now", g.status);
         }
         let progress = progress.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -112,10 +124,14 @@ impl Db {
             bail!("keep progress to one line (up to 300 characters)");
         }
         let status = status.unwrap_or(&g.status);
-        if !["active", "blocked"].contains(&status) {
+        if !GOAL_LIVE.contains(&status) || (status == "review" && g.status != "review") {
             bail!("status is active, blocked or done");
         }
-        let why = if status == "blocked" { why.split_whitespace().collect::<Vec<_>>().join(" ") } else { String::new() };
+        let why = match status {
+            "blocked" => why.split_whitespace().collect::<Vec<_>>().join(" "),
+            "review" => g.why.clone(),
+            _ => String::new(),
+        };
         self.c().execute("UPDATE goals SET progress=?2, status=?3, why=?4, updated_at=?5, tainted = tainted OR ?6 WHERE id=?1", params![g.id, progress, status, why, now(), tainted])?;
         self.goal(chat)?.context("goal gone")
     }
@@ -144,13 +160,52 @@ impl Db {
             for r in self.routines_where("goal_id = ?1", [g.id])? {
                 self.routine_delete(r.chat_id, r.id)?;
             }
+            self.c().execute("UPDATE goals SET done_at=?2 WHERE id=?1", params![g.id, t])?;
         }
+        // Not yet (from review): back to work, with what was shown kept for the record.
         self.c().execute("UPDATE goals SET status=?2, why=?3, updated_at=?4 WHERE id=?1", params![g.id, status, why, t])?;
         match status {
             "paused" => self.goal_stop_tasks(g.id, false),
             "done" => self.goal_stop_tasks(g.id, true),
             _ => Ok(vec![]),
         }
+    }
+
+    /// The bot says it's done, but the log can only show part of it (it asked, or saved something for you to check):
+    /// it waits for you, saying `why`, with its follow-ups still on. Only you close it then.
+    pub fn goal_review(&self, chat: i64, evidence: &[String], progress: &str, why: &str) -> Result<Goal> {
+        let g = self.goal(chat)?.context("this chat has no goal")?;
+        if !GOAL_LIVE.contains(&g.status.as_str()) {
+            bail!("the goal is {}; only the person can change it now", g.status);
+        }
+        let progress = crate::tools::truncate(progress.split_whitespace().collect::<Vec<_>>().join(" ").trim(), 300);
+        self.c().execute(
+            "UPDATE goals SET status='review', why=?2, evidence=?3, progress=CASE WHEN ?4 = '' THEN progress ELSE ?4 END, updated_at=?5 WHERE id=?1",
+            params![g.id, why, evidence.join("\n"), progress, now()],
+        )?;
+        self.goal(chat)?.context("goal gone")
+    }
+
+    /// What the goal was closed on (the log's receipts), kept with it.
+    pub fn goal_set_evidence(&self, chat: i64, evidence: &[String]) -> Result<()> {
+        self.c().execute("UPDATE goals SET evidence=?2 WHERE chat_id=?1", params![chat, evidence.join("\n")])?;
+        Ok(())
+    }
+
+    /// Every call made for a goal: in its chat since it was set (the turn that set it, too), and in the runs that
+    /// belong to it elsewhere (a task it handed to another bot).
+    pub fn goal_calls(&self, g: &Goal) -> Result<Vec<ToolCall>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT id, tool, summary, decision, ok, result, ts FROM tool_calls
+             WHERE (chat_id=?1 AND ts >= ?2) OR run_id IN (SELECT id FROM runs WHERE goal_id=?3) ORDER BY id",
+        )?;
+        let v = st
+            .query_map(params![g.chat_id, g.created_at, g.id], |r| {
+                Ok(ToolCall { id: r.get(0)?, tool: r.get(1)?, summary: r.get(2)?, decision: r.get(3)?, ok: r.get(4)?, result: r.get(5)?, ts: r.get(6)? })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(v)
     }
 
     /// Remove a chat's goal, and the routines, follow-ups and handed-over tasks it started. Returns the tasks stopped
@@ -224,11 +279,11 @@ impl Db {
         Ok(true)
     }
 
-    /// Goals that need the person: paused by their budget, or blocked on them.
+    /// Goals that need the person: paused by their budget, blocked on them, or waiting for their review.
     pub fn goals_waiting(&self) -> Result<Vec<Goal>> {
         let chats: Vec<i64> = {
             let c = self.c();
-            let mut st = c.prepare("SELECT chat_id FROM goals WHERE status='blocked' OR (status='paused' AND why != '') ORDER BY updated_at")?;
+            let mut st = c.prepare("SELECT chat_id FROM goals WHERE status IN ('blocked','review') OR (status='paused' AND why != '') ORDER BY updated_at")?;
             st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
         Ok(chats.into_iter().filter_map(|c| self.goal(c).ok().flatten()).collect())

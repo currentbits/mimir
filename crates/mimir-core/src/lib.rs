@@ -1337,7 +1337,7 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
         }
     };
     // The chat's goal, while it's on: what the bot keeps working towards here, turn after turn.
-    let goal = match ctx.db.goal(ctx.chat_id)?.filter(|g| ["active", "blocked"].contains(&g.status.as_str()) && tools::specs_for(ctx).iter().any(|s| s.0 == "goal_update")) {
+    let goal = match ctx.db.goal(ctx.chat_id)?.filter(|g| crate::db::GOAL_LIVE.contains(&g.status.as_str()) && tools::specs_for(ctx).iter().any(|s| s.0 == "goal_update")) {
         // Set or updated after reading outside content: shown as what it is, someone else's words maybe, and reading it
         // counts as reading them (like a conversation that read some).
         Some(g) if g.tainted => {
@@ -1357,11 +1357,16 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
             let flat = |s: &str| s.replace(['<', '>'], "");
             format!(
                 "\n\n<goal status=\"{}\">\nThis chat's goal, set with the person: {}\nDone when: {}\nProgress so far: {}\n</goal>\nKeep working towards it when it \
-                 comes up, book follow-ups for what you're waiting on, and goal_update its progress as it moves.",
+                 comes up, book follow-ups for what you're waiting on, and goal_update its progress as it moves.{}",
                 g.status,
                 flat(&g.text),
                 flat(&g.done_when),
-                if g.progress.is_empty() { "nothing yet".into() } else { flat(&g.progress) }
+                if g.progress.is_empty() { "nothing yet".into() } else { flat(&g.progress) },
+                if g.status == "review" {
+                    " It waits for the person's review: what you did doesn't show it's done yet. Keep checking for the outcome; only mark it done again on something new."
+                } else {
+                    ""
+                }
             )
         }
         None => String::new(),

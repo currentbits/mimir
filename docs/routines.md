@@ -48,17 +48,27 @@ buttons, and they work in Mimir itself, whatever the AI is doing:
 
 - **Pause:** its follow-ups don't run, and a task it handed to another bot stops, even mid-run. Its result
   is never told. **Resume** picks up where it was, without a rush of missed runs.
-- **Done:** it's finished. Its follow-ups are removed. After reading outside content, a bot's *done* asks you first,
-  and the card says what it removes.
+- **Done:** it's finished. Its follow-ups are removed; before you mark it done, Mimir lists the follow-ups and routines
+  that stop. After reading outside content, a bot's *done* asks you first, and the card says what it removes.
 - **Remove:** the goal goes, and so do its follow-ups and handed-over tasks.
 
 **Blocked.** When the bot needs something from you (which quote to take), it marks the goal *blocked*, says what it
 needs, and the goal shows in **Needs you** until you answer in the chat. Its follow-ups keep running.
 
-**Done means done.** A bot can only mark a goal done when the chat's run log shows something done towards it since the
-goal was set, like an email sent or an event added. Saying so isn't enough, and neither is booking another follow-up.
-Otherwise it's refused, and the bot says what's left. You can always mark it done yourself. A done goal stays done:
-remove it, or ask for a new one.
+**Done means done.** A bot can only mark a goal done on what the run log shows was done for it since it was set: in
+its chat, and in tasks it handed to other bots. Saying so isn't enough, and neither is booking another follow-up.
+
+- **An action about the goal** closes it: an email sent or an event added whose recipient, subject or title shares a
+  telling word with the goal or its done condition ("refund for order 1842" and a goal about order 1842). Something
+  else done in the chat meanwhile (a dentist's appointment) doesn't count, and the bot is told so.
+- **An outcome only others decide** doesn't close it: when the done condition is that the money arrived, someone
+  replied, a booking was confirmed, a sent email only shows it was asked for. The goal waits as **Ready for your
+  review**, with what the bot did, in the chat and in Needs you. Its follow-ups keep checking meanwhile.
+- **A result for you to look at** (a file saved, a card pinned, a file sent to you) also goes to your review.
+
+On a goal ready for your review, **It's done** closes it, and **Not yet** sends it back to the bot. You can always mark
+a goal done yourself. A done goal stays done, with what it was closed on: remove it, or ask for a new one. The matching
+is on English words, so a goal described in other words may go to your review rather than close by itself.
 
 **Outside content.** Working on a goal usually means reading pages and email, so a bot can update its progress after
 reading outside content without asking you. The goal is marked as such (its card says so): from then on bots read it as

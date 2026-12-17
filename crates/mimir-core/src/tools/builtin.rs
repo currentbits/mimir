@@ -866,17 +866,43 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             match args["status"].as_str() {
                 Some("done") => {
                     let g = ctx.db.goal(ctx.chat_id)?.context("this chat has no goal")?;
-                    if !["active", "blocked"].contains(&g.status.as_str()) {
+                    if !crate::db::GOAL_LIVE.contains(&g.status.as_str()) {
                         bail!("the goal is {}; only the person can change it now", g.status);
                     }
-                    // The log is the truth: done only on something it shows was done since the goal was set.
-                    let backed = crate::receipts::backing(&ctx.db.tool_calls_since(ctx.chat_id, g.created_at)?);
-                    if backed.is_empty() {
-                        bail!("not marked done: this chat's run log shows nothing done towards it yet (no email sent, nothing added to the calendar). Say what's left, or set it blocked and ask the person; they can mark it done themselves");
+                    // The log is the truth: done only on something it shows was done for this goal since it was set.
+                    // An action counts when it's about the goal (who it went to, what it said); a result (a file, a
+                    // card) and an outcome someone else decides (the money arrived, they replied) go to the person.
+                    let all = crate::receipts::evidence(&ctx.db.goal_calls(&g)?);
+                    if all.is_empty() {
+                        bail!("not marked done: this chat's run log shows nothing done towards it yet (no email sent, nothing added to the calendar, no file or card saved). Say what's left, or set it blocked and ask the person; they can mark it done themselves");
                     }
-                    ctx.db.goal_progress(ctx.chat_id, &truncate(format!("{} ✓ {}", progress.trim(), backed.join("; ")).trim(), 300), None, "", ctx.is_tainted())?;
-                    crate::runtime::stop_handed(&ctx.db.goal_status(ctx.chat_id, "done", "")?);
-                    format!("Goal done, on: {}. Its follow-ups and routines are removed. Tell the person.", backed.join("; "))
+                    let (actions, results): (Vec<_>, Vec<_>) = all.iter().partition(|e| e.action);
+                    let about: Vec<String> = actions.iter().filter(|e| crate::receipts::about_goal(e, &g.text, &g.done_when)).map(|e| e.line.clone()).collect();
+                    let results: Vec<String> = results.iter().map(|e| e.line.clone()).collect();
+                    let progress = progress.trim();
+                    if !about.is_empty() && !crate::receipts::needs_others(&g.done_when) {
+                        ctx.db.goal_progress(ctx.chat_id, &truncate(format!("{progress} ✓ {}", about.join("; ")).trim(), 300), None, "", ctx.is_tainted())?;
+                        ctx.db.goal_set_evidence(ctx.chat_id, &about)?;
+                        crate::runtime::stop_handed(&ctx.db.goal_status(ctx.chat_id, "done", "")?);
+                        return Ok(format!("Goal done, on: {}. Its follow-ups and routines are removed. Tell the person.", about.join("; ")));
+                    }
+                    if about.is_empty() && results.is_empty() {
+                        let shown: Vec<&str> = actions.iter().map(|e| e.line.as_str()).collect();
+                        bail!(
+                            "not marked done: the run log shows {}, but none of it is about this goal (\"{}\", done when {}). Say what's left, or set it blocked and ask the person; they can mark it done themselves",
+                            shown.join("; "),
+                            g.text,
+                            g.done_when
+                        );
+                    }
+                    // Something real, but not the outcome itself: the person checks.
+                    let shown: Vec<String> = about.iter().chain(&results).cloned().collect();
+                    let why = if !about.is_empty() { format!("only you can say whether {}", g.done_when) } else { format!("check {} against: {}", if results.len() == 1 { "the result" } else { "the results" }, g.done_when) };
+                    ctx.db.goal_review(ctx.chat_id, &shown, progress, &why)?;
+                    format!(
+                        "Not closed yet: it waits for the person's review ({why}), on: {}. Its follow-ups stay on, so keep checking for the outcome; tell the person what to look at. If something new shows it's done, goal_update done again.",
+                        shown.join("; ")
+                    )
                 }
                 status => {
                     let g = ctx.db.goal_progress(ctx.chat_id, progress, status, args["why"].as_str().unwrap_or(""), ctx.is_tainted())?;

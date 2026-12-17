@@ -1186,6 +1186,11 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 }
 .approval-notice b { color: var(--text); margin-left: 4px; }
 .perm-all { display: flex; gap: 4px; }
+.goal-check { margin: 4px 0 8px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 13px; }
+.goal-check p { margin: 0; }
+.inbox-desc.evidence { margin: 4px 0 0; padding-left: 18px; }
+.goal-check ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); }
+.goal-check-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; }
 .preview-out { margin: 0; padding: 12px 16px 14px; border-top: 0.5px solid var(--line); font-size: 13px; }
 .preview-out b { display: block; font-size: 13.5px; }
 .preview-out ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); line-height: 1.55; }
