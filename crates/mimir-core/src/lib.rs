@@ -87,6 +87,7 @@ pub mod mcp;
 pub mod provider;
 pub mod alerts;
 pub mod receipts;
+pub mod samples;
 pub mod runtime;
 pub mod say;
 pub mod server_update;

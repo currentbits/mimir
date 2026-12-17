@@ -36,6 +36,10 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   with what the bot did. Its follow-ups keep checking until you say *It's done* or *Not yet*.
 - **What stops, before it stops:** marking a goal done lists the follow-ups and routines that go with it first.
 
+### Getting started
+- **Start with a result:** the last onboarding step can show a sample of each job you picked (a briefing, an email
+  triage, meeting prep), written by your AI account from a made-up day, before you connect your email or calendar.
+
 ### Routines
 - **Why now?:** under each message a routine sent in the app: what started it, why it came right away, and how often it
   has written lately, with **Only when…**, **Move to digest** and **Pause** beside it.

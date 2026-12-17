@@ -469,6 +469,13 @@ impl Host {
                 let (reply, secs) = boxed(|| p.check(&self.db)).await?;
                 ok(json!({"reply": crate::tools::truncate(&reply, 200), "seconds": (secs * 10.0).round() / 10.0, "provider": p.name()}))
             }
+            // Start with a result: what a starter would give, from a made-up day (onboarding, before anything's connected).
+            "sample_result" => {
+                let kind: String = arg(a, "provider")?;
+                let p = Provider::new(&kind, arg(a, "model")?, arg(a, "base_url")?, api_key(&kind), self.home.clone())?;
+                let (system, message) = crate::samples::prompt(&arg::<Option<String>>(a, "kind")?.unwrap_or_default());
+                ok(boxed(|| p.once(&self.db, &system, &message)).await?)
+            }
             // How much of each turn its tools and standing memory take, with any warning (the bot page).
             "bot_context" => {
                 let bot = self.db.bot(arg(a, "bot_id")?)?;
