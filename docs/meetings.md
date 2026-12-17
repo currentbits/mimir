@@ -19,7 +19,13 @@ Meetings are a **desktop app** feature (they record this computer's microphone a
 4. **Notes.** Set **When it ends** to a bot ("Ada writes the notes") and it writes a summary, decisions, action items
    with owners and anything you promised, as soon as the call ends; you get a notification and the notes appear on the
    meeting and in the chat. Or press **Summarise with…** on any saved meeting.
-5. **Later.** Ask any bot, from Telegram or the app: "what did we decide in this morning's standup?", "what did Priya
+5. **What was promised.** Under the notes, Mimir lists the action items and promises it finds in them. For each:
+   **Track mine** (the bot reminds you tomorrow at 9:00), **Wait for them** (in three days the bot checks whether it was
+   done and offers a nudge for you to send; it never sends one itself) or **Ignore**. What you chose is kept with the
+   meeting, so opening it again, or summarising it again, never makes a second reminder. **Undo** takes it back (and
+   deletes the reminder). The reminders run in the chat with the bot picked next to *Summarise with*, and carry the
+   meeting's words as outside content: they can remind and ask, not act on them unasked.
+6. **Later.** Ask any bot, from Telegram or the app: "what did we decide in this morning's standup?", "what did Priya
    say about the budget?". Bots use `meeting_search` and `meeting_read`. **Search what was said** in Meetings does the
    same for you.
 

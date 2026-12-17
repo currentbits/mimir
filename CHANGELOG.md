@@ -36,6 +36,11 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   with what the bot did. Its follow-ups keep checking until you say *It's done* or *Not yet*.
 - **What stops, before it stops:** marking a goal done lists the follow-ups and routines that go with it first.
 
+### Meetings
+- **What was promised, tracked:** under a meeting's notes, each action item and promise gets **Track mine** (a
+  reminder for you), **Wait for them** (the bot checks in three days whether it was done and offers a nudge, without
+  sending it) or **Ignore**. Kept with the meeting, so opening or summarising it again never makes a second reminder.
+
 ## 0.8.0
 
 ### The app

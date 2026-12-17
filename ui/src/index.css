@@ -1093,6 +1093,15 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .tl-name:hover { color: var(--text); }
 .mc-cal { display: grid; gap: 6px; font-size: 13px; border-top: 0.5px solid var(--line); padding-top: 10px; }
 .meeting-summary { margin-top: 10px; padding: 12px 14px; border-radius: 12px; background: color-mix(in srgb, var(--accent, #4a7) 7%, var(--surface)); border: 0.5px solid var(--line); font-size: 13px; line-height: 1.55; }
+.commitments { margin-top: 10px; padding: 10px 12px; border-radius: 12px; border: 0.5px solid var(--line); background: var(--surface); }
+.commitments-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; font-size: 13px; }
+.commitments-head .hint { margin-left: auto; }
+.commitment { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 0.5px solid var(--line); font-size: 13px; }
+.commitment:first-of-type { border-top: 0; }
+.commitment.done .commitment-text > span:first-child { color: var(--muted); }
+.commitment-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.commitment-ctl { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+@media (max-width: 560px) { .commitment { flex-direction: column; align-items: stretch; } .commitment-ctl { flex-wrap: wrap; } }
 .mc-cal .er { display: flex; gap: 8px; align-items: center; }
 .mc-cal .er .input { flex: 1; width: auto; }
 .skill-diff .add { color: var(--ok, #2a8a4a); }

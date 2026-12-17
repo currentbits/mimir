@@ -1168,7 +1168,7 @@ impl Host {
                 let id: i64 = arg(a, "id")?;
                 let m = self.db.meetings()?.into_iter().find(|m| m["id"] == id).context("no such meeting")?;
                 let lines: Vec<Value> = self.db.meeting_lines(id)?.into_iter().map(|(ts, who, text)| json!({"ts": ts, "who": who, "text": text})).collect();
-                ok(json!({"meeting": m, "lines": lines}))
+                ok(json!({"meeting": m, "lines": lines, "commitments": self.db.meeting_commitments(id)?}))
             }
             "meeting_speaker" => ok(self.db.meeting_speaker(arg(a, "id")?, &arg::<String>(a, "key")?, &arg::<String>(a, "name")?)?),
             "meeting_summary" => ok(self.db.meeting_summary(arg(a, "id")?, &arg::<String>(a, "summary")?)?),
@@ -1400,6 +1400,43 @@ impl Host {
                 }
                 ok(r)
             }
+            // A meeting's commitment, tracked: "mine" is a reminder for you, "theirs" has the bot check whether it
+            // was done (a follow-up). Its words came out of a transcript (other people's), so the routine is marked as
+            // carrying outside content: it can remind and ask, but not act on those words unasked.
+            "track" => {
+                let (bot, kind, text, at): (i64, String, String, i64) = (arg(a, "bot_id")?, arg(a, "kind")?, arg(a, "text")?, arg(a, "at")?);
+                let who = arg::<Option<String>>(a, "who")?.unwrap_or_default().replace(['<', '>'], "");
+                let from = match arg::<Option<String>>(a, "meeting")?.unwrap_or_default().replace(['<', '>', '“', '”'], "") {
+                    t if t.trim().is_empty() => "a meeting".to_string(),
+                    t => format!("the meeting “{}”", t.trim()),
+                };
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ").replace(['<', '>'], "");
+                if text.is_empty() || text.chars().count() > 400 {
+                    bail!("say what to track, in a line");
+                }
+                self.db.bot(bot)?;
+                let prompt = match kind.as_str() {
+                    "mine" => format!("Remind me of what I said I'd do in {from}: {text}"),
+                    "theirs" => format!(
+                        "From {from}, {} said they'd do this: {text}. Check whether it's done, from what you can see (replies, the shared files). Tell me where it stands; if it isn't done, offer a short nudge I could send. Don't send it yourself.",
+                        if who.trim().is_empty() { "someone" } else { who.trim() }
+                    ),
+                    _ => bail!("track mine or theirs"),
+                };
+                let r = self.db.routine_once(bot, LOCAL_CHAT, at, &prompt, false)?;
+                self.db.routine_taint(r.id)?;
+                if kind == "theirs" {
+                    self.db.routine_set_followup(r.id)?;
+                }
+                ok(self.db.routine(r.id)?)
+            }
+            "meeting_choose" => ok(self.db.meeting_choose(
+                arg(a, "id")?,
+                &arg::<String>(a, "key")?,
+                &arg::<String>(a, "chose")?,
+                arg(a, "routine_id")?,
+                arg(a, "bot_id")?,
+            )?),
             // A webhook routine's address (on this server) and the secret its caller signs with.
             "webhook" => {
                 let (chat, id): (i64, i64) = (arg(a, "chat_id")?, arg(a, "id")?);
@@ -2044,6 +2081,21 @@ mod tests {
         assert_eq!(lib.as_array().unwrap().iter().find(|k| k["slug"] == "summarize-link").unwrap()["added"], json!([0]));
         assert_eq!(host.call("skill_add", &json!({"chat_id": 0, "slug": "summarize-link", "bot_id": 0})).await.unwrap(), Value::Null);
         assert!(host.call("skill_add", &json!({"chat_id": 0, "slug": "nope", "bot_id": 0})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_meetings_commitment_becomes_a_reminder_or_a_follow_up() {
+        let home = Home::new("track");
+        let host = Host::new(Db::open(&home.0.join("mimir.db")).unwrap(), home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        let at = crate::db::now() + 86_400;
+        let mine = host.call("track", &json!({"bot_id": 1, "kind": "mine", "text": "Draft the  press note", "meeting": "Launch", "at": at})).await.unwrap();
+        assert_eq!((mine["once"].as_bool(), mine["tainted"].as_bool(), mine["followup"].as_bool(), mine["chat_id"].as_i64()), (Some(true), Some(true), Some(false), Some(LOCAL_CHAT)));
+        assert_eq!(mine["prompt"], "Remind me of what I said I'd do in the meeting “Launch”: Draft the press note");
+        let theirs = host.call("track", &json!({"bot_id": 1, "kind": "theirs", "who": "Sam", "text": "send the deck", "at": at + 86_400 * 2})).await.unwrap();
+        assert_eq!(theirs["followup"].as_bool(), Some(true));
+        assert!(theirs["prompt"].as_str().unwrap().starts_with("From a meeting, Sam said they'd do this: send the deck.") && theirs["prompt"].as_str().unwrap().contains("Don't send it yourself."));
+        assert!(host.call("track", &json!({"bot_id": 1, "kind": "ignore", "text": "x", "at": at})).await.is_err());
+        assert!(host.call("track", &json!({"bot_id": 1, "kind": "mine", "text": "x", "at": 5})).await.is_err(), "in the past");
     }
 
     #[tokio::test]

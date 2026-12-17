@@ -61,7 +61,8 @@ pub fn meeting_notes_prompt(db: &Db, id: i64) -> Result<String> {
     db.meetings()?.into_iter().find(|m| m["id"] == id).context("no such meeting")?;
     Ok(format!(
         "My meeting just ended (meeting #{id}). Read it with meeting_read and write my notes: a two-line summary, decisions, \
-         action items with who owns each, and anything I promised. If I jotted notes during the call, they're what mattered \
+         action items as a list under \"Action items\" (one per line, \"Name: what\"), and what I promised as a list under \
+         \"I promised\" (Mimir offers to track each one). If I jotted notes during the call, they're what mattered \
          to me: build around them and fill them out from the transcript. If the invite list and what was said make clear \
          who a 'Speaker N' is, use their name (say it's a guess if it is). Short and scannable."
     ))

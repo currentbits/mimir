@@ -36,6 +36,7 @@ pub use chats::*;
 pub use follow::*;
 pub use goals::*;
 pub use grants::*;
+pub use meetings::*;
 pub use memory::*;
 pub use messages::*;
 pub use outbox::*;
