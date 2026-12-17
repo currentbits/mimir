@@ -87,14 +87,15 @@ pub fn preview(db: &Db, routine: i64, rule: &str) -> Result<Value> {
         .into_iter()
         .map(|(at, said)| {
             let silent = said.trim().is_empty() || crate::is_nothing(&said);
-            Past { at, send: if silent { Some(false) } else { would_send(rule, &said) }, said: crate::tools::truncate(said.trim(), 160) }
+            // A silent run has nothing to show ("" rather than the NOTHING it replied).
+            Past { at, send: if silent { Some(false) } else { would_send(rule, &said) }, said: if silent { String::new() } else { crate::tools::truncate(said.trim(), 160) } }
         })
         .collect();
     let understood = threshold(rule).is_some();
     Ok(json!({
         "understood": understood,
         "checked": past.len(),
-        "said_something": past.iter().filter(|p| !p.said.is_empty() && !crate::is_nothing(&p.said)).count(),
+        "said_something": past.iter().filter(|p| !p.said.is_empty()).count(),
         "would_send": past.iter().filter(|p| p.send == Some(true)).count(),
         "past": past.into_iter().take(6).collect::<Vec<_>>(),
     }))
@@ -181,7 +182,8 @@ mod tests {
         assert_eq!((w["runs"].as_u64(), w["spoke"].as_u64()), (Some(3), Some(2)));
         let p2 = preview(&db, r.id, "under $70").unwrap();
         assert_eq!((p2["understood"].as_bool(), p2["checked"].as_u64(), p2["would_send"].as_u64()), (Some(true), Some(3), Some(0)));
-        assert_eq!(preview(&db, r.id, "below $80").unwrap()["would_send"], 1);
+        let p1 = preview(&db, r.id, "below $80").unwrap();
+        assert_eq!((p1["would_send"].as_u64(), p1["said_something"].as_u64(), p1["past"][1]["said"].as_str()), (Some(1), Some(2), Some("")), "a silent run shows nothing");
         assert!(why_now(&db, 5, last).is_err(), "another chat's");
         let _ = std::fs::remove_file(&p);
     }
