@@ -1923,6 +1923,8 @@ mod tests {
         let ctx = ToolCtx::new(Db::open(&p).unwrap(), 1, 9);
         let day = |n: i64| (chrono::Local::now() + chrono::Duration::days(n)).format("%Y-%m-%d").to_string();
         let soon = (chrono::Local::now() + chrono::Duration::hours(2)).format("%Y-%m-%d %H:%M").to_string();
+        // Once a year, about two months from now: never inside the ends below, whatever today's date.
+        let far = (chrono::Local::now() + chrono::Duration::days(60)).format("0 8 %-d %-m *").to_string();
 
         // A follow-up the bot books itself: a one-off, marked, and the bot is told to say so.
         assert!(call(&ctx, "routine_create", &json!({"cron": "0 8 * * *", "prompt": "x", "followup": true})).await.unwrap_err().to_string().contains("one-off"));
@@ -1943,10 +1945,10 @@ mod tests {
         call(&ctx, "routine_update", &json!({"id": r.id, "until": ""})).await.unwrap();
         assert_eq!(ctx.db.routine(r.id).unwrap().unwrap().ends, 0, "cleared");
         assert!(ctx.db.routine_set_ends(9, r.id, r.next_fire + 60).unwrap());
-        assert!(ctx.db.routine_update(9, r.id, "0 8 1 1 *", "Brief me", false, false, None).is_err(), "would first run after the end");
+        assert!(ctx.db.routine_update(9, r.id, &far, "Brief me", false, false, None).is_err(), "would first run after the end");
         // A new schedule and a new end that don't fit together: refused whole, the end isn't moved on its own.
         let before = ctx.db.routine(r.id).unwrap().unwrap().ends;
-        assert!(call(&ctx, "routine_update", &json!({"id": r.id, "cron": "0 8 1 1 *", "until": day(20)})).await.is_err());
+        assert!(call(&ctx, "routine_update", &json!({"id": r.id, "cron": far, "until": day(20)})).await.is_err());
         assert_eq!(ctx.db.routine(r.id).unwrap().unwrap().ends, before, "end left as it was");
         // Together they fit: a later end with a slower schedule.
         call(&ctx, "routine_update", &json!({"id": r.id, "cron": "0 8 * * 1", "until": day(20)})).await.unwrap();
