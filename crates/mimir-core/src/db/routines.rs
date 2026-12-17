@@ -72,6 +72,9 @@ pub struct Routine {
     /// Booked for the chat's goal: it goes when the goal is done or removed.
     #[serde(default)]
     pub for_goal: bool,
+    /// The person's "only tell me when …" ("" = whenever there's something): otherwise the run stays silent.
+    #[serde(default)]
+    pub only_when: String,
 }
 
 /// Routines waiting: until a usage limit resets, or a daily cap's day is over, or (until IDLE) for the person to say
@@ -171,7 +174,7 @@ impl Db {
             params![bot, chat, cron.trim(), prompt.trim(), next, quiet],
         )?;
         fresh_id(&c, c.last_insert_rowid())?;
-        Ok(Routine { id: c.last_insert_rowid(), bot_id: bot, chat_id: chat, cron: cron.trim().into(), prompt: prompt.trim().into(), next_fire: next, quiet, paused: false, delivery: "now".into(), tainted: false, once: false, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false })
+        Ok(Routine { id: c.last_insert_rowid(), bot_id: bot, chat_id: chat, cron: cron.trim().into(), prompt: prompt.trim().into(), next_fire: next, quiet, paused: false, delivery: "now".into(), tainted: false, once: false, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false, only_when: String::new() })
     }
 
     /// A one-off at `at` (unix seconds): a reminder, or a task for later. It's deleted once it has run.
@@ -188,7 +191,7 @@ impl Db {
             params![bot, chat, prompt.trim(), at, quiet],
         )?;
         fresh_id(&c, c.last_insert_rowid())?;
-        Ok(Routine { id: c.last_insert_rowid(), bot_id: bot, chat_id: chat, cron: String::new(), prompt: prompt.trim().into(), next_fire: at, quiet, paused: false, delivery: "now".into(), tainted: false, once: true, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false })
+        Ok(Routine { id: c.last_insert_rowid(), bot_id: bot, chat_id: chat, cron: String::new(), prompt: prompt.trim().into(), next_fire: at, quiet, paused: false, delivery: "now".into(), tainted: false, once: true, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false, only_when: String::new() })
     }
 
     /// A routine a bot made after reading outside content: its prompt may carry someone else's words.
@@ -200,7 +203,7 @@ impl Db {
     pub(super) fn routines_where(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<Routine>> {
         let c = self.c();
         let mut st = c.prepare(&format!("SELECT id, chat_id, cron, prompt, next_fire, bot_id, quiet, paused, delivery, tainted, once, watch, retries, urgent, ends, followup,
-                goal_id IS NOT NULL AND goal_id NOT IN (SELECT id FROM goals WHERE status IN ('active','blocked','review')), goal_id IS NOT NULL FROM routines WHERE {sql} ORDER BY id"))?;
+                goal_id IS NOT NULL AND goal_id NOT IN (SELECT id FROM goals WHERE status IN ('active','blocked','review')), goal_id IS NOT NULL, only_when FROM routines WHERE {sql} ORDER BY id"))?;
         let v = st
             .query_map(p, |r| {
                 Ok(Routine {
@@ -222,6 +225,7 @@ impl Db {
                     followup: r.get(15)?,
                     goal_held: r.get(16)?,
                     for_goal: r.get(17)?,
+                    only_when: r.get(18)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -375,6 +379,16 @@ impl Db {
             bail!("keep it under 200 characters");
         }
         Ok(self.c().execute("UPDATE routines SET urgent=?3 WHERE id=?1 AND chat_id=?2", params![id, chat, rule])? > 0)
+    }
+
+    /// The person's "only tell me when …" ("" = whenever there's something to say). One line, no angle brackets (it
+    /// goes into the prompt). A run it doesn't hold for stays silent, like a quiet check that found nothing.
+    pub fn routine_set_only_when(&self, chat: i64, id: i64, rule: &str) -> Result<bool> {
+        let rule = rule.split_whitespace().collect::<Vec<_>>().join(" ").replace(['<', '>', '"'], "");
+        if rule.chars().count() > 200 {
+            bail!("keep it under 200 characters");
+        }
+        Ok(self.c().execute("UPDATE routines SET only_when=?3 WHERE id=?1 AND chat_id=?2", params![id, chat, rule])? > 0)
     }
 
     /// What a quiet check watches ("" for nothing, a page's address, or "mail"). A new target starts from a fresh look.

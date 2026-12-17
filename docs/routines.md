@@ -301,6 +301,18 @@ that, the result waits as usual and says it matched. You set the rule in the Rou
 change it, so nothing it reads on a web page can widen it. A page can still try to make the AI think your rule holds,
 which is what the daily cap is for. Rehearsals and **Run now** don't use it.
 
+**Why now?** In the app, every message a routine sent has a *Why now?* link under it. It says what started it (its
+schedule, a one-off reminder, a follow-up the bot booked, a watched page that changed), why it came right away rather
+than waiting (results set to come right away, or your *come through right away* rule), and how often it has written
+to you lately ("wrote to you in 4 of its last 20 runs"). Three ways to hear from it less, right there:
+
+- **Only when…**: one line of your own, like "the price is below $80" or "Sam replied". The bot is told it on each
+  run and stays silent when it doesn't hold (as a quiet check does when there's nothing). As you type, Mimir tries a
+  rule with a number in it ("below $80", "over 25%") against the routine's last 20 results and shows which would have
+  come through; a rule without a number it can't check, and says so. Like *come through right away*, only you set it.
+- **Move to digest**: its results wait for the daily digest.
+- **Pause**: it stops until you resume it in Routines.
+
 You can reply to what a routine sent ("skip the crypto stuff"), and the same goes for the digest and the weekly review.
 A new routine's first three results end by asking "Anything here you didn't need, or something missing?": reply, and
 the bot rewrites the routine's brief to match (`routine_update`), keeping what you didn't ask to change. You can ask

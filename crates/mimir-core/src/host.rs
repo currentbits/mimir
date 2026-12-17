@@ -1482,6 +1482,7 @@ impl Host {
                             followup: false,
                             goal_held: false,
                             for_goal: false,
+                            only_when: String::new(),
                         }
                     }
                 };
@@ -1570,6 +1571,13 @@ impl Host {
             // Only the person sets this (no bot tool does): what the bot read can't widen what comes through.
             "set_ends" => ok(self.db.routine_set_ends(arg(a, "chat_id")?, arg(a, "id")?, arg(a, "ends")?)?),
             "set_urgent" => ok(self.db.routine_set_urgent(arg(a, "chat_id")?, arg(a, "id")?, &arg::<String>(a, "rule")?)?),
+            "why_now" => ok(crate::alerts::why_now(&self.db, arg(a, "chat_id")?, arg(a, "run_id")?)?),
+            "only_when_preview" => {
+                let (chat, id): (i64, i64) = (arg(a, "chat_id")?, arg(a, "id")?);
+                self.db.routine(id)?.filter(|r| r.chat_id == chat).context("no such routine")?;
+                ok(crate::alerts::preview(&self.db, id, &arg::<String>(a, "rule")?)?)
+            }
+            "set_only_when" => ok(self.db.routine_set_only_when(arg(a, "chat_id")?, arg(a, "id")?, &arg::<String>(a, "rule")?)?),
             // Pinned cards: the chat's, and your own edits to them (a tick writes back as yours; bots see it next read).
             "cards" => ok(self.db.cards(arg(a, "chat_id")?)?),
             "card_tick" => ok(self.db.card_tick(arg(a, "chat_id")?, arg(a, "id")?, arg(a, "line")?, &arg::<String>(a, "text")?)?),

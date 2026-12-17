@@ -6,6 +6,7 @@ import { ago, ahead, dayLabel, fullTime, IDLE, pigment, schedule, time } from '.
 import { Markdown, SentFile, splitSent } from '../markdown'
 import { PinnedCards } from './cards'
 import { ToolCard, type ToolCardData } from './toolcard'
+import { WhyNow } from './whynow'
 import { ask, tell, Avatar, Empty, Icon, talkLabel, useHoldToTalk } from '../ui'
 import { failure } from './inbox'
 import { Editor } from './memory'
@@ -21,7 +22,7 @@ type UsedMemory = { id: number; kind: Kind; title: string; body: string; status:
 
 type Used = { memories: UsedMemory[]; skills: [number, string][]; pages: string[] }
 
-type Message = { id: number; bot_id: number; role: string; content: string; ts: number; actions?: Action[]; run_id?: number; used?: Used; cards?: ToolCardData[] }
+type Message = { id: number; bot_id: number; role: string; content: string; ts: number; actions?: Action[]; run_id?: number; routine_id?: number; used?: Used; cards?: ToolCardData[] }
 
 /** What a reply did, in a few words: ["memory", "Saved to memory · Dentist"]. Lookups and listings aren't worth a line. */
 function actionLine(a: Action): [string, string] | null {
@@ -429,6 +430,8 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
   // Search this chat: a hit loads what's needed and scrolls to it, lit for a moment.
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
+  // The routine message whose "Why now?" is open.
+  const [whyOpen, setWhyOpen] = useState<number | null>(null)
   const [hits, setHits] = useState<{ id: number; ts: number; bot_id: number; role: string; excerpt: string }[] | null>(null)
   useEffect(() => {
     const q = query.trim()
@@ -611,6 +614,10 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
           {m.content.includes(NO_REMINDER) && m === msgs[msgs.length - 1] && <button type="button" className="btn btn-sm" onClick={() => send(`@${b.name} Set the reminder you said you would.`)} disabled={working}>Set it</button>}
           {m.actions && <Actions actions={m.actions} chatId={chat.chat_id} runId={m.run_id} onChange={() => { log.reload(); onTurn() }} />}
           {m.used && <UsedLine used={m.used} chatId={chat.chat_id} onChange={() => log.reload()} />}
+          {m.routine_id && m.run_id && !incognito && <>
+            <button type="button" className="why-now-btn" aria-expanded={whyOpen === m.id} onClick={() => setWhyOpen(o => o === m.id ? null : m.id)}>Why now?</button>
+            {whyOpen === m.id && <WhyNow chatId={chat.chat_id} runId={m.run_id} onChange={onTurn} />}
+          </>}
           {last && setting && openSettings && !working && (
             <div className="msg-actions">
               <button className="btn btn-sm" onClick={() => openSettings(setting)}><Icon name="settings" size={13} />Open Settings → {setting}</button>

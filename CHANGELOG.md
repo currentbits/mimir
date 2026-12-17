@@ -36,6 +36,12 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   with what the bot did. Its follow-ups keep checking until you say *It's done* or *Not yet*.
 - **What stops, before it stops:** marking a goal done lists the follow-ups and routines that go with it first.
 
+### Routines
+- **Why now?:** under each message a routine sent in the app: what started it, why it came right away, and how often it
+  has written lately, with **Only when…**, **Move to digest** and **Pause** beside it.
+- **Only when…:** one line of your own ("the price is below $80"); the routine stays silent when it doesn't hold. A rule
+  with a number is tried against the routine's last 20 results first, so you see what would have come through.
+
 ### Trackers
 - **Your ticks stay:** an item you ticked on a pinned card stays ticked when the bot or a routine writes the card
   again, until you untick it or ask the bot to clear them.
