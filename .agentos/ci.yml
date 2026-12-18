@@ -22,6 +22,9 @@ steps:
       cp "$CARGO_TARGET_DIR"/debug/{mimir,mimir-desktop} target/debug/
   - name: flows
     run: |
+      # Concurrent checkouts share localhost. Each suite uses its own fixed mock ports.
+      exec 9>"$HOME/.cache/mimir-ci/flows.lock"
+      flock 9
       export MIMIR_HOME="$PWD/flow-home" MIMIR_ADMIN_TOKEN=testtoken-abcdefghijklmnop MIMIR_UI_DIR=ui/dist
       mkdir -p /tmp/ss
       python3 scripts/fake-ai.py 8899 > fake-ai.log 2>&1 &
@@ -36,6 +39,8 @@ steps:
       python3 scripts/e2e-flows.py && node scripts/ui-flows.mjs || { tail -50 server.log; exit 1; }
   - name: channels
     run: |
+      exec 9>"$HOME/.cache/mimir-ci/channels.lock"
+      flock 9
       for s in telegram-faults slack discord; do
         d="$PWD/e2e-$s"
         mkdir -p "$d"
