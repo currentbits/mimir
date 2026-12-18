@@ -5,6 +5,11 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 ## Unreleased
 
 ### Permissions
+- **Check recipients before sending.** In Settings → Permissions → What would happen?, enter the To and Cc addresses
+  together. Mimir shows which rule applies and updates the answer as you change rules.
+- **Task access ends on pause.** Resuming requires fresh permission. Independent routines in the same chat cannot
+  borrow a goal’s access or supply evidence that it’s done. Changing the chat owner or guest status clears temporary
+  access and expires open requests.
 - **Allow once stays the main button:** a card no longer moves Always up front after you've allowed the same thing a
   couple of times. *Allow for…* lists the longer answers that card can have, each saying who it covers and until when.
 - **For this task, for 24 hours:** let one bot do one kind of thing in one chat without asking, until the chat's goal is

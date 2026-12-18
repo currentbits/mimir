@@ -12,7 +12,7 @@ pub struct Approval {
     pub expires_at: i64,
     pub tg_message_id: Option<i64>,
     /// Why it asks: `rule` (your rules say ask), `guarded` (the conversation read untrusted content), or
-    /// `login` (a saved login would be typed). Only `rule` asks can become an "always allow".
+    /// `login` (a saved login would be typed). Only plain `rule` asks may grant temporary access.
     pub kind: String,
     /// The website involved, for a per-site "always allow".
     pub site: Option<String>,
@@ -32,7 +32,7 @@ pub struct Approval {
     /// A link to this card in the app, for chat-app cards you can edit there. Not stored.
     #[serde(skip)]
     pub edit_link: Option<String>,
-    /// The chat's goal while it's on, for "For this task" (a grant that ends with it).
+    /// The goal this request belongs to, while that goal is still on.
     pub goal_id: Option<i64>,
     /// How the app may answer it (`Approval::answers`), so its buttons and `decide` agree.
     pub choices: Vec<&'static str>,
@@ -60,7 +60,7 @@ impl Approval {
     ///   the app asks you to confirm first, and a button can't.
     pub fn answers(&self, at: Surface) -> Vec<&'static str> {
         let mut v = vec!["once", "deny"];
-        if matches!(self.kind.as_str(), "signin" | "takeover") {
+        if matches!(self.kind.as_str(), "signin" | "takeover" | "delegated") {
             return v;
         }
         let plain = self.kind == "rule" && !self.guest;
@@ -70,10 +70,10 @@ impl Approval {
         if plain && self.goal_id.is_some() {
             v.push("task");
         }
-        if plain && at == Surface::App {
+        if plain && at == Surface::App && self.chat_id != crate::INCOGNITO_CHAT {
             v.push("day");
         }
-        let never = matches!(self.kind.as_str(), "drift" | "userfile" | "target" | "shell") || self.guest;
+        let never = self.chat_id == crate::INCOGNITO_CHAT || matches!(self.kind.as_str(), "drift" | "userfile" | "target" | "shell") || self.guest;
         let confirm = matches!(self.kind.as_str(), "guarded" | "sensitive" | "unasked");
         // A guest's card answered in your app: a plain allow for that tool (still guarded), not never-ask.
         let guest_kind = self.kind == "guest" && at == Surface::ChatApp;
@@ -107,17 +107,7 @@ impl Db {
 
     /// action = always | allow | ask | deny, or "default" to remove the override.
     pub fn set_rule(&self, tool: &str, action: &str) -> Result<()> {
-        self.set_always(&always_key(tool, None), action)?;
-        let action = if action == "always" { "allow" } else { action };
-        if action == "default" {
-            self.c().execute("DELETE FROM policy_rules WHERE tool=?1", [tool])?;
-        } else {
-            self.c().execute(
-                "INSERT INTO policy_rules(tool, action) VALUES (?1, ?2) ON CONFLICT(tool) DO UPDATE SET action = excluded.action",
-                params![tool, action],
-            )?;
-        }
-        Ok(())
+        self.set_policy(tool, None, action)
     }
 
     /// A rule for one tool on one website (e.g. open github.com in the browser), checked before the tool's rule.
@@ -126,26 +116,41 @@ impl Db {
         self.with_always(a, &always_key(tool, Some(host)))
     }
 
-    fn set_always(&self, key: &str, action: &str) -> Result<()> {
-        if action == "always" {
-            self.set_setting(key, "1")
-        } else {
-            self.setting_take(key).map(|_| ())
-        }
-    }
-
     /// action = always | allow | ask | deny, or "default" to remove it.
     pub fn set_site_rule(&self, tool: &str, host: &str, action: &str) -> Result<()> {
-        self.set_always(&always_key(tool, Some(host)), action)?;
-        let action = if action == "always" { "allow" } else { action };
-        if action == "default" {
-            self.c().execute("DELETE FROM site_rules WHERE tool=?1 AND host=?2", [tool, host])?;
+        self.set_policy(tool, Some(host), action)
+    }
+
+    fn set_policy(&self, tool: &str, site: Option<&str>, action: &str) -> Result<()> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        Self::write_policy(&tx, tool, site, action)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The Always marker and its rule change together, including when a card also needs deciding.
+    fn write_policy(c: &Connection, tool: &str, site: Option<&str>, action: &str) -> Result<()> {
+        let key = always_key(tool, site);
+        let action = if action == "always" {
+            c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?1,'1')", [key])?;
+            "allow"
         } else {
-            self.c().execute(
+            c.execute("DELETE FROM settings WHERE key=?1", [key])?;
+            action
+        };
+        match (site, action) {
+            (Some(host), "default") => c.execute("DELETE FROM site_rules WHERE tool=?1 AND host=?2", [tool, host])?,
+            (None, "default") => c.execute("DELETE FROM policy_rules WHERE tool=?1", [tool])?,
+            (Some(host), _) => c.execute(
                 "INSERT INTO site_rules(tool, host, action) VALUES (?1,?2,?3) ON CONFLICT(tool, host) DO UPDATE SET action = excluded.action",
                 params![tool, host, action],
-            )?;
-        }
+            )?,
+            (None, _) => c.execute(
+                "INSERT INTO policy_rules(tool, action) VALUES (?1, ?2) ON CONFLICT(tool) DO UPDATE SET action = excluded.action",
+                params![tool, action],
+            )?,
+        };
         Ok(())
     }
 
@@ -175,11 +180,6 @@ impl Db {
         Ok(())
     }
 
-    pub fn approval_set_run(&self, id: i64, run: i64) -> Result<()> {
-        self.c().execute("UPDATE approvals SET run_id=?2 WHERE id=?1", [id, run])?;
-        Ok(())
-    }
-
     /// The routine whose run asked (a parked call's).
     pub fn approval_routine(&self, id: i64) -> Result<Option<i64>> {
         Ok(self.c().query_row("SELECT r.routine_id FROM approvals a JOIN runs r ON r.id = a.run_id WHERE a.id=?1", [id], |r| r.get(0)).optional()?.flatten())
@@ -189,8 +189,11 @@ impl Db {
     /// before approving, so the plan is in place when the waiting tool goes on. Only for a pending plain ask from a
     /// run that's still going, in `chat` if given; returns false otherwise (and nothing changes).
     pub fn approval_allow_rest_of_run(&self, id: i64, chat: Option<i64>) -> Result<bool> {
-        let row: Option<(i64, String, Option<String>)> = self
-            .c()
+        Self::allow_rest_of_run(&self.c(), id, chat)
+    }
+
+    fn allow_rest_of_run(c: &Connection, id: i64, chat: Option<i64>) -> Result<bool> {
+        let row: Option<(i64, String, Option<String>)> = c
             .query_row(
                 "SELECT a.run_id, a.tool, a.site FROM approvals a JOIN runs r ON r.id = a.run_id
                  WHERE a.id=?1 AND a.status='pending' AND a.kind='rule' AND a.parked_args IS NULL AND r.status='running'
@@ -201,22 +204,31 @@ impl Db {
             .optional()?;
         let Some((run, tool, site)) = row else { return Ok(false) };
         let key = format!("plan:{run}");
-        let mut plan: Vec<(String, Option<String>)> = self.setting(&key)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        let mut plan: Vec<(String, Option<String>)> = c.query_row("SELECT value FROM settings WHERE key=?1", [&key], |r| r.get::<_, String>(0))
+            .optional()?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         if !plan.contains(&(tool.clone(), site.clone())) {
             plan.push((tool, site));
         }
-        self.set_setting(&key, &serde_json::to_string(&plan)?)?;
+        c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?1,?2)", params![key, serde_json::to_string(&plan)?])?;
         Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn approval_create(&self, bot: i64, chat: i64, tool: &str, summary: &str, ttl_secs: i64, kind: &str, site: Option<&str>) -> Result<i64> {
+        self.approval_for_run(bot, chat, tool, summary, ttl_secs, kind, site, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn approval_for_run(&self, bot: i64, chat: i64, tool: &str, summary: &str, ttl_secs: i64, kind: &str, site: Option<&str>, run: Option<i64>) -> Result<i64> {
         let id = {
             let c = self.c();
             let t = now();
             c.execute(
-                "INSERT INTO approvals(bot_id, chat_id, tool, summary, created_at, expires_at, kind, site) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![bot, chat, tool, summary, t, t + ttl_secs, kind, site],
+                "INSERT INTO approvals(bot_id, chat_id, tool, summary, created_at, expires_at, kind, site, run_id, goal_id)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,CASE WHEN ?9 IS NULL THEN
+                   (SELECT id FROM goals WHERE chat_id=?2 AND status IN ('active','blocked','review'))
+                   ELSE (SELECT goal_id FROM runs WHERE id=?9) END)",
+                params![bot, chat, tool, summary, t, t + ttl_secs, kind, site, run],
             )?;
             c.last_insert_rowid()
         };
@@ -240,17 +252,38 @@ impl Db {
     /// Decide a still-pending approval. `chat` (when given) must match, so one chat can't approve another's request.
     /// A sign-in card can only be turned down here: it's done by signing in (`approval_claim`).
     pub fn approval_decide(&self, id: i64, approve: bool, chat: Option<i64>) -> Result<Option<Approval>> {
-        let c = self.c();
-        Self::expire_stale(&c)?;
-        let n = c.execute(
-            "UPDATE approvals SET status=?2 WHERE id=?1 AND status='pending' AND (?3 IS NULL OR chat_id=?3) AND kind != 'signing' AND (?2 = 'denied' OR kind != 'signin')",
-            params![id, if approve { "approved" } else { "denied" }, chat],
-        )?;
-        if n == 0 {
+        self.approval_decide_scoped(id, approve, chat, None, Surface::App)
+    }
+
+    /// The winning tap and its permission must commit together, before the waiting worker sees either.
+    pub(crate) fn approval_decide_scoped(&self, id: i64, approve: bool, chat: Option<i64>, scope: Option<&str>, at: Surface) -> Result<Option<Approval>> {
+        let mut c = self.c();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::expire_stale(&tx)?;
+        let Some(mut a) = Self::approvals_on(&tx, "id=?1 AND status='pending'", id)?.pop()
+            .filter(|a| chat.is_none_or(|x| x == a.chat_id) && a.kind != "signing" && !(approve && a.kind == "signin"))
+        else {
+            tx.commit()?;
             return Ok(None);
+        };
+        if let Some(s) = scope.filter(|_| approve) {
+            if !a.answers(at).contains(&s) {
+                bail!("this request no longer offers that permission. Review the current card and choose again");
+            }
+            match s {
+                "run" => { Self::allow_rest_of_run(&tx, id, chat)?; }
+                "always" => Self::write_policy(&tx, &a.tool, a.site.as_deref(), if a.kind == "guest" { "allow" } else { "always" })?,
+                "task" | "day" => {
+                    let goal = if s == "task" { Some(a.goal_id.context("this goal has ended")?) } else { None };
+                    Self::insert_grant(&tx, a.bot_id, a.chat_id, &a.tool, a.site.as_deref(), goal, GRANT_DAY, Some(id))?;
+                }
+                _ => {}
+            }
         }
-        drop(c);
-        Ok(self.approvals_where("id = ?1", id)?.pop())
+        a.status = if approve { "approved" } else { "denied" }.into();
+        tx.execute("UPDATE approvals SET status=?2 WHERE id=?1", params![id, a.status])?;
+        tx.commit()?;
+        Ok(Some(a))
     }
 
     /// Take a waiting sign-in card for its form, once: the first submit gets it (kind `signing` while Mimir types,
@@ -294,12 +327,15 @@ impl Db {
     }
 
     fn approvals_where(&self, sql: &str, p: i64) -> Result<Vec<Approval>> {
-        let c = self.c();
+        Self::approvals_on(&self.c(), sql, p)
+    }
+
+    fn approvals_on(c: &Connection, sql: &str, p: i64) -> Result<Vec<Approval>> {
         let mut st = c.prepare(&format!(
             "SELECT id, chat_id, tool, summary, status, created_at, expires_at, tg_message_id, bot_id, kind, site, parked_args IS NOT NULL,
              (SELECT COUNT(*) FROM approvals p WHERE p.tool = approvals.tool AND p.site IS approvals.site AND p.kind = 'rule' AND p.status = 'approved' AND p.id < approvals.id),
              draft, reason, coalesce((SELECT guest FROM chats WHERE chats.chat_id = approvals.chat_id AND approvals.chat_id != 0), 0),
-             delivery, (SELECT id FROM goals WHERE goals.chat_id = approvals.chat_id AND goals.status IN ('active','blocked','review'))
+             delivery, (SELECT id FROM goals WHERE goals.id=approvals.goal_id AND goals.chat_id = approvals.chat_id AND goals.status IN ('active','blocked','review'))
              FROM approvals WHERE {sql} ORDER BY id"
         ))?;
         let v = st

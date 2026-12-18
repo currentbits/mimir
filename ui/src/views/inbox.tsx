@@ -65,7 +65,7 @@ function scopeWords(a: Approval, bot: string): Record<Scope, { label: string; de
   const until = new Date((Math.floor(Date.now() / 1000) + 86400) * 1000).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })
   return {
     run: { label: 'Until this reply ends', desc: `This, and anything like it, while ${bot} finishes this reply.` },
-    task: { label: 'For this task', desc: `${bot} may ${what} in this chat without asking until the chat’s goal is done or paused. Other bots, other chats and anything after outside content still ask.` },
+    task: { label: 'For this task', desc: `${bot} may ${what} for this goal in this chat. Access ends when the goal pauses or ends. Separate routines and steps after outside content still ask.` },
     day: { label: 'For 24 hours', desc: `${bot} may ${what} in this chat without asking until ${until}. Other bots, other chats and anything after outside content still ask.` },
     always: { label: alwaysLabel(a), desc: `Every bot, in every chat, with no end${neverAsks(a) ? ', not even after outside content' : ''}. Undo it in Settings → Permissions.` },
   }

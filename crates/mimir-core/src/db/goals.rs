@@ -161,11 +161,17 @@ impl Db {
                 self.routine_delete(r.chat_id, r.id)?;
             }
             self.c().execute("UPDATE goals SET done_at=?2 WHERE id=?1", params![g.id, t])?;
-            // A done goal isn't taken up again, so access given for it ends for good.
-            self.grants_end_goal(g.id)?;
         }
         // Not yet (from review): back to work, with what was shown kept for the record.
-        self.c().execute("UPDATE goals SET status=?2, why=?3, updated_at=?4 WHERE id=?1", params![g.id, status, why, t])?;
+        {
+            let mut c = self.c();
+            let tx = c.transaction()?;
+            tx.execute("UPDATE goals SET status=?2, why=?3, updated_at=?4 WHERE id=?1", params![g.id, status, why, t])?;
+            if matches!(status, "paused" | "done") {
+                tx.execute("UPDATE grants SET revoked=1 WHERE goal_id=?1", [g.id])?;
+            }
+            tx.commit()?;
+        }
         match status {
             "paused" => self.goal_stop_tasks(g.id, false),
             "done" => self.goal_stop_tasks(g.id, true),
@@ -196,16 +202,12 @@ impl Db {
         Ok(())
     }
 
-    /// Every call made for a goal: in its chat since it was set (the turn that set it, too), and in the runs that
-    /// belong to it elsewhere (a task it handed to another bot).
+    /// Receipts belong to the goal that owned the step, even when two goals started in the same second.
     pub fn goal_calls(&self, g: &Goal) -> Result<Vec<ToolCall>> {
         let c = self.c();
-        let mut st = c.prepare(
-            "SELECT id, tool, summary, decision, ok, result, ts FROM tool_calls
-             WHERE (chat_id=?1 AND ts >= ?2) OR run_id IN (SELECT id FROM runs WHERE goal_id=?3) ORDER BY id",
-        )?;
+        let mut st = c.prepare("SELECT id, tool, summary, decision, ok, result, ts FROM tool_calls WHERE goal_id=?1 ORDER BY id")?;
         let v = st
-            .query_map(params![g.chat_id, g.created_at, g.id], |r| {
+            .query_map([g.id], |r| {
                 Ok(ToolCall { id: r.get(0)?, tool: r.get(1)?, summary: r.get(2)?, decision: r.get(3)?, ok: r.get(4)?, result: r.get(5)?, ts: r.get(6)? })
             })?
             .collect::<Result<_, _>>()?;
@@ -221,8 +223,15 @@ impl Db {
         }
         let stopped = self.goal_stop_tasks(g.id, true)?;
         // Revoked, not just unused: SQLite can give a later goal this id, and the grants mustn't come back with it.
-        self.grants_end_goal(g.id)?;
-        self.c().execute("DELETE FROM goals WHERE id=?1", [g.id])?;
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        tx.execute("UPDATE grants SET revoked=1 WHERE goal_id=?1", [g.id])?;
+        // Keep the history, but detach it before the id can be reused by this or another chat.
+        for table in ["runs", "delegations", "approvals", "tool_calls"] {
+            tx.execute(&format!("UPDATE {table} SET goal_id=NULL WHERE goal_id=?1"), [g.id])?;
+        }
+        tx.execute("DELETE FROM goals WHERE id=?1", [g.id])?;
+        tx.commit()?;
         Ok(stopped)
     }
 

@@ -29,18 +29,22 @@ pub const GRANT_DAY: i64 = 86400;
 
 /// The SQL that says a grant can still be used (needs `now` as ?1 and the table as `grants`).
 const LIVE_GRANT: &str = "grants.revoked = 0 AND (grants.expires_at = 0 OR grants.expires_at > ?1)
-    AND (grants.goal_id IS NULL OR grants.goal_id IN (SELECT id FROM goals WHERE status IN ('active','blocked','review')))";
+    AND (grants.goal_id IS NULL OR grants.goal_id IN (SELECT id FROM goals WHERE chat_id=grants.chat_id AND status IN ('active','blocked','review')))";
 
 impl Db {
     /// Give `bot` this kind of request in `chat`: for the chat's live goal (`goal`), or for `secs` from now.
     #[allow(clippy::too_many_arguments)]
     pub fn grant_add(&self, bot: i64, chat: i64, tool: &str, site: Option<&str>, goal: Option<i64>, secs: i64, approval: Option<i64>) -> Result<i64> {
+        Self::insert_grant(&self.c(), bot, chat, tool, site, goal, secs, approval)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn insert_grant(c: &Connection, bot: i64, chat: i64, tool: &str, site: Option<&str>, goal: Option<i64>, secs: i64, approval: Option<i64>) -> Result<i64> {
         if goal.is_none() && secs <= 0 {
             bail!("a grant ends with a goal or at a time");
         }
         let t = now();
         let expires = if goal.is_some() { 0 } else { t + secs };
-        let c = self.c();
         c.execute(
             "INSERT INTO grants(bot_id, chat_id, tool, site, goal_id, expires_at, approval_id, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![bot, chat, tool, site, goal, expires, approval, t],
@@ -48,28 +52,23 @@ impl Db {
         Ok(c.last_insert_rowid())
     }
 
-    /// A goal's grants end with it (done or removed): revoked for good.
-    pub(crate) fn grants_end_goal(&self, goal: i64) -> Result<()> {
-        self.c().execute("UPDATE grants SET revoked=1 WHERE goal_id=?1", [goal])?;
-        Ok(())
-    }
-
-    /// The live grant that covers this request, if any.
-    pub fn grant_live(&self, bot: i64, chat: i64, tool: &str, site: Option<&str>) -> Result<Option<i64>> {
+    /// Task access never covers an independent routine running in the same chat.
+    pub fn grant_live(&self, bot: i64, chat: i64, tool: &str, site: Option<&str>, run: Option<i64>) -> Result<Option<i64>> {
         Ok(self
             .c()
             .query_row(
-                &format!("SELECT id FROM grants WHERE bot_id=?2 AND chat_id=?3 AND tool=?4 AND site IS ?5 AND {LIVE_GRANT} ORDER BY id DESC LIMIT 1"),
-                params![now(), bot, chat, tool, site],
+                &format!("SELECT id FROM grants WHERE bot_id=?2 AND chat_id=?3 AND tool=?4 AND site IS ?5 AND {LIVE_GRANT}
+                    AND (goal_id IS NULL OR ?6 IS NULL OR EXISTS (SELECT 1 FROM runs r WHERE r.id=?6 AND
+                        (r.trigger='message' OR r.goal_id=grants.goal_id))) ORDER BY id DESC LIMIT 1"),
+                params![now(), bot, chat, tool, site, run],
                 |r| r.get(0),
             )
             .optional()?)
     }
 
     /// A grant stood in for an ask: counted, for Settings.
-    pub fn grant_use(&self, id: i64) -> Result<()> {
-        self.c().execute("UPDATE grants SET uses = uses + 1, last_used = ?2 WHERE id=?1", params![id, now()])?;
-        Ok(())
+    pub fn grant_use(&self, id: i64) -> Result<bool> {
+        Ok(self.c().execute(&format!("UPDATE grants SET uses=uses+1, last_used=?1 WHERE id=?2 AND {LIVE_GRANT}"), params![now(), id])? == 1)
     }
 
     /// Ends a grant now. False if there was no such grant still on.
@@ -87,7 +86,7 @@ impl Db {
         let t = now();
         let c = self.c();
         let mut st = c.prepare(&format!(
-            "SELECT grants.id, grants.bot_id, grants.chat_id, grants.tool, grants.site, grants.goal_id, g.text, grants.expires_at,
+            "SELECT grants.id, grants.bot_id, grants.chat_id, grants.tool, grants.site, grants.goal_id, CASE WHEN grants.revoked=0 THEN g.text END, grants.expires_at,
                     grants.uses, grants.last_used, grants.created_at, ({LIVE_GRANT})
              FROM grants LEFT JOIN goals g ON g.id = grants.goal_id
              WHERE ({LIVE_GRANT}) OR grants.created_at > ?1 - 7 * 86400

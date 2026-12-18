@@ -59,18 +59,23 @@ yes for longer. **Allow for…** lists the longer answers that card can have, ea
 | **For 24 hours** | this bot, in this chat | 24 hours from now | asks |
 | **Always** (per tool, or "Always on this site") | every bot, every chat | you change it | doesn't ask |
 
-The last three are only on a plain ask (one your rules asked for), and never in a guest's chat; *For this task* only
-when the chat has a goal on. A task another bot handed over never uses a grant. Every card offers Always except signing
-in and taking over the computer (steps only you can do), commands, changes to your own files, your Ask first rules and a
-routine's drift. Chat apps have **Approve**, **Deny**, **Approve all like this**, **Approve for this task** and
+The first three choices require a plain request from your rules in a non-guest chat. *For this task* only appears
+when the request belongs to a live goal. Pausing ends that access permanently, even if you resume. A routine unrelated
+to the goal cannot use its access. Tasks handed to another bot cannot use temporary access. Changing the chat owner,
+changing guest status or unpairing the chat ends temporary access and expires pending requests.
+
+Incognito chats offer neither *For 24 hours* nor *Always*. Signing in, taking over the computer, commands, changes to
+your own files, your Ask first rules, a routine's drift and plain requests from delegated bots also exclude *Always*. Chat apps have **Approve**, **Deny**, **Approve all like this**, **Approve for this task** and
 **Always**, except on cards the app would ask you to confirm (below). The same list is checked when you answer, wherever
 you answer: an answer a card doesn't offer is refused.
 
 **Active access**, at the top of Settings → Permissions, lists everything that lets a bot skip an ask: grants (which
 bot, which chat, until when, how often used), tools and sites at Always, and bots set to "Don't ask me first", each with
 **Revoke**. **What would happen?** below it takes a bot and an action (and whether it read outside content or a
-sensitive source) and says whether it would go ahead, ask or be blocked, and why. It runs the same checks as a real
-step and runs nothing.
+sensitive source) and says whether it would go ahead, ask or be blocked in the app chat. For email, enter all To and Cc
+addresses together, separated by commas. The preview checks the entire list and shows the matching rule. For a website,
+enter the host or paste the URL. Changing a rule updates the preview. No email is sent and no site is opened.
+
 No answer within 5 minutes means
 deny (routines park their asks for 24 hours instead; see [Needs you](routines.md#needs-you)). From the command line:
 `mimir approvals`, `mimir approve <id>`, `mimir deny <id> [why]`.
