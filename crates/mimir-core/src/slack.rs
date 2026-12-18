@@ -187,7 +187,7 @@ impl Slack {
     }
 
     /// Final reply in Slack mrkdwn, with buttons under its last part; with a streamed draft, the draft becomes its first part.
-    pub(crate) async fn finish(&self, channel: &str, draft: Option<&str>, text: &str, rows: &[Row]) -> Result<()> {
+    pub(crate) async fn finish(&self, channel: &str, draft: Option<&str>, text: &str, rows: &[Row], sent: &mut usize) -> Result<()> {
         // A streamed draft is closed first; then it's an ordinary message the edit below can replace.
         if let Some(ts) = draft
             && self.streams.lock().unwrap().remove(ts).is_some()
@@ -200,7 +200,7 @@ impl Slack {
         // With buttons the text goes in a section block, which holds 3000 characters.
         let size = if rows.is_empty() { 3900 } else { 2900 };
         let last = chars.len().saturating_sub(1) / size;
-        for (i, chunk) in chars.chunks(size).enumerate() {
+        for (i, chunk) in chars.chunks(size).enumerate().skip(*sent) {
             let text = chunk.iter().collect::<String>();
             let mut body = json!({"text": text});
             if i == last && !rows.is_empty() {
@@ -219,6 +219,7 @@ impl Slack {
                 }
                 None => self.api("chat.postMessage", &self.bot_token, self.post(channel, body)).await?,
             };
+            *sent += 1;
         }
         Ok(())
     }
@@ -342,8 +343,19 @@ impl Slack {
             .to_string();
         let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await?;
         slot.connected(format!("{} in {}", auth["user"].as_str().unwrap_or("bot"), auth["team"].as_str().unwrap_or("Slack")));
-        // ponytail: inline, so events queue meanwhile and Slack may resend them (mark_seen drops those)
-        self.catch_up(me, &core, &my_user).await;
+        // Messages are handled one at a time, in order, beside the socket: it acks every envelope within Slack's 3 s
+        // while one waits on Slack's API, the AI or a download. What came while away goes first. A tap is answered
+        // on its own, not behind them. The worker ends once this socket does and it's done.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Value, bool)>();
+        let (sl, me2, core2, user) = (self.clone(), me.clone(), core.clone(), my_user.clone());
+        tokio::spawn(async move {
+            sl.catch_up(&me2, &core2, &user).await;
+            while let Some((ev, retry)) = rx.recv().await {
+                if let Err(e) = sl.on_message(&me2, &core2, &ev, &user, retry).await {
+                    eprintln!("slack event: {e:#}");
+                }
+            }
+        });
 
         while let Some(msg) = ws.next().await {
             let text = match msg? {
@@ -356,24 +368,33 @@ impl Slack {
             if let Some(id) = v["envelope_id"].as_str() {
                 ws.send(Message::text(json!({"envelope_id": id}).to_string())).await?;
             }
-            let r = match v["type"].as_str().unwrap_or("") {
+            match v["type"].as_str().unwrap_or("") {
                 "disconnect" => bail!("Slack asked to reconnect"),
-                "events_api" => self.on_message(me, &core, &v["payload"]["event"], &my_user).await,
-                "interactive" => self.on_button(me, &core, &v["payload"]).await,
-                _ => Ok(()),
-            };
-            if let Err(e) = r {
-                eprintln!("slack event: {e:#}");
+                // Slack sends an envelope again when its ack was late: a retry.
+                "events_api" => drop(tx.send((v["payload"]["event"].clone(), v["retry_attempt"].as_u64().is_some_and(|n| n > 0)))),
+                "interactive" => {
+                    let (sl, me, core, p) = (self.clone(), me.clone(), core.clone(), v["payload"].clone());
+                    tokio::spawn(async move {
+                        if let Err(e) = sl.on_button(&me, &core, &p).await {
+                            eprintln!("slack event: {e:#}");
+                        }
+                    });
+                }
+                _ => {}
             }
         }
         bail!("socket ended")
     }
 
-    /// A message event (live, or fetched on reconnect): text, or files with it.
-    async fn on_message(&self, me: &Chan, core: &Arc<Core>, ev: &Value, my_user: &str) -> Result<()> {
+    /// A message event (live, or fetched on reconnect): text, or files with it. `retry`: Slack sent it again.
+    async fn on_message(&self, me: &Chan, core: &Arc<Core>, ev: &Value, my_user: &str, retry: bool) -> Result<()> {
         let ch = ev["channel"].as_str().unwrap_or("");
-        self.said(core, ev, my_user).await;
-        // A reply in a card's thread, in a channel too (no mention needed): no, and why. Who may answer is checked there.
+        // A routine waiting for a channel message hears each one once.
+        if !retry {
+            self.said(core, ev, my_user).await;
+        }
+        // A reply in a card's own thread, in a channel too (no mention needed): yes, or no and why. Who may answer is
+        // checked there. A message in a conversation thread a card sits in isn't one (Slack threads don't nest).
         if let Some((thread, said)) = card_reply(ev, my_user) {
             let from = Sender { id: ev["user"].as_str().unwrap_or(""), dm: ev["channel_type"] == "im" };
             if core.deny_by_reply(me, ch, from, thread, &said)? {
@@ -477,7 +498,7 @@ impl Slack {
                     m["type"] = json!("app_mention");
                     m["channel_type"] = json!("channel");
                 }
-                if let Err(e) = self.on_message(me, core, &m, my_user).await {
+                if let Err(e) = self.on_message(me, core, &m, my_user, false).await {
                     eprintln!("slack catch-up {ch}: {e:#}");
                 }
                 // Chatter not meant for the bot is seen too, so the next catch-up starts after it.
@@ -597,14 +618,19 @@ mod tests {
         assert!(super::card_reply(&ev(json!({"type": "message", "ts": "171.2", "text": "x"})), "B1").is_none(), "not in a thread");
         assert!(super::card_reply(&ev(json!({"type": "message", "ts": "171.9", "thread_ts": "171.1", "bot_id": "B2", "text": "x"})), "B1").is_none(), "a bot");
         assert!(super::card_reply(&ev(json!({"type": "message", "ts": "171.9", "thread_ts": "171.1", "subtype": "message_changed", "text": "x"})), "B1").is_none());
-        // A card posted in that thread is kept as "thread/card": the thread finds it, and so does the card itself.
+        // A card posted in that thread is kept as "thread/card": only the card itself finds it. Any other message in the
+        // thread ("go ahead", "cc Sam too") is chat, not an answer to the card.
         let p = std::env::temp_dir().join(format!("mimir-slack-card-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&p);
         let db = crate::db::Db::open(&p).unwrap();
         let id = db.approval_create(1, 5, "email_send", "send it", 300, "send", None).unwrap();
         db.approval_mark_notified(id, Some("171.1/171.5")).unwrap();
-        assert_eq!(db.approval_by_card(5, "171.1").unwrap(), Some(id));
+        assert_eq!(db.approval_by_card(5, "171.1").unwrap(), None, "the thread it sits in");
         assert_eq!(db.approval_by_card(5, "171.5").unwrap(), Some(id));
+        // A card posted on its own: a reply in its thread (thread_ts = the card) finds it.
+        let own = db.approval_create(1, 5, "email_send", "send that", 300, "send", None).unwrap();
+        db.approval_mark_notified(own, Some("172.1")).unwrap();
+        assert_eq!(db.approval_by_card(5, "172.1").unwrap(), Some(own));
         assert_eq!(db.approval_by_card(5, "171.3").unwrap(), None, "another thread");
         assert_eq!(db.approval_by_card(6, "171.1").unwrap(), None, "another chat");
     }

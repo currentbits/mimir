@@ -1216,14 +1216,10 @@ pub(crate) async fn wait_for_approval_with(ctx: &ToolCtx, name: &str, args: &Val
         return Ok(args.clone());
     }
     let summary = for_helper(ctx, card_text(summary));
-    let kind = guest_kind(ctx, kind);
-    let id = ctx.db.approval_create(ctx.via_bot.unwrap_or(ctx.bot_id), ctx.ask_chat, name, &summary, APPROVAL_TTL_SECS, kind, site)?;
+    let kind = approval_kind(ctx, kind);
+    let id = ctx.db.approval_for_run(ctx.via_bot.unwrap_or(ctx.bot_id), ctx.ask_chat, name, &summary, APPROVAL_TTL_SECS, kind, site, ctx.run_id)?;
     if let Some(d) = draft_of(name, args) {
         ctx.db.approval_set_draft(id, &d)?;
-    }
-    // Only clean asks can become "all like this": none after the conversation read outside content.
-    if let Some(run) = ctx.run_id.filter(|_| kind == "rule" && !ctx.is_tainted()) {
-        ctx.db.approval_set_run(id, run)?;
     }
     loop {
         match ctx.db.approval_status(id)?.as_str() {
@@ -1286,20 +1282,27 @@ pub(super) fn loops(past: &[(&str, &str)], next: (&str, &str), times: usize) -> 
 /// How long a parked approval waits in the inbox.
 pub(super) const PARKED_TTL_SECS: i64 = 24 * 3600;
 
-/// An unattended run can't wait for a person: park the exact call in the inbox and carry on.
-/// A plain ask in a guest's chat is their OK for this once: "always" would change your rules for every chat.
-fn guest_kind<'a>(ctx: &ToolCtx, kind: &'a str) -> &'a str {
-    if kind == "rule" && ctx.db.chat_guest(ctx.ask_chat) { "guest" } else { kind }
+/// Only direct, unguarded requests may offer temporary access.
+fn approval_kind<'a>(ctx: &ToolCtx, kind: &'a str) -> &'a str {
+    if kind != "rule" {
+        kind
+    } else if ctx.db.chat_guest(ctx.ask_chat) {
+        "guest"
+    } else if ctx.via_bot.is_some() || ctx.depth > 0 {
+        // The card is sent by the requesting bot, which must not gain the helper's permission.
+        "delegated"
+    } else if ctx.is_tainted() {
+        "guarded"
+    } else {
+        kind
+    }
 }
 
+/// An unattended run can't wait for a person. Park the exact call in the inbox and carry on.
 pub(super) fn park(ctx: &ToolCtx, name: &str, args: &Value, summary: &str, why: &str, site: Option<&str>) -> Result<String> {
     let summary = for_helper(ctx, card_text(summary));
-    let id = ctx.db.approval_create(ctx.via_bot.unwrap_or(ctx.bot_id), ctx.ask_chat, name, &summary, PARKED_TTL_SECS, guest_kind(ctx, why), site)?;
+    let id = ctx.db.approval_for_run(ctx.via_bot.unwrap_or(ctx.bot_id), ctx.ask_chat, name, &summary, PARKED_TTL_SECS, approval_kind(ctx, why), site, ctx.run_id)?;
     ctx.db.approval_park(id, &args.to_string(), ctx.is_tainted())?;
-    // Its run, so a routine's write you approve counts as its usual (the drift guard).
-    if let Some(run) = ctx.run_id {
-        ctx.db.approval_set_run(id, run)?;
-    }
     if let Some(d) = draft_of(name, args) {
         ctx.db.approval_set_draft(id, &d)?;
     }
@@ -1347,7 +1350,7 @@ pub async fn run_parked(db: Db, a: crate::db::Approval) {
         Ok(r) => truncate(&crate::computer::tool_image(&a.tool, r, &db.dir()).1, 400),
         Err(e) => truncate(&format!("{e:#}"), 400),
     };
-    let _ = db.tool_call_log(None, a.chat_id, &a.tool, &a.summary, "approved later", out.is_ok(), &result);
+    let _ = db.log_parked_result(&a, out.is_ok(), &result);
     if out.is_ok()
         && let Ok(Some(routine)) = db.approval_routine(a.id)
     {
@@ -1387,48 +1390,15 @@ pub fn always_allow(db: &Db, a: &crate::db::Approval) -> Result<()> {
 /// What lasts beyond this one call is written before the approval is: the waiting tool may go on, and ask again,
 /// the moment it's approved. Returns None when it was already answered (or ran out).
 pub fn answer(db: &Db, id: i64, approve: bool, scope: Option<&str>, at: crate::db::Surface, chat: Option<i64>) -> Result<Option<crate::db::Approval>> {
-    let Some(a) = db.approval(id)?.filter(|a| a.status == "pending" && chat.is_none_or(|c| a.chat_id == c || db.approval_mirror(id).ok().flatten() == Some(c))) else {
-        return Ok(None);
-    };
-    let scope = scope.filter(|_| approve);
-    if let Some(s) = scope
-        && !a.answers(at).contains(&s)
-    {
-        bail!("{}", match s {
-            "run" => "this one can only be approved once (it isn't a plain ask from a reply that's still going)",
-            "task" => "there's no goal in this chat for it to last for, or this kind of request can't get one",
-            "day" | "always" => "this kind of request can't be allowed for longer than once",
-            _ => "that isn't a way to answer this",
-        });
-    }
-    let mut grant = None;
-    match scope {
-        // The reply ended meanwhile: what's left is this one call, approved once.
-        Some("run") => {
-            db.approval_allow_rest_of_run(id, chat)?;
-        }
-        Some("task") => grant = Some(db.grant_add(a.bot_id, a.chat_id, &a.tool, a.site.as_deref(), a.goal_id, 0, Some(id))?),
-        Some("day") => grant = Some(db.grant_add(a.bot_id, a.chat_id, &a.tool, a.site.as_deref(), None, crate::db::GRANT_DAY, Some(id))?),
-        _ => {}
-    }
-    let Some(ap) = db.approval_decide(id, approve, chat)? else {
-        if let Some(g) = grant {
-            db.grant_revoke(g)?;
-        }
+    let Some(ap) = db.approval_decide_scoped(id, approve, chat, scope, at)? else {
         return Ok(None);
     };
     after_decision(db, &ap);
-    if scope == Some("always") {
-        always_allow(db, &ap)?;
-    }
     Ok(Some(ap))
 }
 
-/// Settings → Permissions → "What would happen?": what `bot` would do if it used `tool` (on `site`) in your app chat,
-/// after reading outside content and/or a source you marked sensitive, with the reasons in your words. It runs the
-/// gate's own evaluator on a made-up call and never runs the tool. Rules about who or where (Ask first rules) depend on
-/// the real call, so they're mentioned, not applied.
-pub fn preview(db: &Db, bot: i64, tool: &str, site: Option<&str>, outside: bool, sensitive: bool) -> Result<Value> {
+/// Settings → Permissions. Evaluate a sample destination without contacting the site or sending any mail.
+pub fn preview(db: &Db, bot: i64, tool: &str, destination: Option<&str>, outside: bool, sensitive: bool) -> Result<Value> {
     let b = db.bot(bot)?;
     let ctx = ToolCtx::new(db.clone(), bot, crate::host::LOCAL_CHAT);
     if outside {
@@ -1437,15 +1407,37 @@ pub fn preview(db: &Db, bot: i64, tool: &str, site: Option<&str>, outside: bool,
     if sensitive {
         ctx.pre_sensitive("a source you marked sensitive");
     }
-    let site = site.map(|h| h.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_lowercase()).filter(|h| !h.is_empty());
-    let args = match &site {
-        Some(h) => json!({"url": format!("https://{h}/")}),
+    let destination = destination.map(str::trim).filter(|s| !s.is_empty());
+    let email = matches!(tool, "email_send" | "email_draft" | "mail_send");
+    let args = match destination {
+        Some(to) if email => {
+            let to = crate::email::addresses(to)?;
+            if to.is_empty() {
+                bail!("enter an email address");
+            }
+            json!({"to": to})
+        }
+        Some(h) => {
+            let url = if h.contains("://") { h.to_string() } else { format!("https://{h}") };
+            let args = json!({"url": url});
+            if site_of(tool, &args).is_none() {
+                bail!("enter a website without login details");
+            }
+            args
+        }
         None => json!({}),
     };
     let v = evaluate(&ctx, tool, &args)?;
+    let site = v.site.clone();
     let what = describe_tool(tool).to_lowercase();
     let mut why = vec![];
     let decision = match v.decision.as_str() {
+        _ if v.why == "target" => {
+            let rule = v.target.as_ref().context("missing target rule")?;
+            let result = if rule.action == "deny" { "blocks this action" } else { "requires approval" };
+            why.push(format!("Your rule “{}” {result}.", rule.label()));
+            rule.action.as_str()
+        }
         "deny" if !v.enabled => {
             why.push(if b.allows(tool) {
                 format!("{} can't {what} here yet: it needs setting up first (an email account, a calendar, a search service…), or it doesn't work in this kind of chat.", b.name)
@@ -1472,7 +1464,7 @@ pub fn preview(db: &Db, bot: i64, tool: &str, site: Option<&str>, outside: bool,
             } else if v.trusted {
                 why.push(format!("Always was chosen for it{}: every bot, every chat, even after outside content.", site.as_deref().map(|h| format!(" on {h}")).unwrap_or_default()));
             } else if is_read_only(db, tool) {
-                why.push("It only reads, so it never asks.".into());
+                why.push("It only reads. This request is allowed by your current rules.".into());
             } else {
                 why.push("Your rules allow it (Settings → Permissions).".into());
             }
@@ -1497,12 +1489,19 @@ pub fn preview(db: &Db, bot: i64, tool: &str, site: Option<&str>, outside: bool,
     };
     // What could still change the answer for a real call.
     if decision != "deny" {
-        let grants = db.grants()?.into_iter().filter(|g| g.live && g.bot_id == bot && g.tool == tool && g.site.as_deref() == site.as_deref()).count();
-        if grants > 0 && decision == "ask" && !outside && !sensitive {
-            why.push(format!("In {} other chat{}, a grant you gave lets it go without asking.", grants, if grants == 1 { "" } else { "s" }));
+        if decision == "ask" && v.why == "rule" && !outside && !sensitive {
+            let chats = db.grants()?.into_iter()
+                .filter(|g| g.live && g.bot_id == bot && g.chat_id != ctx.chat_id && g.tool == tool && g.site == site)
+                .map(|g| g.chat_id).collect::<std::collections::HashSet<_>>();
+            if !chats.is_empty() {
+                why.push(format!("Temporary access applies in {} other chat{}.", chats.len(), if chats.len() == 1 { "" } else { "s" }));
+            }
         }
-        if !target_rules(db).is_empty() && (tool.contains("mail") || tool.starts_with("file_")) {
-            why.push("Your Ask first rules can still ask or block, depending on who it’s to or where it goes.".into());
+        if email && destination.is_none() && target_rules(db).iter().any(|r| r.kind == "email") {
+            why.push("Enter the recipients to check your email rules.".into());
+        }
+        if tool == "file_export" && target_rules(db).iter().any(|r| r.kind == "folder") {
+            why.push("Your folder rules can still ask or block depending on where the files go.".into());
         }
         // The same call after outside content, from the same evaluator.
         if decision == "allow" && !outside {

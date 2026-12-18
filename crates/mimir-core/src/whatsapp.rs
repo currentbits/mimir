@@ -197,25 +197,35 @@ impl WhatsApp {
 
     /// Text, in parts under WhatsApp's cap; the last part's id. `reply`: the message it answers.
     async fn send(&self, to: &str, text: &str, reply: Option<&str>) -> Result<String> {
+        self.send_parts(to, text, reply, &mut 0).await
+    }
+
+    /// The same, from part `sent` on (those before it went in an earlier try), counting each part that goes.
+    async fn send_parts(&self, to: &str, text: &str, reply: Option<&str>, sent: &mut usize) -> Result<String> {
         let chars: Vec<char> = text.chars().collect();
         let mut msg = String::new();
-        for part in chars.chunks(MAX_TEXT) {
+        for part in chars.chunks(MAX_TEXT).skip(*sent) {
             let mut body = json!({"type": "text", "text": {"body": part.iter().collect::<String>()}});
             if let Some(r) = reply {
                 body["context"] = json!({"message_id": r});
             }
             msg = self.post(to, body).await?;
+            *sent += 1;
         }
         Ok(msg)
     }
 
     /// Buttons when they fit, else a numbered list.
-    async fn send_rows(&self, to: &str, mut text: String, rows: &[Row], card: bool) -> Result<String> {
+    async fn send_rows(&self, to: &str, text: String, rows: &[Row], card: bool) -> Result<String> {
+        self.send_rows_from(to, text, rows, card, &mut 0).await
+    }
+
+    async fn send_rows_from(&self, to: &str, mut text: String, rows: &[Row], card: bool, sent: &mut usize) -> Result<String> {
         if let Some(body) = buttons(&text, rows) {
             return self.post(to, body).await;
         }
         let data = numbered(&mut text, rows, card);
-        let msg = self.send(to, &text, None).await?;
+        let msg = self.send_parts(to, &text, None, sent).await?;
         self.picks.offer(to, msg.clone(), card, data);
         Ok(msg)
     }
@@ -237,8 +247,8 @@ impl WhatsApp {
     }
 
     /// Final reply as plain text (WhatsApp's own markup isn't Markdown), with any buttons.
-    pub(crate) async fn finish(&self, chat: &str, _draft: Option<&str>, text: &str, rows: &[Row]) -> Result<()> {
-        self.send_rows(chat, crate::fmt::plain(text), rows, false).await.map(drop)
+    pub(crate) async fn finish(&self, chat: &str, _draft: Option<&str>, text: &str, rows: &[Row], sent: &mut usize) -> Result<()> {
+        self.send_rows_from(chat, crate::fmt::plain(text), rows, false, sent).await.map(drop)
     }
 
     pub(crate) async fn draft_post(&self, _chat: &str, _text: &str) -> Option<String> {

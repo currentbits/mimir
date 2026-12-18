@@ -412,7 +412,7 @@ pub(crate) fn evaluate(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Verdic
     // access that way).
     let mut grant = None;
     if decision == "ask" && why == "rule" && !ctx.is_tainted() && ctx.via_bot.is_none() && ctx.depth == 0 {
-        grant = ctx.db.grant_live(ctx.bot_id, ctx.chat_id, name, site.as_deref())?;
+        grant = ctx.db.grant_live(ctx.bot_id, ctx.chat_id, name, site.as_deref(), ctx.run_id)?;
         if grant.is_some() {
             decision = "grant".into();
         }
@@ -438,9 +438,6 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
     precheck(ctx, name, args)?;
     let Verdict { decision, why, enabled, site, from, target, drift, would_ask, trusted, grant } = evaluate(ctx, name, args)?;
     let mut decision = decision;
-    if let Some(g) = grant {
-        ctx.db.grant_use(g)?;
-    }
     // Going round in circles: what would run without asking stops and asks first. From the run's log, so it works
     // the same for tools run in the MCP subprocess.
     let mut summary = describe(ctx, name, args);
@@ -456,6 +453,10 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
     // Ticking the checklist again is progress, not a loop.
     if matches!(decision.as_str(), "allow" | "plan" | "grant") && !trusted && name != "progress_set" && looping(ctx, name, &summary) {
         decision = "loop".into();
+    }
+    // A revoke or expiry since evaluation must still stop this step. Count only uses that actually skip the card.
+    if decision == "grant" && let Some(id) = grant && !ctx.db.grant_use(id)? {
+        decision = "ask".into();
     }
     // Tools running in this process (API-key providers): say what's happening while it does.
     // (Claude runs tools in the MCP subprocess; its stream events report the step instead.)
@@ -812,6 +813,7 @@ mod tests {
         call(&ctx, "routine_delete", &json!({"id": 1})).await.unwrap();
         let a = db.approvals_pending().unwrap().pop().unwrap();
         assert!(a.chat_id == 300 && a.bot_id == 1 && a.summary.starts_with("Scout, on a task from"), "{a:?}");
+        assert_eq!(a.choices, vec!["once", "deny"], "a helper's card must not grant access to the bot asking");
         // Tools run in `mimir mcp` for CLI accounts: it keeps where to ask.
         let back = crate::mcp::ctx_from_args(db.clone(), &ctx.mcp_args()).unwrap();
         assert_eq!((back.chat_id, back.ask_chat), (0, 300));
@@ -1505,8 +1507,24 @@ mod tests {
         assert!(d == "allow" && !why.contains("would ask"), "{why}");
         let (d, why) = said("web_fetch", Some("https://Example.com/"), true, false);
         assert!(d == "allow" && why.contains("only reads"), "{why}");
+        db.set_site_rule("web_fetch", "example.com", "deny").unwrap();
+        let (d, why) = said("web_fetch", Some("https://www.example.com/news"), false, false);
+        assert!(d == "deny" && why.contains("your rule for example.com"), "{why}");
         let (d, why) = said("email_send", None, false, true);
         assert!(d == "deny" && why.contains("needs setting up first"), "no email account here: {d} {why}");
+        db.set_setting("email_accounts", r#"[{"host":"127.0.0.1","port":9,"user":"me@example.com","oauth":"gone"}]"#).unwrap();
+        db.set_rule("email_send", "always").unwrap();
+        set_target_rules(&db, &[
+            TargetRule { kind: "email".into(), pattern: "!acme.com".into(), action: "deny".into() },
+            TargetRule { kind: "email".into(), pattern: "dana@acme.com".into(), action: "ask".into() },
+        ]).unwrap();
+        let (d, why) = said("email_send", Some("dana@acme.com"), false, false);
+        assert!(d == "ask" && why.contains("dana@acme.com"), "{why}");
+        let (d, why) = said("email_send", Some("dana@acme.com, x@other.com"), false, false);
+        assert!(d == "deny" && why.contains("outside acme.com"), "{why}");
+        assert_eq!(said("email_send", Some("joe@acme.com"), false, false).0, "allow");
+        assert!(preview(&db, 1, "email_send", Some("dana"), false, false).is_err());
+        assert!(db.approvals_pending().unwrap().is_empty());
         db.set_rule("routine_delete", "always").unwrap();
         let (d, why) = said("routine_delete", None, true, false);
         assert!(d == "allow" && why.contains("every bot"), "{why}");

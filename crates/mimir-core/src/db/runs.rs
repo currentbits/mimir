@@ -122,7 +122,9 @@ impl Db {
     pub fn run_start(&self, bot: i64, chat: i64, trigger: &str, routine_id: Option<i64>, provider: &str) -> Result<i64> {
         let c = self.c();
         c.execute(
-            "INSERT INTO runs(bot_id, chat_id, trigger, routine_id, provider, started_at) VALUES (?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO runs(bot_id, chat_id, trigger, routine_id, provider, started_at, goal_id)
+             VALUES (?1,?2,?3,?4,?5,?6,CASE WHEN ?3='message' THEN
+               (SELECT id FROM goals WHERE chat_id=?2 AND status IN ('active','blocked','review')) END)",
             params![bot, chat, trigger, routine_id, provider, now()],
         )?;
         Ok(c.last_insert_rowid())
@@ -452,8 +454,21 @@ impl Db {
     #[allow(clippy::too_many_arguments)]
     pub fn tool_call_log(&self, run: Option<i64>, chat: i64, tool: &str, summary: &str, decision: &str, ok: bool, result: &str) -> Result<()> {
         self.c().execute(
-            "INSERT INTO tool_calls(run_id, chat_id, tool, summary, decision, ok, result, ts) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            "INSERT INTO tool_calls(run_id, chat_id, tool, summary, decision, ok, result, ts, goal_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,CASE WHEN ?1 IS NULL THEN
+               (SELECT id FROM goals WHERE chat_id=?2 AND status IN ('active','blocked','review'))
+               ELSE (SELECT goal_id FROM runs WHERE id=?1) END)",
             params![run, chat, tool, summary, decision, ok, result, now()],
+        )?;
+        Ok(())
+    }
+
+    /// The chat can move on while a parked call waits. Keep its original run and goal, including no goal.
+    pub(crate) fn log_parked_result(&self, a: &Approval, ok: bool, result: &str) -> Result<()> {
+        self.c().execute(
+            "INSERT INTO tool_calls(run_id, chat_id, tool, summary, decision, ok, result, ts, goal_id)
+             SELECT run_id, chat_id, tool, summary, 'approved later', ?2, ?3, ?4, goal_id FROM approvals WHERE id=?1",
+            params![a.id, ok, result, now()],
         )?;
         Ok(())
     }
@@ -485,10 +500,14 @@ impl Db {
     }
 
     pub fn tool_calls(&self, run: i64) -> Result<Vec<ToolCall>> {
+        self.calls_for_run(run, None)
+    }
+
+    pub(super) fn calls_for_run(&self, run: i64, goal: Option<i64>) -> Result<Vec<ToolCall>> {
         let c = self.c();
-        let mut st = c.prepare("SELECT id, tool, summary, decision, ok, result, ts FROM tool_calls WHERE run_id=?1 ORDER BY id")?;
+        let mut st = c.prepare("SELECT id, tool, summary, decision, ok, result, ts FROM tool_calls WHERE run_id=?1 AND (?2 IS NULL OR goal_id=?2) ORDER BY id")?;
         let v = st
-            .query_map([run], |r| {
+            .query_map(params![run, goal], |r| {
                 Ok(ToolCall { id: r.get(0)?, tool: r.get(1)?, summary: r.get(2)?, decision: r.get(3)?, ok: r.get(4)?, result: r.get(5)?, ts: r.get(6)? })
             })?
             .collect::<Result<_, _>>()?;

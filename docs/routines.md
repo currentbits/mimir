@@ -55,8 +55,10 @@ buttons, and they work in Mimir itself, whatever the AI is doing:
 **Blocked.** When the bot needs something from you (which quote to take), it marks the goal *blocked*, says what it
 needs, and the goal shows in **Needs you** until you answer in the chat. Its follow-ups keep running.
 
-**Done means done.** A bot can only mark a goal done on what the run log shows was done for it since it was set: in
-its chat, and in tasks it handed to other bots. Saying so isn't enough, and neither is booking another follow-up.
+**Done means done.** Mimir tracks which goal each action and approval belongs to. Replies working on the goal,
+its follow-ups and tasks it handed to other bots can supply evidence. A separate routine in the same chat cannot
+finish the goal. Replacing a goal starts a fresh timeline, even if the previous goal ended a second ago.
+Saying it's done isn't enough, and neither is booking another follow-up.
 
 - **An action about the goal** closes it: an email sent or an event added whose recipient, subject or title shares a
   telling word with the goal or its done condition ("refund for order 1842" and a goal about order 1842). Something

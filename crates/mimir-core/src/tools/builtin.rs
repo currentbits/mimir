@@ -866,6 +866,10 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
         "goal_set" => {
             let budget = args["budget"].as_i64().unwrap_or(0);
             let g = ctx.db.goal_set(ctx.bot_id, ctx.chat_id, s(args, "goal")?, s(args, "done_when")?, budget, ctx.is_tainted())?;
+            // The turn began before the new goal existed. Its subsequent steps belong to this goal.
+            if let Some(run) = ctx.run_id {
+                ctx.db.goal_claim_run(run, ctx.chat_id, None, None)?;
+            }
             format!("Goal set: {} (done when {}). The person sees it pinned in this chat. Keep at it: book follow-ups for what you're waiting on, and goal_update as it moves.", g.text, g.done_when)
         }
         "goal_update" => {

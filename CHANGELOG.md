@@ -5,6 +5,11 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 ## Unreleased
 
 ### Permissions
+- **Check recipients before sending.** In Settings → Permissions → What would happen?, enter the To and Cc addresses
+  together. Mimir shows which rule applies and updates the answer as you change rules.
+- **Task access ends on pause.** Resuming requires fresh permission. Independent routines in the same chat cannot
+  borrow a goal’s access or supply evidence that it’s done. Changing the chat owner or guest status clears temporary
+  access and expires open requests.
 - **Allow once stays the main button:** a card no longer moves Always up front after you've allowed the same thing a
   couple of times. *Allow for…* lists the longer answers that card can have, each saying who it covers and until when.
 - **For this task, for 24 hours:** let one bot do one kind of thing in one chat without asking, until the chat's goal is
@@ -66,6 +71,27 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 - **What was promised, tracked:** under a meeting's notes, each action item and promise gets **Track mine** (a
   reminder for you), **Wait for them** (the bot checks in three days whether it was done and offers a nudge, without
   sending it) or **Ignore**. Kept with the meeting, so opening or summarising it again never makes a second reminder.
+
+### Chat apps
+- **"Yes" answers a card:** replying "yes", "ok", "go ahead", "ja" or "doe maar" (or just 👍) to an approval card allows
+  it once, as its button does. Any other reply still says no, with your words as the reason.
+- **Slack threads stay a conversation:** when a card is posted in a thread, only a reply to the card itself answers it.
+  Other messages in that thread are ordinary chat.
+- **No waiting behind a slow message:** photos, voice notes and files are downloaded and read without holding up other
+  chats or a button tap (Telegram, Slack, Discord, Signal). In Telegram, a message sent right after a photo still comes
+  after it. Slack and Discord answer taps within their 3-second limit
+  even while an earlier message is still being handled, and Discord keeps its connection alive meanwhile.
+- **Discord reconnects from a dead connection:** when Discord stops acknowledging the connection, Mimir reconnects
+  instead of waiting on a socket that only looks open.
+- **Rate limits are respected:** when Telegram or Discord says to slow down, Mimir waits as long as they ask (up to 30
+  seconds) and tries once more, instead of sending the reply again in another format. Live replies in Telegram groups
+  update every 3 seconds, within Telegram's limit for groups.
+- **A long reply that fails part-way isn't repeated:** when part 3 of a reply fails, the next try sends part 3 onwards,
+  not the whole reply again. A reply that may have gone (a timeout, a server error) is no longer sent again at once as
+  plain text.
+- **No double answers after a restart, and nothing dropped:** Telegram resends the last messages after Mimir restarts;
+  ones already taken are skipped. A message Mimir had taken but not handled yet (a photo still downloading, or a text
+  waiting behind it) is kept and handled after the restart.
 
 ## 0.8.0
 

@@ -10,6 +10,31 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
+/// The longest a 429's retry_after is waited for before trying once more.
+const RETRY_CAP: u64 = 30;
+
+/// Telegram said no (as opposed to a timeout or a dropped connection, where it may have taken the message).
+#[derive(Debug)]
+struct Refused {
+    method: String,
+    code: i64,
+    description: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "telegram {}: {}", self.method, self.description)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// Telegram refused what was sent (markup it can't parse, a message too long, a method an older Bot API server lacks):
+/// worth sending another way. Not a 429 or a server error, nor a timeout, where it may already have gone.
+fn rejected(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refused>().is_some_and(|r| (400..500).contains(&r.code) && r.code != 429)
+}
+
 #[derive(Clone)]
 pub(crate) struct Tg {
     http: reqwest::Client,
@@ -18,6 +43,10 @@ pub(crate) struct Tg {
     files: String,
     /// The next update to fetch, kept across reconnects: an update that made handling fail isn't fetched again.
     offset: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    /// Each chat's messages, handed on in order by a task of its own (see `queue`), kept across reconnects.
+    queues: Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::sync::mpsc::UnboundedSender<Value>>>>,
+    /// Messages held over from before a restart were queued (once per process).
+    replayed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Tg {
@@ -33,6 +62,8 @@ impl Tg {
             base: format!("{api}/bot{}", token.trim()),
             files: format!("{api}/file/bot{}", token.trim()),
             offset: Default::default(),
+            queues: Default::default(),
+            replayed: Default::default(),
         })
     }
 
@@ -49,12 +80,23 @@ impl Tg {
                 body["message_thread_id"] = json!(topic);
             }
         }
-        // The token is in the URL: errors drop it (they reach logs and the bot's status in the app).
-        let v: Value = self.http.post(format!("{}/{method}", self.base)).json(&body).send().await.map_err(|e| e.without_url())?.json().await.map_err(|e| e.without_url())?;
-        if v["ok"].as_bool() != Some(true) {
-            bail!("telegram {method}: {}", v["description"]);
+        // A 429 says when to try again: waited for (up to RETRY_CAP) and tried once more. Sent again at once, it'd
+        // only be refused again, and a reply's fallbacks would go out instead.
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            // The token is in the URL: errors drop it (they reach logs and the bot's status in the app).
+            let v: Value = self.http.post(format!("{}/{method}", self.base)).json(&body).send().await.map_err(|e| e.without_url())?.json().await.map_err(|e| e.without_url())?;
+            if v["ok"].as_bool() == Some(true) {
+                return Ok(v["result"].clone());
+            }
+            let code = v["error_code"].as_i64().unwrap_or(0);
+            if code == 429 && tries == 1 {
+                tokio::time::sleep(Duration::from_secs(v["parameters"]["retry_after"].as_u64().unwrap_or(1).clamp(1, RETRY_CAP))).await;
+                continue;
+            }
+            return Err(Refused { method: method.to_string(), code, description: v["description"].to_string() }.into());
         }
-        Ok(v["result"].clone())
     }
 
     /// A new topic in a private chat (Bot API 9.3): its thread id.
@@ -77,10 +119,11 @@ impl Tg {
     /// older Bot API server, rejected markup): Markdown → Telegram HTML, split between blocks under the 4096-char cap. If
     /// Telegram rejects the markup, that piece goes out as plain text instead of being lost. Buttons go under the last part.
     /// With a streamed draft, the draft is replaced by the first part.
-    pub(crate) async fn finish(&self, chat: &str, draft: Option<&str>, text: &str, rows: &[Row]) -> Result<()> {
+    /// `sent`: the parts already sent (a try that failed part-way), skipped, and each part that goes is counted.
+    pub(crate) async fn finish(&self, chat: &str, draft: Option<&str>, text: &str, rows: &[Row], sent: &mut usize) -> Result<()> {
         let draft = draft.and_then(|d| d.parse::<i64>().ok());
         let html = crate::fmt::telegram_rich(text);
-        if crate::fmt::html_to_plain(&html).chars().count() <= 32768 {
+        if *sent == 0 && crate::fmt::html_to_plain(&html).chars().count() <= 32768 {
             let mut msg = json!({"chat_id": chat, "rich_message": {"html": html}});
             if !rows.is_empty() {
                 msg["reply_markup"] = keyboard(rows);
@@ -92,13 +135,16 @@ impl Tg {
                 }
                 None => "sendRichMessage",
             };
-            if self.call(method, msg).await.is_ok() {
-                return Ok(());
+            match self.call(method, msg).await {
+                Ok(_) => return Ok(()),
+                // Refused: sent as Telegram HTML below. Anything else may have gone through: tried again later.
+                Err(e) if rejected(&e) => {}
+                Err(e) => return Err(e),
             }
         }
         let parts = crate::fmt::telegram(text, 3800);
         let last = parts.len().saturating_sub(1);
-        for (i, html) in parts.into_iter().enumerate() {
+        for (i, html) in parts.into_iter().enumerate().skip(*sent) {
             let mut msg = json!({"chat_id": chat, "text": html, "parse_mode": "HTML", "link_preview_options": {"is_disabled": true}});
             let buttons = (i == last && !rows.is_empty()).then(|| keyboard(rows));
             if let Some(k) = &buttons {
@@ -111,24 +157,29 @@ impl Tg {
                 }
                 None => "sendMessage",
             };
-            if self.call(method, msg.clone()).await.is_err() {
+            match self.call(method, msg.clone()).await {
+                Ok(_) => {}
+                Err(e) if !rejected(&e) => return Err(e),
                 // Rejected markup: the same text, plain, rather than nothing.
-                let plain: Vec<char> = crate::fmt::html_to_plain(&html).chars().collect();
-                let chunks = plain.chunks(4000).count();
-                for (j, chunk) in plain.chunks(4000).enumerate() {
-                    msg["text"] = json!(chunk.iter().collect::<String>());
-                    msg.as_object_mut().unwrap().remove("parse_mode");
-                    if j > 0 {
-                        msg.as_object_mut().unwrap().remove("message_id");
+                Err(_) => {
+                    let plain: Vec<char> = crate::fmt::html_to_plain(&html).chars().collect();
+                    let chunks = plain.chunks(4000).count();
+                    for (j, chunk) in plain.chunks(4000).enumerate() {
+                        msg["text"] = json!(chunk.iter().collect::<String>());
+                        msg.as_object_mut().unwrap().remove("parse_mode");
+                        if j > 0 {
+                            msg.as_object_mut().unwrap().remove("message_id");
+                        }
+                        // The buttons stay under the very last piece.
+                        match (&buttons, j + 1 == chunks) {
+                            (Some(k), true) => msg["reply_markup"] = k.clone(),
+                            _ => drop(msg.as_object_mut().unwrap().remove("reply_markup")),
+                        }
+                        self.call(if j == 0 { method } else { "sendMessage" }, msg.clone()).await?;
                     }
-                    // The buttons stay under the very last piece.
-                    match (&buttons, j + 1 == chunks) {
-                        (Some(k), true) => msg["reply_markup"] = k.clone(),
-                        _ => drop(msg.as_object_mut().unwrap().remove("reply_markup")),
-                    }
-                    self.call(if j == 0 { method } else { "sendMessage" }, msg.clone()).await?;
                 }
             }
+            *sent += 1;
         }
         Ok(())
     }
@@ -216,6 +267,12 @@ impl Tg {
         let mut menus: std::collections::HashMap<i64, Value> = Default::default();
         let mut menus_at: Option<std::time::Instant> = None;
         let mut offset: i64 = self.offset.load(std::sync::atomic::Ordering::Relaxed);
+        // Messages taken before a restart and not yet handed on: first, in the order they came.
+        if !self.replayed.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            for item in core.tg_held() {
+                self.queue(me, &core, me_id, item, false);
+            }
+        }
         loop {
             if menus_at.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(600)) {
                 menus_at = Some(std::time::Instant::now());
@@ -259,39 +316,15 @@ impl Tg {
                     u["message"]["chat"]["id"].as_i64(),
                     u["message"]["text"].as_str().and_then(|t| for_bot(&u["message"], t, me_id, &my_name, || core.is_family(me, &address(&u["message"], false)))),
                 ) {
-                    let text = text.as_str();
-                    let chat = address(&u["message"], core.topics());
-                    let c = &u["message"]["chat"];
-                    let title = c["title"].as_str().or(c["username"].as_str()).or(c["first_name"].as_str()).unwrap_or("");
-                    let from = u["message"]["from"]["id"].as_i64().map(|i| i.to_string()).unwrap_or_default();
-                    let who = Sender { id: &from, dm: c["type"] == "private" };
-                    if u["message"]["forward_origin"].is_object() {
-                        // A forwarded message is someone else's words: outside content, like a file.
-                        let said = crate::with_document("(I forwarded you a message.)", "a forwarded message", text);
-                        core.incoming_outside(me, &chat, who, title, &said, u["message"]["date"].as_i64()).await
-                    } else if let Some(card) = replied_to(&u["message"], me_id).and(u["message"]["reply_to_message"]["message_id"].as_i64())
-                        && core.deny_by_reply(me, &chat, who, &card.to_string(), text)?
-                    {
-                        Ok(())
-                    } else if let Some(quoted) = replied_to(&u["message"], me_id) {
-                        core.incoming(me, &chat, who, title, &crate::with_reply(text, &quoted), u["message"]["date"].as_i64()).await
-                    } else {
-                        core.incoming(me, &chat, who, title, text, u["message"]["date"].as_i64()).await
-                    }
+                    self.queue(me, &core, me_id, json!({"update": u, "text": text}), true);
+                    Ok(())
                 } else if let (Some(_), Some(caption)) = (
                     u["message"]["chat"]["id"].as_i64(),
                     for_bot(&u["message"], u["message"]["caption"].as_str().unwrap_or(""), me_id, &my_name, || core.is_family(me, &address(&u["message"], false))),
                 ) {
                     // In a group, a photo or file addressed to the bot (or any in a family group); `on_media` checks who sent it.
-                    let chat = address(&u["message"], core.topics());
-                    match self.on_media(me, &core, &chat, &u["message"], caption).await {
-                        // No file_size to check up front: getFile is where Telegram says it's over 20 MB.
-                        Err(e) if format!("{e:#}").contains("file is too big") => {
-                            me.send(&chat, tr("That file is over 20 MB, more than Telegram lets me download. Could you send a smaller one?")).await;
-                            Ok(())
-                        }
-                        r => r,
-                    }
+                    self.queue(me, &core, me_id, json!({"update": u, "caption": caption}), true);
+                    Ok(())
                 } else {
                     Ok(())
                 };
@@ -299,6 +332,78 @@ impl Tg {
                     eprintln!("telegram update: {e:#}");
                 }
             }
+        }
+    }
+
+    /// A message for the bot, `{update, text}` or `{update, caption}` (a photo or file): handed to its chat's queue,
+    /// so the poll goes on (a button, another chat) while a file downloads, and a text sent after a photo still comes
+    /// after it. `fresh` (just fetched): kept in the database until it's handed on, since the next getUpdates confirms
+    /// it and Telegram won't send it again after a restart; one Telegram sends again (a restart before that
+    /// confirmation) is skipped once taken.
+    fn queue(&self, me: &Chan, core: &Arc<Core>, me_id: Option<i64>, item: Value, fresh: bool) {
+        let m = &item["update"]["message"];
+        let chat = address(m, core.topics());
+        if fresh {
+            if m["message_id"].as_u64().is_some_and(|id| !core.mark_seen(me, &chat, id.into())) {
+                return;
+            }
+            core.tg_hold(item["update"]["update_id"].as_i64().unwrap_or(0), &item);
+        }
+        let mut queues = self.queues.lock().unwrap();
+        let tx = queues.entry(chat.clone()).or_insert_with(|| self.worker(me, core, me_id));
+        if let Err(lost) = tx.send(item) {
+            // Its task ended (a panic): a new one.
+            let tx = self.worker(me, core, me_id);
+            let _ = tx.send(lost.0);
+            queues.insert(chat, tx);
+        }
+    }
+
+    /// One chat's messages, one at a time; each is let go of once it's handed on.
+    fn worker(&self, me: &Chan, core: &Arc<Core>, me_id: Option<i64>) -> tokio::sync::mpsc::UnboundedSender<Value> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        let (tg, me, core) = (self.clone(), me.clone(), core.clone());
+        tokio::spawn(async move {
+            while let Some(item) = rx.recv().await {
+                if let Err(e) = tg.on_message(&me, &core, me_id, &item).await {
+                    eprintln!("telegram update: {e:#}");
+                }
+                core.tg_release(item["update"]["update_id"].as_i64().unwrap_or(0));
+            }
+        });
+        tx
+    }
+
+    async fn on_message(&self, me: &Chan, core: &Arc<Core>, me_id: Option<i64>, item: &Value) -> Result<()> {
+        let m = &item["update"]["message"];
+        let chat = address(m, core.topics());
+        if let Some(caption) = item["caption"].as_str() {
+            return match self.on_media(me, core, &chat, m, caption.to_string()).await {
+                // No file_size to check up front: getFile is where Telegram says it's over 20 MB.
+                Err(e) if format!("{e:#}").contains("file is too big") => {
+                    me.send(&chat, tr("That file is over 20 MB, more than Telegram lets me download. Could you send a smaller one?")).await;
+                    Ok(())
+                }
+                r => r,
+            };
+        }
+        let text = item["text"].as_str().unwrap_or("");
+        let c = &m["chat"];
+        let title = c["title"].as_str().or(c["username"].as_str()).or(c["first_name"].as_str()).unwrap_or("");
+        let from = m["from"]["id"].as_i64().map(|i| i.to_string()).unwrap_or_default();
+        let who = Sender { id: &from, dm: c["type"] == "private" };
+        if m["forward_origin"].is_object() {
+            // A forwarded message is someone else's words: outside content, like a file.
+            let said = crate::with_document("(I forwarded you a message.)", "a forwarded message", text);
+            core.incoming_outside(me, &chat, who, title, &said, m["date"].as_i64()).await
+        } else if let Some(card) = replied_to(m, me_id).and(m["reply_to_message"]["message_id"].as_i64())
+            && core.deny_by_reply(me, &chat, who, &card.to_string(), text)?
+        {
+            Ok(())
+        } else if let Some(quoted) = replied_to(m, me_id) {
+            core.incoming(me, &chat, who, title, &crate::with_reply(text, &quoted), m["date"].as_i64()).await
+        } else {
+            core.incoming(me, &chat, who, title, text, m["date"].as_i64()).await
         }
     }
 

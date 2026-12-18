@@ -193,6 +193,17 @@ const shown = () => p.locator('.main').innerText({ timeout: 2000 }).catch(() => 
 for (const k of [1, 2, 3]) { await say(`long chat ${k}`).catch(() => {}); await until(async () => (await shown()).includes(`OK: long chat ${k}`), 8000); await p.waitForTimeout(4500) }
 check('a 250-message chat takes 3 more exchanges', (await shown()).includes('OK: long chat 3') && errs.length === before, errs.slice(before).join(' | '))
 
+// The permission preview checks every recipient without sending and updates when a rule is removed.
+execFileSync('sqlite3', [db, `INSERT INTO settings(key,value) VALUES ('email_accounts','[{"user":"test@example.com","host":"127.0.0.1","port":9,"oauth":"gone"}]')`])
+await api('target_rules', { rules: [{ kind: 'email', pattern: '!acme.com', action: 'deny' }] })
+await p.getByRole('button', { name: 'Settings', exact: true }).click()
+await p.getByLabel('Recipients', { exact: true }).fill('dana@acme.com, ana@other.com')
+const preview = p.locator('.preview-out')
+check('preview catches the second recipient', await until(async () => (await preview.textContent({ timeout: 500 }).catch(() => ''))?.includes('outside acme.com') && await p.locator('.preview-deny').count() === 1))
+await p.locator('.row').filter({ hasText: 'Emails to anyone outside acme.com' }).getByRole('button', { name: 'Remove', exact: true }).click()
+check('removing a rule refreshes the same preview', await until(async () => await p.locator('.preview-ask').count() === 1))
+execFileSync('sqlite3', [db, "DELETE FROM settings WHERE key='email_accounts'"])
+await p.locator('.sheet-close').click()
 await p.screenshot({ path: '/tmp/ss/ui-flows-end.png' })
 console.log(errs.length ? errs.join('\n') : 'no page errors')
 console.log(failed ? `${failed} FAILED` : 'ALL PASS'); await b.close()

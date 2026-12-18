@@ -1964,8 +1964,10 @@ impl Host {
             "grant_revoke" => ok(self.db.grant_revoke(arg(a, "id")?)?),
             // What a bot would do with a tool (on a site), after outside content or a sensitive source: nothing runs.
             "access_preview" => {
-                let site: Option<String> = arg(a, "site").unwrap_or(None);
-                ok(tools::preview(&self.db, arg(a, "bot_id")?, &arg::<String>(a, "tool")?, site.as_deref(), arg(a, "outside").unwrap_or(false), arg(a, "sensitive").unwrap_or(false))?)
+                let tool = arg::<String>(a, "tool")?;
+                let key = if matches!(tool.as_str(), "email_send" | "email_draft" | "mail_send") { "recipients" } else { "site" };
+                let destination: Option<String> = arg(a, key).unwrap_or(None);
+                ok(tools::preview(&self.db, arg(a, "bot_id")?, &tool, destination.as_deref(), arg(a, "outside").unwrap_or(false), arg(a, "sensitive").unwrap_or(false))?)
             }
             "site_rules" => ok(self.db.site_rules()?.into_iter().map(|(tool, host, action)| json!({"tool": tool, "host": host, "action": action})).collect::<Vec<_>>()),
             "set_site_rule" => ok(self.db.set_site_rule(&arg::<String>(a, "tool")?, &arg::<String>(a, "host")?, &arg::<String>(a, "action")?)?),

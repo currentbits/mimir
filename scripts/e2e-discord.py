@@ -1,8 +1,7 @@
 """mimir's Discord channel, end to end against scripts/mock-discord.py and fake-ai.py (issue #385):
 dedupe of a replayed MESSAGE_CREATE, an approval card answered by a button tap, interactions answered within
-3s, and a heartbeat during a long handler. Also flags two open bugs as KNOWN (not FAIL) so a fix later turns
-them into real checks: #375 (a "yes" reply to a card denies it) and #378/#213 (inline handling blocks
-interactions and heartbeats).
+3s and heartbeats kept while a slow catch-up runs (#378), a reconnect when heartbeats go unacknowledged (#213),
+and a "yes" reply to a card allowing it (#375). known() is for a bug still open: KNOWN, not FAIL, until it's fixed.
 
     cargo build -p mimir && cp $CARGO_TARGET_DIR/debug/mimir /tmp/e2e-discord/mimir   # worktrees share the target: copy it out
     python3 scripts/e2e-discord.py /tmp/e2e-discord
@@ -112,7 +111,7 @@ try:
     check("interaction within 3s", cb and cb[0]["t"] - t2 < 3, cb)
     check("tool ran once approved", until(lambda: any("DONE routine_delete" in x for x in texts(t)), 15), texts(t))
 
-    # 3 & 4. A busy handler: slow catch-up on reconnect blocks interactions and heartbeats inline (issue #378, #213).
+    # 3 & 4. A busy handler: a slow catch-up on reconnect doesn't hold up interactions or heartbeats (#378).
     rid3 = q("INSERT INTO routines(chat_id, cron, prompt, next_fire) VALUES (?, '0 8 * * *', 'brief me', ?) RETURNING id", chat, int(time.time()) + 86400)[0][0]
     t = time.time(); dm(f"DELETE ROUTINE {rid3}")
     a3 = until(lambda: q("SELECT id FROM approvals WHERE status='pending' AND chat_id=?", chat), 15)
@@ -128,23 +127,21 @@ try:
     t_dispatch = time.time(); press(f"ap:{a3[0][0]}:y")
     cb2 = until(lambda: [c for c in calls(t_dispatch) if c["method"] == "callback"], 10)
     latency = (cb2[0]["t"] - t_dispatch) if cb2 else None
-    known(378, "an interaction is answered within 3s even while a handler runs inline", latency is not None and latency < 3, f"{latency}s" if latency else "no callback in 10s")
+    check("an interaction is answered within 3s while a slow catch-up runs (#378)", latency is not None and latency < 3, f"{latency}s" if latency else "no callback in 10s")
 
     window_end = cb2[0]["t"] if cb2 else time.time()
     hb = sorted(c["t"] for c in calls(t_close) if c["method"] == "heartbeat" and c["t"] <= window_end)
     edges = [t_ident[0]["t"]] + hb + [window_end] if t_ident else hb
     gap = max((b - a for a, b in zip(edges, edges[1:])), default=0)
-    known(378, "no heartbeat gap much longer than the 1s interval during a long inline handler", gap < 2.0, f"gap {gap:.1f}s")
+    check("no heartbeat gap much longer than the 1s interval while a slow catch-up runs (#378)", gap < 2.0, f"gap {gap:.1f}s")
 
-    # A half-open socket: heartbeats go unacknowledged, so the bot should reconnect.
+    # A half-open socket: heartbeats go unacknowledged, so the bot reconnects (#213). Its third drop in two minutes:
+    # the reconnect backs off 20 s.
     t = time.time(); post("/control/noack", {"on": True})
-    known(213, "unacknowledged heartbeats (no op 11) make it reconnect", until(lambda: [c for c in calls(t) if c["method"] == "identify"], 6), "no new IDENTIFY in 6s")
-    post("/control/close", {})
-    # The second drop in two minutes: the reconnect backs off 10 s.
-    check("reconnects once the socket drops", until(lambda: [c for c in calls(t) if c["method"] == "identify"], 30), [c["method"] for c in calls(t)])
+    check("unacknowledged heartbeats (no op 11) make it reconnect (#213)", until(lambda: [c for c in calls(t) if c["method"] == "identify"], 30), "no new IDENTIFY in 30s")
     time.sleep(1)
 
-    # Known bug #375: an explicit reply saying "yes" to a pending card must not deny it.
+    # A reply saying "yes" to a pending card allows it, as its button would (#375).
     rid4 = q("INSERT INTO routines(chat_id, cron, prompt, next_fire) VALUES (?, '0 8 * * *', 'brief me', ?) RETURNING id", chat, int(time.time()) + 86400)[0][0]
     t = time.time(); dm(f"DELETE ROUTINE {rid4}")
     card4 = until(lambda: [c for c in sent(t) if c["body"].get("components")], 15)
@@ -153,7 +150,7 @@ try:
     dm("yes", ref=card4[0]["id"] if card4 else None)
     time.sleep(2)
     status4 = q("SELECT status FROM approvals WHERE id=?", a4[0][0])[0][0] if a4 else "?"
-    known(375, "a 'yes' reply to a card doesn't deny it", bool(a4) and status4 != "denied", status4)
+    check("a 'yes' reply to a card allows it (#375)", bool(a4) and status4 == "approved", status4)
 finally:
     for p in procs:
         p.kill()

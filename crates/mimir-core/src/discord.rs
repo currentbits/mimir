@@ -16,6 +16,8 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
 /// MIMIR_DISCORD_API, MIMIR_DISCORD_GATEWAY: a test double (scripts/mock-discord.py).
+/// The longest a 429's retry_after is waited for before trying once more, in seconds.
+const RETRY_CAP: f64 = 30.0;
 static API: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| std::env::var("MIMIR_DISCORD_API").unwrap_or_else(|_| "https://discord.com/api/v10".into()));
 static GATEWAY: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| std::env::var("MIMIR_DISCORD_GATEWAY").unwrap_or_else(|_| "wss://gateway.discord.gg/?v=10&encoding=json".into()));
@@ -102,9 +104,8 @@ impl Discord {
         parent.filter(|p| core.is_paired(me, p).unwrap_or(false)).unwrap_or_else(|| raw.to_string())
     }
 
-    async fn api(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value> {
-        let mut req = self.http.request(method, format!("{}{path}", *API)).header("Authorization", format!("Bot {}", self.token));
-        if let Some(mut b) = body {
+    async fn api(&self, method: reqwest::Method, path: &str, mut body: Option<Value>) -> Result<Value> {
+        if let Some(b) = &mut body {
             // Every message the bot writes: no pings (@everyone, roles, people), and no link previews, which Discord
             // fetches on its own (a link written by a misled bot could carry data out without anyone clicking it).
             let quiet = |m: &mut Value| {
@@ -116,17 +117,30 @@ impl Discord {
             if path.starts_with("/interactions/") {
                 quiet(&mut b["data"]);
             } else if path.contains("/messages") {
-                quiet(&mut b);
+                quiet(b);
             }
-            req = req.json(&b);
         }
-        let resp = req.send().await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if !status.is_success() {
-            bail!("discord {path}: {status} {}", crate::tools::truncate(&text, 200));
+        // A 429 says when to try again (retry_after, in seconds): waited for (up to RETRY_CAP) and tried once more.
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let mut req = self.http.request(method.clone(), format!("{}{path}", *API)).header("Authorization", format!("Bot {}", self.token));
+            if let Some(b) = &body {
+                req = req.json(b);
+            }
+            let resp = req.send().await?;
+            let status = resp.status();
+            let text = resp.text().await?;
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS && tries == 1 {
+                let wait = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["retry_after"].as_f64()).unwrap_or(1.0);
+                tokio::time::sleep(Duration::from_secs_f64(wait.clamp(0.1, RETRY_CAP))).await;
+                continue;
+            }
+            if !status.is_success() {
+                bail!("discord {path}: {status} {}", crate::tools::truncate(&text, 200));
+            }
+            return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
         }
-        Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
     }
 
     /// A file the bot sends (needs Attach Files), as an attachment in the same place as a reply.
@@ -148,12 +162,18 @@ impl Discord {
 
     /// Final reply (Discord speaks Markdown), with buttons under its last part; with a streamed draft, the draft
     /// becomes its first part.
-    pub(crate) async fn finish(&self, channel: &str, draft: Option<&str>, text: &str, rows: &[Row]) -> Result<()> {
+    pub(crate) async fn finish(&self, channel: &str, draft: Option<&str>, text: &str, rows: &[Row], sent: &mut usize) -> Result<()> {
         // Discord caps messages at 2000 chars. The rest follows the draft into its thread, if it's in one.
         let mut to = self.dest(channel);
         let chars: Vec<char> = text.chars().collect();
         let last = chars.len().saturating_sub(1) / 1900;
-        for (i, chunk) in chars.chunks(1900).enumerate() {
+        // Parts already sent: what follows goes where the draft is.
+        if *sent > 0
+            && let Some(d) = draft
+        {
+            to = self.at(channel, d).0;
+        }
+        for (i, chunk) in chars.chunks(1900).enumerate().skip(*sent) {
             let mut body = json!({"content": chunk.iter().collect::<String>()});
             if i == last && !rows.is_empty() {
                 // A row of grey buttons per row (Discord takes five rows of five, labels up to 80 characters).
@@ -169,6 +189,7 @@ impl Discord {
                 }
                 None => self.api(reqwest::Method::POST, &format!("/channels/{to}/messages"), body.map(|b| self.post(channel, b))).await?,
             };
+            *sent += 1;
         }
         Ok(())
     }
@@ -241,10 +262,34 @@ impl Discord {
 
         let mut heartbeat = tokio::time::interval(Duration::from_millis(every));
         heartbeat.tick().await;
-        let (mut seq, mut my_id) = (Value::Null, String::new());
+        // Messages are handled one at a time, in order, beside the gateway: heartbeats keep going while one waits on
+        // Discord's API, the AI or a download. What came while away (READY) goes first. A tap is answered on its own,
+        // within the 3 s Discord gives. The worker ends once this connection does and it's done.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(bool, Value)>();
+        let (dc, me2, core2) = (self.clone(), me.clone(), core.clone());
+        tokio::spawn(async move {
+            let mut my_id = String::new();
+            while let Some((ready, d)) = rx.recv().await {
+                if ready {
+                    my_id = d["user"]["id"].as_str().unwrap_or("").to_string();
+                    dc.catch_up(&me2, &core2, &my_id).await;
+                } else if let Err(e) = dc.on_message(&me2, &core2, &d, &my_id).await {
+                    eprintln!("discord event: {e:#}");
+                }
+            }
+        });
+        let mut seq = Value::Null;
+        // A heartbeat Discord didn't acknowledge (op 11) by the next one: the connection is dead, though still open.
+        let mut acked = true;
         loop {
             tokio::select! {
-                _ = heartbeat.tick() => ws.send(Message::text(json!({"op": 1, "d": seq}).to_string())).await?,
+                _ = heartbeat.tick() => {
+                    if !acked {
+                        bail!("Discord didn't acknowledge the last heartbeat");
+                    }
+                    acked = false;
+                    ws.send(Message::text(json!({"op": 1, "d": seq}).to_string())).await?
+                }
                 msg = ws.next() => {
                     let text = match msg.context("gateway closed")?? {
                         Message::Text(t) => t,
@@ -259,24 +304,25 @@ impl Discord {
                     }
                     match v["op"].as_i64() {
                         Some(1) => ws.send(Message::text(json!({"op": 1, "d": seq}).to_string())).await?,
+                        Some(11) => acked = true,
                         Some(7) | Some(9) => bail!("gateway asked to reconnect"),
                         Some(0) => {
                             let d = &v["d"];
-                            let r = match v["t"].as_str().unwrap_or("") {
+                            match v["t"].as_str().unwrap_or("") {
                                 "READY" => {
-                                    my_id = d["user"]["id"].as_str().unwrap_or("").to_string();
                                     slot.connected(format!("@{}", d["user"]["username"].as_str().unwrap_or("bot")));
-                                    // ponytail: inline, delaying heartbeats; a long catch-up may get us reconnected, and
-                                    // mark_seen keeps that from answering twice
-                                    self.catch_up(me, &core, &my_id).await;
-                                    Ok(())
+                                    let _ = tx.send((true, d.clone()));
                                 }
-                                "MESSAGE_CREATE" => self.on_message(me, &core, d, &my_id).await,
-                                "INTERACTION_CREATE" => self.on_button(me, &core, d).await,
-                                _ => Ok(()),
-                            };
-                            if let Err(e) = r {
-                                eprintln!("discord event: {e:#}");
+                                "MESSAGE_CREATE" => drop(tx.send((false, d.clone()))),
+                                "INTERACTION_CREATE" => {
+                                    let (dc, me, core, d) = (self.clone(), me.clone(), core.clone(), d.clone());
+                                    tokio::spawn(async move {
+                                        if let Err(e) = dc.on_button(&me, &core, &d).await {
+                                            eprintln!("discord event: {e:#}");
+                                        }
+                                    });
+                                }
+                                _ => {}
                             }
                         }
                         _ => {}

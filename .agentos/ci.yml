@@ -1,0 +1,53 @@
+# The native Linux runner has the build.yml system libraries, Node, Rust and sqlite3.
+# Run the branch checks here. Image publishing and installers require a release tag on GitHub.
+timeout: 90m
+steps:
+  - name: ui
+    run: |
+      cd ui
+      npm ci
+      npm run build
+      npm run lint
+      npx playwright install chromium
+  - name: workspace
+    run: |
+      # Serialize access to the build cache. Keep this commit's binaries in its own checkout.
+      export CARGO_TARGET_DIR="$HOME/.cache/mimir-ci/target"
+      mkdir -p "$CARGO_TARGET_DIR" target/debug
+      exec 9>"$CARGO_TARGET_DIR/mimir.lock"
+      flock 9
+      cargo clippy --workspace --all-targets -- -D warnings
+      cargo test --workspace
+      cargo build -p mimir -p mimir-desktop --features tauri/custom-protocol
+      cp "$CARGO_TARGET_DIR"/debug/{mimir,mimir-desktop} target/debug/
+  - name: flows
+    run: |
+      # Concurrent checkouts share localhost. Each suite uses its own fixed mock ports.
+      exec 9>"$HOME/.cache/mimir-ci/flows.lock"
+      flock 9
+      export MIMIR_HOME="$PWD/flow-home" MIMIR_ADMIN_TOKEN=testtoken-abcdefghijklmnop MIMIR_UI_DIR=ui/dist
+      mkdir -p /tmp/ss
+      python3 scripts/fake-ai.py 8899 > fake-ai.log 2>&1 &
+      ai=$!
+      MIMIR_CHATGPT_AUTH=http://127.0.0.1:8899 MIMIR_CHATGPT_API=http://127.0.0.1:8899/v1 \
+        MIMIR_XAI_AUTH=http://127.0.0.1:8899 MIMIR_XAI_API=http://127.0.0.1:8899/v1 \
+        target/debug/mimir server --listen 127.0.0.1:8789 > server.log 2>&1 &
+      server=$!
+      trap 'kill "$server" "$ai" 2>/dev/null || true' EXIT
+      for _ in $(seq 60); do curl -so /dev/null http://127.0.0.1:8789/ && break; sleep 1; done
+      kill -0 "$ai" "$server"
+      python3 scripts/e2e-flows.py && node scripts/ui-flows.mjs || { tail -50 server.log; exit 1; }
+  - name: channels
+    run: |
+      exec 9>"$HOME/.cache/mimir-ci/channels.lock"
+      flock 9
+      for s in telegram-faults slack discord; do
+        d="$PWD/e2e-$s"
+        mkdir -p "$d"
+        cp target/debug/mimir "$d/"
+        python3 "scripts/e2e-$s.py" "$d" || { tail -50 "$d"/serve*.log "$d"/server*.log 2>/dev/null; exit 1; }
+      done
+  - name: desktop
+    run: |
+      export MIMIR_HOME="$PWD/mimir-home" MIMIR_SELFTEST=1
+      timeout 120 xvfb-run -a dbus-launch target/debug/mimir-desktop

@@ -45,7 +45,7 @@ impl Db {
         };
         let mut quiet_turns = 0;
         for (id, bot, trigger, status, at) in runs {
-            let calls = self.tool_calls(id)?;
+            let calls = self.calls_for_run(id, Some(g.id))?;
             let shows: Vec<String> = crate::receipts::evidence(&calls).into_iter().map(|e| e.line).collect();
             let asked = calls.iter().filter(|c| matches!(c.decision.as_str(), "ask" | "loop") && !c.ok).count();
             let text = match (trigger.as_str(), status.as_str()) {
@@ -61,11 +61,11 @@ impl Db {
             };
             ev.push(Event { at, kind: "run", bot_id: bot, text, detail: shows.join("\n"), run_id: Some(id) });
         }
-        // What you were asked in its chat since, and what you said.
+        // Requests made for this goal, and what you said.
         let asks: Vec<(i64, i64, String, String)> = {
             let c = self.c();
-            let mut st = c.prepare("SELECT created_at, bot_id, status, summary FROM approvals WHERE chat_id=?1 AND created_at >= ?2 AND status IN ('approved','denied','expired','pending') ORDER BY id")?;
-            st.query_map(params![chat, g.created_at], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?
+            let mut st = c.prepare("SELECT created_at, bot_id, status, summary FROM approvals WHERE goal_id=?1 AND status IN ('approved','denied','expired','pending') ORDER BY id")?;
+            st.query_map([g.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?
         };
         for (at, bot, status, summary) in asks {
             let (kind, said) = match status.as_str() {
@@ -185,6 +185,110 @@ fn waiting_on(g: &Goal) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_steps_owned_by_the_goal_can_support_it() {
+        let p = std::env::temp_dir().join(format!("mimir-goal-links-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let d = Db::open(&p).unwrap();
+        let goal = || d.goal_set(1, 9, "Contact North", "North is emailed", 0, false).unwrap();
+        let first = goal();
+        let log = |run| d.tool_call_log(run, 9, "email_send", "Send an email to returns@north.example: \"Order 1842\"", "ask", true, "sent").unwrap();
+        let ask = |run| d.approval_for_run(1, 9, "routine_delete", "Delete #1", 60, "rule", None, run).unwrap();
+        let routine = d.routine_create(1, 9, "0 9 * * *", "Daily report for North", false).unwrap();
+        let other = d.run_start(1, 9, "routine", Some(routine.id), "m").unwrap();
+        d.goal_claim_run(other, 9, Some(routine.id), None).unwrap();
+        log(Some(other));
+        let unrelated = ask(Some(other));
+        assert!(!d.approval(unrelated).unwrap().unwrap().choices.contains(&"task"));
+        assert!(d.goal_calls(&first).unwrap().is_empty());
+        assert_eq!(d.goal_timeline(9).unwrap()["events"].as_array().unwrap().len(), 1);
+        let turn = d.run_start(1, 9, "message", None, "m").unwrap();
+        log(Some(turn));
+        let pending = ask(Some(turn));
+        assert!(d.approval(pending).unwrap().unwrap().choices.contains(&"task"));
+        assert_eq!(d.goal_calls(&first).unwrap().len(), 1);
+        let id = d.grant_add(1, 9, "routine_delete", None, Some(first.id), 0, None).unwrap();
+        assert_eq!(d.grant_live(1, 9, "routine_delete", None, Some(other)).unwrap(), None);
+        assert_eq!(d.grant_live(1, 9, "routine_delete", None, Some(turn)).unwrap(), Some(id));
+        d.goal_status(9, "paused", "").unwrap();
+        d.goal_status(9, "active", "").unwrap();
+        assert!(!d.grant_use(id).unwrap(), "resuming cannot restore expired access");
+        d.goal_delete(9).unwrap();
+        let second = goal();
+        assert_eq!(first.id, second.id);
+        let late = d.approval_decide(unrelated, true, None).unwrap().unwrap();
+        d.log_parked_result(&late, true, "deleted").unwrap();
+        assert_eq!(d.tool_calls(other).unwrap().len(), 2);
+        assert!(d.goal_calls(&second).unwrap().is_empty());
+        assert_eq!(d.goal_timeline(9).unwrap()["events"].as_array().unwrap().len(), 1);
+        assert!(crate::tools::answer(&d, pending, true, Some("task"), Surface::App, None).is_err());
+        assert_eq!(d.approval_status(pending).unwrap(), "pending");
+        assert!(!d.grants().unwrap().iter().any(|g| g.live));
+    }
+
+    #[test]
+    fn upgrading_links_only_requests_and_receipts_from_matching_runs() {
+        let p = std::env::temp_dir().join(format!("mimir-goal-upgrade-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let d = Db::open(&p).unwrap();
+        let g = d.goal_set(1, 9, "Contact North", "North is emailed", 0, false).unwrap();
+        let old = d.run_start(1, 9, "message", None, "m").unwrap();
+        let current = d.run_start(1, 9, "message", None, "m").unwrap();
+        let card = |run| {
+            d.tool_call_log(run, 9, "email_send", "Send email", "ask", true, "sent").unwrap();
+            d.approval_for_run(1, 9, "routine_delete", "Delete #1", 60, "rule", None, run).unwrap()
+        };
+        let stale = card(Some(old));
+        let linked = card(Some(current));
+        let unknown = card(None);
+        d.c().execute("UPDATE runs SET started_at=?1 WHERE id=?2", params![g.created_at - 10, old]).unwrap();
+        d.c().execute_batch(
+            "DROP INDEX calls_goal; DROP INDEX approvals_goal;
+             ALTER TABLE approvals DROP COLUMN goal_id; ALTER TABLE tool_calls DROP COLUMN goal_id;
+             PRAGMA user_version=18;",
+        ).unwrap();
+        drop(d);
+        let d = Db::open(&p).unwrap();
+        assert_eq!(d.goal_calls(&g).unwrap().len(), 1);
+        assert_eq!(d.approval(linked).unwrap().unwrap().goal_id, Some(g.id));
+        for id in [stale, unknown] {
+            assert_eq!(d.approval(id).unwrap().unwrap().goal_id, None);
+        }
+    }
+
+    #[test]
+    fn temporary_access_stays_with_its_original_owner() {
+        let p = std::env::temp_dir().join(format!("mimir-approval-owner-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let d = Db::open(&p).unwrap();
+        d.pair(9, "Work").unwrap();
+        let ask = |chat| d.approval_create(1, chat, "routine_delete", "Delete #1", 60, "rule", None).unwrap();
+        let grant = |id| crate::tools::answer(&d, id, true, Some("day"), Surface::App, None).unwrap();
+        let a = ask(9);
+        assert!(grant(a).is_some());
+        assert!(grant(a).is_none());
+        assert_eq!(d.grants().unwrap().len(), 1);
+        let always = ask(9);
+        crate::tools::answer(&d, always, true, Some("always"), Surface::App, None).unwrap().unwrap();
+        assert_eq!(d.rule("routine_delete").unwrap().as_deref(), Some("always"));
+        assert!(d.set_rule("routine_delete", "invalid").is_err());
+        assert_eq!(d.rule("routine_delete").unwrap().as_deref(), Some("always"), "a failed rule change rolls back the marker");
+        d.set_rule("routine_delete", "default").unwrap();
+        let b = ask(9);
+        d.chat_set_guest(9, true).unwrap();
+        assert!(grant(b).is_none());
+        d.chat_set_guest(9, false).unwrap();
+        assert!(!d.grants().unwrap().iter().any(|g| g.live));
+        assert!(grant(ask(9)).is_some());
+        let c = ask(9);
+        d.unpair(9).unwrap();
+        d.pair(9, "New pairing").unwrap();
+        assert!(grant(c).is_none());
+        assert!(d.grants().unwrap().is_empty());
+        let private = d.approval(ask(crate::INCOGNITO_CHAT)).unwrap().unwrap();
+        assert!(!private.choices.contains(&"day") && !private.choices.contains(&"always"));
+    }
 
     #[test]
     fn a_goal_timeline_and_what_every_bot_is_following() {

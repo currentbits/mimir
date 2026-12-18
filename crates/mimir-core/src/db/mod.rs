@@ -60,7 +60,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 18;
+pub(crate) const VERSION: i64 = 19;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -249,6 +249,9 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 18 {
         migrate_v18(c)?;
+    }
+    if v < 19 {
+        migrate_v19(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {
@@ -622,6 +625,50 @@ fn migrate_v18(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Version 19: record the goal at the time of each request and receipt. A chat may start another goal while a card is open.
+/// On upgrade only carry over links from recorded runs, never infer authority from a chat and a timestamp.
+fn migrate_v19(c: &Connection) -> Result<()> {
+    // Older versions left the goal id on historical runs when removing a goal. SQLite can reuse that id.
+    c.execute_batch(
+        "UPDATE runs SET goal_id=NULL WHERE goal_id IS NOT NULL AND NOT EXISTS
+           (SELECT 1 FROM goals g WHERE g.id=runs.goal_id AND g.created_at<=runs.started_at
+             AND (g.chat_id=runs.chat_id OR runs.parent_run IS NOT NULL));
+         UPDATE delegations SET goal_id=NULL WHERE goal_id IS NOT NULL AND NOT EXISTS
+           (SELECT 1 FROM goals g WHERE g.id=delegations.goal_id AND g.chat_id=delegations.chat_id AND g.created_at<=delegations.created_at);",
+    )?;
+    for table in ["approvals", "tool_calls"] {
+        if !c.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name='goal_id'"))?.exists([])? {
+            c.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN goal_id INTEGER;
+                 UPDATE {table} SET goal_id=(SELECT r.goal_id FROM runs r JOIN goals g ON g.id=r.goal_id
+                   WHERE r.id={table}.run_id AND r.started_at >= g.created_at AND g.chat_id={table}.chat_id)
+                   WHERE run_id IS NOT NULL;"
+            ))?;
+        }
+    }
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS calls_goal ON tool_calls(goal_id) WHERE goal_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS approvals_goal ON approvals(goal_id) WHERE goal_id IS NOT NULL;
+         UPDATE grants SET revoked=1 WHERE (goal_id IS NOT NULL AND NOT EXISTS
+           (SELECT 1 FROM goals g WHERE g.id=grants.goal_id AND g.chat_id=grants.chat_id AND g.status IN ('active','blocked','review')))
+           OR chat_id IN (SELECT chat_id FROM chats WHERE guest=1);
+         CREATE TRIGGER IF NOT EXISTS chat_access_changed AFTER UPDATE OF guest, owner ON chats
+         WHEN OLD.guest IS NOT NEW.guest OR OLD.owner IS NOT NEW.owner BEGIN
+           UPDATE grants SET revoked=1 WHERE chat_id=OLD.chat_id;
+           UPDATE approvals SET status='expired' WHERE chat_id=OLD.chat_id AND status='pending';
+         END;
+         CREATE TRIGGER IF NOT EXISTS chat_access_removed AFTER DELETE ON chats BEGIN
+           DELETE FROM grants WHERE chat_id=OLD.chat_id;
+           UPDATE approvals SET status='expired' WHERE chat_id=OLD.chat_id AND status='pending';
+         END;",
+    )?;
+    // A long reply that failed part-way: the parts already sent, so trying again sends only the rest.
+    if !c.prepare("SELECT 1 FROM pragma_table_info('outbox') WHERE name='sent'")?.exists([])? {
+        c.execute_batch("ALTER TABLE outbox ADD COLUMN sent INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(())
+}
+
 impl Db {
     /// Opens the database, migrating it first if an older Mimir wrote it. An up-to-date database only reads its
     /// version: the tools process opens it on every turn, and mustn't compete with the app for the write lock.
@@ -766,20 +813,22 @@ mod tests {
         assert_eq!(n, 2);
         drop(d);
 
-        // Version 10 → 16: the goals (11), an approval's draft and reason (12), cache writes and what a session holds (13),
+        // Version 10 → 19: the goals (11), an approval's draft and reason (12), cache writes and what a session holds (13),
         // tool servers' cards (14), whose allowance a run counts against (15), whether an approval's card got through (16),
-        // a bot's working folder and file_write mode (17), grants and goals waiting for your review (18).
+        // a bot's working folder and file_write mode (17), grants and goals waiting for your review (18), and goal links (19).
         Connection::open(&p)
             .unwrap()
             .execute_batch(
-                "DROP TABLE goals; ALTER TABLE routines DROP COLUMN goal_id; ALTER TABLE delegations DROP COLUMN goal_id; ALTER TABLE runs DROP COLUMN goal_id;
+                "DROP INDEX calls_goal; DROP INDEX approvals_goal; ALTER TABLE approvals DROP COLUMN goal_id; ALTER TABLE tool_calls DROP COLUMN goal_id;
+                 DROP TABLE goals; ALTER TABLE routines DROP COLUMN goal_id; ALTER TABLE delegations DROP COLUMN goal_id; ALTER TABLE runs DROP COLUMN goal_id;
                  ALTER TABLE approvals DROP COLUMN draft; ALTER TABLE approvals DROP COLUMN reason;
                  ALTER TABLE runs DROP COLUMN cache_write; ALTER TABLE sessions DROP COLUMN sent; ALTER TABLE sessions DROP COLUMN prompt;
                  DROP TABLE tool_cards; ALTER TABLE runs DROP COLUMN person; ALTER TABLE approvals DROP COLUMN delivery; ALTER TABLE bots DROP COLUMN workdir; ALTER TABLE bots DROP COLUMN file_write; PRAGMA user_version = 10",
             )
             .unwrap();
         let d = Db::open(&p).unwrap();
-        assert_eq!(user_version(&d.c()).unwrap(), 18);
+        assert_eq!(user_version(&d.c()).unwrap(), 19);
+        assert!(d.c().prepare("SELECT goal_id FROM tool_calls").is_ok() && d.c().prepare("SELECT goal_id FROM approvals").is_ok(), "v19 ran");
         assert!(d.c().prepare("SELECT goal_id FROM runs").is_ok() && d.c().prepare("SELECT id FROM goals").is_ok(), "v11 ran");
         assert!(d.c().prepare("SELECT draft, reason FROM approvals").is_ok(), "v12 ran");
         assert!(d.c().prepare("SELECT cache_write FROM runs").is_ok() && d.c().prepare("SELECT sent, prompt FROM sessions").is_ok(), "v13 ran");

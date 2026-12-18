@@ -6,7 +6,7 @@ reply in progress (the draft says it changed course, one reply takes both in), a
     cargo build -p mimir && cp $CARGO_TARGET_DIR/debug/mimir /tmp/busy/mimir   # worktrees share the target: copy it out
     python3 scripts/e2e-busy-chat.py /tmp/busy              # MOCK_NO_RICH=1: as on a Bot API before 10.1
 """
-import json, os, re, sqlite3, subprocess, sys, time, urllib.request
+import itertools, json, os, re, sqlite3, subprocess, sys, time, urllib.request
 
 W = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 DIR = sys.argv[1] if len(sys.argv) > 1 else "/tmp/busy"
@@ -20,6 +20,8 @@ env = {**os.environ, "MIMIR_HOME": HOME, "MIMIR_TELEGRAM_API": f"http://127.0.0.
 err = open(f"{DIR}/serve.log", "w")
 procs.append(subprocess.Popen([BIN, "serve"], env=env, stderr=err, stdout=err))
 ok = True
+# Telegram's message ids only grow (a replayed update is told apart by them).
+MID = itertools.count(1)
 
 
 def check(name, cond, detail=""):
@@ -33,7 +35,7 @@ def push(u):
 
 
 def msg(text, chat=42):
-    push({"message": {"message_id": int(time.time() * 1000) % 10**6, "date": int(time.time()), "chat": {"id": chat, "type": "private"}, "from": {"id": chat}, "text": text}})
+    push({"message": {"message_id": next(MID), "date": int(time.time()), "chat": {"id": chat, "type": "private"}, "from": {"id": chat}, "text": text}})
 
 
 def calls(since):
