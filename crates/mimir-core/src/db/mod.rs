@@ -662,6 +662,10 @@ fn migrate_v19(c: &Connection) -> Result<()> {
            UPDATE approvals SET status='expired' WHERE chat_id=OLD.chat_id AND status='pending';
          END;",
     )?;
+    // A long reply that failed part-way: the parts already sent, so trying again sends only the rest.
+    if !c.prepare("SELECT 1 FROM pragma_table_info('outbox') WHERE name='sent'")?.exists([])? {
+        c.execute_batch("ALTER TABLE outbox ADD COLUMN sent INTEGER NOT NULL DEFAULT 0")?;
+    }
     Ok(())
 }
 

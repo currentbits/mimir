@@ -61,6 +61,8 @@ pub(crate) enum Chan {
 
 /// Telegram allows about one edit per second per chat, Discord five per five seconds: 1.5s suits all.
 const EDIT_EVERY: Duration = Duration::from_millis(1500);
+/// A Telegram group allows about 20 messages (edits count) a minute.
+const GROUP_EDIT_EVERY: Duration = Duration::from_secs(3);
 /// Drafts are a preview; Discord's 2000-char cap is the tightest.
 const DRAFT_MAX: usize = 1800;
 
@@ -92,7 +94,7 @@ impl Chan {
 
     /// A passing message (a command's answer, a note): not kept if it doesn't go. What matters goes through `Core::say`.
     pub(crate) async fn send(&self, ext: &str, text: &str) {
-        if let Err(e) = self.post(ext, None, text, &[]).await {
+        if let Err(e) = self.post(ext, None, text, &[], &mut 0).await {
             eprintln!("{} send to {ext} failed: {e:#}", self.kind());
         }
     }
@@ -109,15 +111,16 @@ impl Chan {
         }
     }
 
-    /// A message, with buttons under it if any; replaces the streamed draft if there is one.
-    async fn post(&self, ext: &str, draft: Option<&str>, text: &str, rows: &[Row]) -> Result<()> {
+    /// A message, with buttons under it if any; replaces the streamed draft if there is one. One too long for a single
+    /// message goes in parts: `sent` counts those that went, and those already counted aren't sent again.
+    async fn post(&self, ext: &str, draft: Option<&str>, text: &str, rows: &[Row], sent: &mut usize) -> Result<()> {
         let text = if text.trim().is_empty() { "(no reply)" } else { text };
         match self {
-            Chan::Telegram(c) => c.finish(ext, draft, text, rows).await,
-            Chan::Slack(c) => c.finish(ext, draft, text, rows).await,
-            Chan::Discord(c) => c.finish(ext, draft, text, rows).await,
+            Chan::Telegram(c) => c.finish(ext, draft, text, rows, sent).await,
+            Chan::Slack(c) => c.finish(ext, draft, text, rows, sent).await,
+            Chan::Discord(c) => c.finish(ext, draft, text, rows, sent).await,
             Chan::Signal(c) => c.finish(ext, draft, text, rows).await,
-            Chan::WhatsApp(c) => c.finish(ext, draft, text, rows).await,
+            Chan::WhatsApp(c) => c.finish(ext, draft, text, rows, sent).await,
             Chan::IMessage(c) => c.finish(ext, draft, text, rows).await,
         }
     }
@@ -149,11 +152,12 @@ impl Chan {
     fn follow(&self, db: Db, bot: i64, chat_id: i64, ext: &str) -> Follower {
         let (chan, ext, stop) = (self.clone(), ext.to_string(), Arc::new(Notify::new()));
         let stopped = stop.clone();
+        let every = if matches!(self, Chan::Telegram(_)) && crate::db::tg_chat(&ext).starts_with('-') { GROUP_EDIT_EVERY } else { EDIT_EVERY };
         let task = tokio::spawn(async move {
             let (mut id, mut shown) = (None::<String>, String::new());
             loop {
                 tokio::select! {
-                    _ = tokio::time::sleep(EDIT_EVERY) => {}
+                    _ = tokio::time::sleep(every) => {}
                     _ = stopped.notified() => return id,
                 }
                 let steps = crate::tools::checklist(&crate::tools::progress(&db, bot, chat_id));
@@ -667,6 +671,18 @@ pub(crate) fn paused_note(until: i64) -> String {
 }
 
 /// Whether a chat can be the decisions chat: paired, private, yours (not a guest's), and in a messaging app.
+/// A reply that's only a yes (any case, punctuation or a 👍 aside): "yes", "ok", "go ahead", "ja", "doe maar".
+/// Anything more ("yes, but cc Sam") is a reason, and the card says a reply is a no.
+pub(crate) fn says_yes(said: &str) -> bool {
+    const YES: [&str; 22] = [
+        "yes", "y", "yep", "yeah", "yup", "ok", "okay", "k", "sure", "approve", "approved", "allow", "go", "go ahead", "do it", "please do",
+        "ja", "jazeker", "oke", "prima", "doe maar", "ga je gang",
+    ];
+    let t: String = said.to_lowercase().replace(['é', 'è'], "e").chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    YES.contains(&t.as_str()) || (t.is_empty() && said.contains('👍'))
+}
+
 pub(crate) fn decisions_ok(db: &Db, chat: i64) -> bool {
     chat != crate::host::LOCAL_CHAT && chat != crate::INCOGNITO_CHAT && db.is_paired(chat).unwrap_or(false) && db.chat_private(chat) && !db.chat_guest(chat)
 }
@@ -1347,6 +1363,12 @@ impl Core {
         if self.sender_ok(chat, from)? != Some(true) || self.db.chat_owner(chat)? != from.id || said.trim().is_empty() {
             return Ok(false);
         }
+        // "yes", "ok", "go ahead" on their own: people answer a question with yes. It's Allow once, as its button is.
+        // The approvals loop edits the card, as for a denial.
+        if says_yes(said) {
+            let mirror = self.db.approval_mirror(id)? == Some(chat) && decisions_ok(&self.db, chat);
+            return Ok(crate::tools::answer(&self.db, id, true, None, Surface::ChatApp, (!mirror).then_some(chat))?.is_some());
+        }
         self.db.approval_set_reason(id, &crate::tools::truncate(said.trim(), 500))?;
         let Some(a) = self.db.approval_decide(id, false, None)? else { return Ok(false) };
         crate::tools::after_decision(&self.db, &a);
@@ -1667,7 +1689,7 @@ impl Core {
             eprintln!("outbox: {e:#}");
             0
         });
-        let o = crate::db::Outgoing { id, chat_id: chat, kind: chan.kind().into(), ext: ext.into(), draft, text: text.into(), rows, files, run_id: run };
+        let o = crate::db::Outgoing { id, chat_id: chat, kind: chan.kind().into(), ext: ext.into(), draft, text: text.into(), rows, files, run_id: run, sent: 0 };
         self.send_out(chan, &o).await;
     }
 
@@ -1675,7 +1697,8 @@ impl Core {
     /// rather than sending the text twice), or marked to try again.
     async fn send_out(&self, chan: &Chan, o: &crate::db::Outgoing) {
         let rows: Vec<Row> = serde_json::from_str(&o.rows).unwrap_or_default();
-        let how = match chan.post(&o.ext, o.draft.as_deref(), &o.text, &rows).await {
+        let mut sent = o.sent;
+        let how = match chan.post(&o.ext, o.draft.as_deref(), &o.text, &rows, &mut sent).await {
             Ok(()) => {
                 if let Err(e) = self.db.outbox_sent(o.id) {
                     eprintln!("outbox: {e:#}");
@@ -1686,7 +1709,7 @@ impl Core {
             }
             Err(e) => {
                 eprintln!("{} send to {} failed: {e:#}", chan.kind(), o.ext);
-                let last = self.db.outbox_failed(o.id, &format!("{e:#}")).unwrap_or(true);
+                let last = self.db.outbox_failed(o.id, &format!("{e:#}"), sent).unwrap_or(true);
                 let e = crate::tools::truncate(&format!("{e:#}"), 200);
                 if last { format!("{} to {}: {e}", crate::db::NOT_SENT, chan.kind()) } else { format!("{} to {} yet, trying again: {e}", crate::db::NOT_SENT, chan.kind()) }
             }
@@ -3037,6 +3060,11 @@ mod tests {
         assert_eq!(left.iter().map(|o| o.text.as_str()).collect::<Vec<_>>(), vec!["lost?"]);
         // Claimed by that take: a second one finds nothing.
         assert!(db.outbox_take(1, crate::db::now() + crate::db::OUTBOX_STALE + 1).unwrap().is_empty());
+        // A long reply that failed part-way: the parts that went are kept, so the next try goes on after them.
+        db.outbox_failed(left[0].id, "502", 2).unwrap();
+        db.outbox_failed(left[0].id, "timeout", 0).unwrap();
+        let again = db.outbox_take(1, crate::db::now() + 2 * crate::db::OUTBOX_STALE + 2).unwrap();
+        assert_eq!(again.iter().map(|o| o.sent).collect::<Vec<_>>(), vec![2], "a try that sent nothing doesn't forget them");
     }
 
     #[tokio::test]
@@ -3186,6 +3214,15 @@ mod tests {
         let dc = ask(5, false);
         db.approval_mark_notified(dc, Some("C1/123")).unwrap();
         assert!(core.deny_by_reply(&tg, "5", me, "123", "no").unwrap());
+        // A yes on its own allows it once, as its button does; the approvals loop edits the card.
+        let yes = ask(5, false);
+        db.approval_mark_notified(yes, Some("c10")).unwrap();
+        assert!(core.deny_by_reply(&tg, "5", me, "c10", "Go ahead!").unwrap());
+        assert_eq!(db.approval(yes).unwrap().unwrap().status, "approved");
+        assert!(db.approvals_to_close(1).unwrap().iter().any(|(a, _)| a.id == yes));
+        for (said, yes) in [("yes", true), ("Ok 👍", true), ("👍", true), ("doe maar.", true), ("oké", true), ("yes, but cc Sam", false), ("no", false), ("", false)] {
+            assert_eq!(says_yes(said), yes, "{said}");
+        }
     }
 
     #[test]

@@ -60,7 +60,7 @@ pub fn fire(db: &Db, bot: i64, chat: i64, ev: Event) {
     };
     // Not in an async runtime (a test, a CLI): the scheduler's next pass sends it.
     if let Ok(rt) = tokio::runtime::Handle::try_current() {
-        let (db, o) = (db.clone(), Outgoing { id, chat_id: chat, kind: "webhook".into(), ext: url, draft: None, text: body, rows: "[]".into(), files: "[]".into(), run_id: None });
+        let (db, o) = (db.clone(), Outgoing { id, chat_id: chat, kind: "webhook".into(), ext: url, draft: None, text: body, rows: "[]".into(), files: "[]".into(), run_id: None, sent: 0 });
         rt.spawn(async move { send(&db, &o).await });
     }
 }
@@ -88,7 +88,7 @@ pub async fn send(db: &Db, o: &Outgoing) {
         Ok(()) => db.outbox_sent(o.id),
         Err(e) => {
             eprintln!("webhook out to {} failed: {e:#}", o.ext);
-            db.outbox_failed(o.id, &format!("{e:#}")).map(|_| ())
+            db.outbox_failed(o.id, &format!("{e:#}"), 0).map(|_| ())
         }
     };
     if let Err(e) = r {

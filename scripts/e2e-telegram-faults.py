@@ -9,7 +9,7 @@ turn it into a check().
     cargo build -p mimir && cp $CARGO_TARGET_DIR/debug/mimir /tmp/tgfaults/mimir   # worktrees share the target: copy it out
     python3 scripts/e2e-telegram-faults.py /tmp/tgfaults
 """
-import json, os, re, sqlite3, subprocess, sys, time, urllib.error, urllib.request
+import itertools, json, os, re, sqlite3, subprocess, sys, time, urllib.error, urllib.request
 
 W = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 DIR = sys.argv[1] if len(sys.argv) > 1 else "/tmp/tgfaults"
@@ -71,9 +71,13 @@ def fail(**rule):
     post(f"http://127.0.0.1:{TG}/control/fail", rule)
 
 
+# Telegram's message ids only grow (a restart's replayed batch is told apart by them).
+MID = itertools.count(1)
+
+
 def update(chat=42, bot="test", group=False, **m):
     c = {"id": chat, "type": "supergroup", "title": "Team"} if group else {"id": chat, "type": "private"}
-    return {"bot": bot, "message": {"message_id": int(time.time() * 1000) % 10**6, "date": int(time.time()), "chat": c, "from": {"id": 42}, **m}}
+    return {"bot": bot, "message": {"message_id": next(MID), "date": int(time.time()), "chat": c, "from": {"id": 42}, **m}}
 
 
 def msg(text, **kw):
@@ -121,8 +125,8 @@ try:
     got = until(lambda: [c for c in sent(t) if "OK: hello limit" in text(c)], 15)
     check("a reply after a 429 arrives", got, calls(t))
     hit = [c for c in calls(t) if c.get("failed", "").startswith("Too Many")]
-    known(379, "a 429 waits retry_after before trying again", got and hit and got[0]["t"] >= hit[0]["t"] + 1.8, [(c["method"], c["t"]) for c in calls(t)])
-    known(380, "…and doesn't fall back to HTML on it (Telegram may have taken it)", got and "rich_message" in got[0], got and got[0]["method"])
+    check("a 429 waits retry_after before trying again (#379)", got and hit and got[0]["t"] >= hit[0]["t"] + 1.8, [(c["method"], c["t"]) for c in calls(t)])
+    check("…and doesn't fall back to HTML on it (Telegram may have taken it, #380)", got and "rich_message" in got[0], got and got[0]["method"])
 
     # Files Telegram won't hand over: an image sent as a 25 MB file, and one whose size it didn't say.
     t = time.time(); push(update(document={"file_id": "bigpic", "file_name": "scan.png", "mime_type": "image/png", "file_size": 25_000_000}))
@@ -145,13 +149,15 @@ try:
     edits = [c["t"] for c in sent(t, chat=GROUP) if c["method"] == "editMessageText" and "▍" in text(c)]
     gaps = [round(b - a, 1) for a, b in zip(edits, edits[1:])]
     check("group draft edited as it's written", len(edits) >= 2, calls(t))
-    known(379, "group drafts edit at most every 3 s (about 20 a minute)", gaps and min(gaps) >= 2.9, gaps)
+    check("group drafts edit at most every 3 s (about 20 a minute, #379)", gaps and min(gaps) >= 2.9, gaps)
 
-    # A reply in parts: part 2 fails (both as HTML and as plain text).
+    # A reply in parts: part 2 fails with a 502 (it may have gone, so it isn't sent again as plain text right away).
     fail(method="sendRichMessage", match="Paragraph", description="Bad Request: can't parse rich message")
-    fail(method="sendMessage", match="Paragraph", skip=1, times=2, code=502, description="Bad Gateway")
+    fail(method="sendMessage", match="Paragraph", skip=1, code=502, description="Bad Gateway")
     t_long = time.time(); msg("LONG 6000")
-    check("part 2 was tried and failed", until(lambda: len([c for c in calls(t_long) if c.get("failed") == "Bad Gateway"]) == 2, 15), calls(t_long))
+    check("part 2 was tried and failed", until(lambda: [c for c in calls(t_long) if c.get("failed") == "Bad Gateway"], 15), calls(t_long))
+    time.sleep(1)
+    check("…and not sent again as plain text on a 502", len([c for c in calls(t_long) if c["method"] == "sendMessage" and "Paragraph" in text(c)]) == 2, [(c["method"], c.get("failed")) for c in calls(t_long)])
 
     # A restart mid-batch: a message answered, then a photo whose download hangs, and the app quits meanwhile.
     fail(method="getFile", match="slowpic", delay=8)
@@ -165,10 +171,10 @@ try:
     # answer it. Which one depends on timing.
     check("answers after the restart", until(lambda: any("OK: hello again" in x or "hello again</sent_while_you_were_answering>" in x.replace("&lt;", "<").replace("&gt;", ">") for x in texts(t2)), 20), texts(t2))
     time.sleep(3)
-    known(380, "a restart doesn't answer the last batch again", sum("OK: hello replay" in x for x in texts(t)) == 1, f'{sum("OK: hello replay" in x for x in texts(t))} replies')
+    check("a restart doesn't answer the last batch again (#380)", sum("OK: hello replay" in x for x in texts(t)) == 1, f'{sum("OK: hello replay" in x for x in texts(t))} replies')
     firsts = [x for x in texts(t_long) if "Paragraph 1:" in x]
     check("the split reply was resent after the restart", any("Paragraph 15:" in x for x in texts(t_long)), texts(t_long))
-    known(380, "a part-way failure resends only the parts not sent", len(firsts) == 1, f"part 1 sent {len(firsts)} times")
+    check("a part-way failure resends only the parts not sent (#380)", len(firsts) == 1, f"part 1 sent {len(firsts)} times")
 
     # An approval card whose send fails: it's sent again.
     db = sqlite3.connect(f"{HOME}/mimir.db")

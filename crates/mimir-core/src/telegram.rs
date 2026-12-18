@@ -10,6 +10,31 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
+/// The longest a 429's retry_after is waited for before trying once more.
+const RETRY_CAP: u64 = 30;
+
+/// Telegram said no (as opposed to a timeout or a dropped connection, where it may have taken the message).
+#[derive(Debug)]
+struct Refused {
+    method: String,
+    code: i64,
+    description: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "telegram {}: {}", self.method, self.description)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// Telegram refused what was sent (markup it can't parse, a message too long, a method an older Bot API server lacks):
+/// worth sending another way. Not a 429 or a server error, nor a timeout, where it may already have gone.
+fn rejected(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refused>().is_some_and(|r| (400..500).contains(&r.code) && r.code != 429)
+}
+
 #[derive(Clone)]
 pub(crate) struct Tg {
     http: reqwest::Client,
@@ -49,12 +74,23 @@ impl Tg {
                 body["message_thread_id"] = json!(topic);
             }
         }
-        // The token is in the URL: errors drop it (they reach logs and the bot's status in the app).
-        let v: Value = self.http.post(format!("{}/{method}", self.base)).json(&body).send().await.map_err(|e| e.without_url())?.json().await.map_err(|e| e.without_url())?;
-        if v["ok"].as_bool() != Some(true) {
-            bail!("telegram {method}: {}", v["description"]);
+        // A 429 says when to try again: waited for (up to RETRY_CAP) and tried once more. Sent again at once, it'd
+        // only be refused again, and a reply's fallbacks would go out instead.
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            // The token is in the URL: errors drop it (they reach logs and the bot's status in the app).
+            let v: Value = self.http.post(format!("{}/{method}", self.base)).json(&body).send().await.map_err(|e| e.without_url())?.json().await.map_err(|e| e.without_url())?;
+            if v["ok"].as_bool() == Some(true) {
+                return Ok(v["result"].clone());
+            }
+            let code = v["error_code"].as_i64().unwrap_or(0);
+            if code == 429 && tries == 1 {
+                tokio::time::sleep(Duration::from_secs(v["parameters"]["retry_after"].as_u64().unwrap_or(1).clamp(1, RETRY_CAP))).await;
+                continue;
+            }
+            return Err(Refused { method: method.to_string(), code, description: v["description"].to_string() }.into());
         }
-        Ok(v["result"].clone())
     }
 
     /// A new topic in a private chat (Bot API 9.3): its thread id.
@@ -77,10 +113,11 @@ impl Tg {
     /// older Bot API server, rejected markup): Markdown → Telegram HTML, split between blocks under the 4096-char cap. If
     /// Telegram rejects the markup, that piece goes out as plain text instead of being lost. Buttons go under the last part.
     /// With a streamed draft, the draft is replaced by the first part.
-    pub(crate) async fn finish(&self, chat: &str, draft: Option<&str>, text: &str, rows: &[Row]) -> Result<()> {
+    /// `sent`: the parts already sent (a try that failed part-way), skipped, and each part that goes is counted.
+    pub(crate) async fn finish(&self, chat: &str, draft: Option<&str>, text: &str, rows: &[Row], sent: &mut usize) -> Result<()> {
         let draft = draft.and_then(|d| d.parse::<i64>().ok());
         let html = crate::fmt::telegram_rich(text);
-        if crate::fmt::html_to_plain(&html).chars().count() <= 32768 {
+        if *sent == 0 && crate::fmt::html_to_plain(&html).chars().count() <= 32768 {
             let mut msg = json!({"chat_id": chat, "rich_message": {"html": html}});
             if !rows.is_empty() {
                 msg["reply_markup"] = keyboard(rows);
@@ -92,13 +129,16 @@ impl Tg {
                 }
                 None => "sendRichMessage",
             };
-            if self.call(method, msg).await.is_ok() {
-                return Ok(());
+            match self.call(method, msg).await {
+                Ok(_) => return Ok(()),
+                // Refused: sent as Telegram HTML below. Anything else may have gone through: tried again later.
+                Err(e) if rejected(&e) => {}
+                Err(e) => return Err(e),
             }
         }
         let parts = crate::fmt::telegram(text, 3800);
         let last = parts.len().saturating_sub(1);
-        for (i, html) in parts.into_iter().enumerate() {
+        for (i, html) in parts.into_iter().enumerate().skip(*sent) {
             let mut msg = json!({"chat_id": chat, "text": html, "parse_mode": "HTML", "link_preview_options": {"is_disabled": true}});
             let buttons = (i == last && !rows.is_empty()).then(|| keyboard(rows));
             if let Some(k) = &buttons {
@@ -111,24 +151,29 @@ impl Tg {
                 }
                 None => "sendMessage",
             };
-            if self.call(method, msg.clone()).await.is_err() {
+            match self.call(method, msg.clone()).await {
+                Ok(_) => {}
+                Err(e) if !rejected(&e) => return Err(e),
                 // Rejected markup: the same text, plain, rather than nothing.
-                let plain: Vec<char> = crate::fmt::html_to_plain(&html).chars().collect();
-                let chunks = plain.chunks(4000).count();
-                for (j, chunk) in plain.chunks(4000).enumerate() {
-                    msg["text"] = json!(chunk.iter().collect::<String>());
-                    msg.as_object_mut().unwrap().remove("parse_mode");
-                    if j > 0 {
-                        msg.as_object_mut().unwrap().remove("message_id");
+                Err(_) => {
+                    let plain: Vec<char> = crate::fmt::html_to_plain(&html).chars().collect();
+                    let chunks = plain.chunks(4000).count();
+                    for (j, chunk) in plain.chunks(4000).enumerate() {
+                        msg["text"] = json!(chunk.iter().collect::<String>());
+                        msg.as_object_mut().unwrap().remove("parse_mode");
+                        if j > 0 {
+                            msg.as_object_mut().unwrap().remove("message_id");
+                        }
+                        // The buttons stay under the very last piece.
+                        match (&buttons, j + 1 == chunks) {
+                            (Some(k), true) => msg["reply_markup"] = k.clone(),
+                            _ => drop(msg.as_object_mut().unwrap().remove("reply_markup")),
+                        }
+                        self.call(if j == 0 { method } else { "sendMessage" }, msg.clone()).await?;
                     }
-                    // The buttons stay under the very last piece.
-                    match (&buttons, j + 1 == chunks) {
-                        (Some(k), true) => msg["reply_markup"] = k.clone(),
-                        _ => drop(msg.as_object_mut().unwrap().remove("reply_markup")),
-                    }
-                    self.call(if j == 0 { method } else { "sendMessage" }, msg.clone()).await?;
                 }
             }
+            *sent += 1;
         }
         Ok(())
     }
@@ -247,6 +292,9 @@ impl Tg {
             for u in updates.as_array().into_iter().flatten() {
                 offset = offset.max(u["update_id"].as_i64().unwrap_or(0) + 1);
                 self.offset.store(offset, std::sync::atomic::Ordering::Relaxed);
+                // Telegram sends the last batch again after a restart (it's confirmed only by the next getUpdates): a
+                // message already taken isn't answered twice. A photo still downloading then isn't taken yet, so it is.
+                let mid = u["message"]["message_id"].as_u64().map(u128::from);
                 let r = if u["callback_query"].is_object() {
                     self.on_button(me, &core, &u["callback_query"]).await
                 } else if u["guest_message"].is_object() {
@@ -261,6 +309,9 @@ impl Tg {
                 ) {
                     let text = text.as_str();
                     let chat = address(&u["message"], core.topics());
+                    if mid.is_some_and(|m| !core.mark_seen(me, &chat, m)) {
+                        continue;
+                    }
                     let c = &u["message"]["chat"];
                     let title = c["title"].as_str().or(c["username"].as_str()).or(c["first_name"].as_str()).unwrap_or("");
                     let from = u["message"]["from"]["id"].as_i64().map(|i| i.to_string()).unwrap_or_default();
@@ -283,15 +334,29 @@ impl Tg {
                     for_bot(&u["message"], u["message"]["caption"].as_str().unwrap_or(""), me_id, &my_name, || core.is_family(me, &address(&u["message"], false))),
                 ) {
                     // In a group, a photo or file addressed to the bot (or any in a family group); `on_media` checks who sent it.
+                    // Downloaded, transcribed or read meanwhile: the next message, a button, doesn't wait for that.
                     let chat = address(&u["message"], core.topics());
-                    match self.on_media(me, &core, &chat, &u["message"], caption).await {
-                        // No file_size to check up front: getFile is where Telegram says it's over 20 MB.
-                        Err(e) if format!("{e:#}").contains("file is too big") => {
-                            me.send(&chat, tr("That file is over 20 MB, more than Telegram lets me download. Could you send a smaller one?")).await;
-                            Ok(())
-                        }
-                        r => r,
+                    if mid.is_some_and(|m| core.seen(me, &chat).is_some_and(|s| s >= m)) {
+                        continue;
                     }
+                    let (tg, me, core, m) = (self.clone(), me.clone(), core.clone(), u["message"].clone());
+                    tokio::spawn(async move {
+                        let r = match tg.on_media(&me, &core, &chat, &m, caption).await {
+                            // No file_size to check up front: getFile is where Telegram says it's over 20 MB.
+                            Err(e) if format!("{e:#}").contains("file is too big") => {
+                                me.send(&chat, tr("That file is over 20 MB, more than Telegram lets me download. Could you send a smaller one?")).await;
+                                Ok(())
+                            }
+                            r => r,
+                        };
+                        if let Some(m) = mid {
+                            core.mark_seen(&me, &chat, m);
+                        }
+                        if let Err(e) = r {
+                            eprintln!("telegram update: {e:#}");
+                        }
+                    });
+                    Ok(())
                 } else {
                     Ok(())
                 };

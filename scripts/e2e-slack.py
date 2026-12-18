@@ -1,7 +1,7 @@
 """Slack via Socket Mode, end to end against scripts/mock-slack.py and fake-ai.py (issue #385):
-envelope ack and retry with mark_seen's dedupe; a card's thread kept answering after an approval card,
-denying a plain reply there (issue #375, known); and interactions acked within 3s, including one stuck
-behind an inline Slack API call (issue #378, known).
+envelope ack and retry with mark_seen's dedupe; a card's thread kept answering after an approval card, a plain
+reply there being chat, not a denial (#375); and interactions acked within 3s, including one that comes while a
+message waits on a Slack API call (#378). known() is for a bug still open: KNOWN, not FAIL, until it's fixed.
 
     cargo build -p mimir && cp $CARGO_TARGET_DIR/debug/mimir /tmp/e2e-slack/mimir   # worktrees share the target
     python3 scripts/e2e-slack.py /tmp/e2e-slack
@@ -129,8 +129,8 @@ try:
     got = until(lambda: [x for x in posted("C1", t) if "OK: hello one" in x], 10)
     check("answered once despite the retry", got and sum("OK: hello one" in x for x in posted("C1", t)) == 1, posted("C1", t))
 
-    # 2. @-mentioned in a channel, it answers in a thread and asks approval there; a plain "go ahead" reply in
-    # that thread should not deny it (issue #375: today, any reply does).
+    # 2. @-mentioned in a channel, it answers in a thread and asks approval there; a plain "go ahead" in that
+    # thread is chat: it doesn't answer the card (#375).
     cid2 = chat_id("C2")
     rid1 = q("INSERT INTO routines(chat_id, cron, prompt, next_fire) VALUES (?, '0 8 * * *', 'placeholder', ?) RETURNING id", cid2, int(time.time()) + 86400)[0][0]
     m1 = mention("C2", f"DELETE ROUTINE {rid1}")
@@ -140,7 +140,7 @@ try:
     push_event(chat_msg("C2", "go ahead", m1["ts"]))
     time.sleep(1.5)
     status1 = q("SELECT status, reason FROM approvals WHERE id=?", a1[0][0])[0]
-    known(375, "a thread reply that isn't a refusal shouldn't deny the card", status1[0] != "denied", status1)
+    check("a message in the thread a card sits in is chat, not an answer to it (#375)", status1[0] == "pending", status1)
 
     # 3. A button tap (interactive envelope) is acked within 3s, and decides the approval.
     cid3 = chat_id("C3")
@@ -158,8 +158,8 @@ try:
     check("the tap decides the approval", until(lambda: q("SELECT status FROM approvals WHERE id=?", aid2)[0][0] == "approved", 10), q("SELECT status FROM approvals WHERE id=?", aid2))
     check("the approved turn finishes", until(lambda: any("DONE routine_delete" in x for x in posted("C3", t3)), 20), posted("C3", t3))
 
-    # A tap that arrives while the listener is stuck in an inline Slack API call (here, a thread lookup
-    # following up a mention) should still be acked within 3s (issue #378: today, it waits behind it).
+    # A tap that arrives while a message waits on a Slack API call (here, a thread lookup following up a mention)
+    # is still acked within 3s (#378).
     t5 = time.time()
     m3 = mention("C3", "hi again")
     push_event(m3)
@@ -170,7 +170,7 @@ try:
     time.sleep(0.5)
     r4 = push_interactive({"type": "block_actions", "actions": [{"value": "noop"}], "channel": {"id": "C3"}, "user": {"id": "U1"}, "message": {"ts": "0.000001", "blocks": []}})
     lat4 = until(lambda: ack_latency(r4["envelope_id"], t6), 8)
-    known(378, "a tap during an inline Slack API call is still acked under 3s", lat4 is not None and lat4 < 3, lat4)
+    check("a tap while a message waits on a Slack API call is still acked under 3s (#378)", lat4 is not None and lat4 < 3, lat4)
 finally:
     for p in procs:
         p.kill()

@@ -17,6 +17,8 @@ pub struct Outgoing {
     pub files: String,
     /// The routine run it's the result of: its delivery status follows this message.
     pub run_id: Option<i64>,
+    /// Parts already sent (a long reply goes in several): a send that failed part-way goes on from the next one.
+    pub sent: usize,
 }
 
 /// Tries before a message is given up on (one every `OUTBOX_STALE`).
@@ -48,10 +50,14 @@ impl Db {
         Ok(())
     }
 
-    /// Didn't go: tried again once it's stale, until it's out of tries. True when that was its last try.
-    pub fn outbox_failed(&self, id: i64, error: &str) -> Result<bool> {
+    /// Didn't go (or not all of it: `sent` parts did): tried again once it's stale, until it's out of tries. True when
+    /// that was its last try.
+    pub fn outbox_failed(&self, id: i64, error: &str, sent: usize) -> Result<bool> {
         let c = self.c();
-        c.execute("UPDATE outbox SET tries = tries + 1, error=?2, claimed_by=?3, claimed_at=?4 WHERE id=?1", params![id, error, *SENDER, now()])?;
+        c.execute(
+            "UPDATE outbox SET tries = tries + 1, error=?2, claimed_by=?3, claimed_at=?4, sent=max(sent, ?5) WHERE id=?1",
+            params![id, error, *SENDER, now(), sent as i64],
+        )?;
         Ok(c.query_row("SELECT tries FROM outbox WHERE id=?1", [id], |r| r.get::<_, i64>(0)).optional()?.is_none_or(|t| t >= OUTBOX_TRIES))
     }
 
@@ -60,12 +66,12 @@ impl Db {
         let c = self.c();
         c.execute("DELETE FROM outbox WHERE created_at < ?1", [now - OUTBOX_KEEP])?;
         let mut st = c.prepare(
-            "SELECT id, chat_id, kind, ext, draft, text, rows, files, run_id, claimed_by, claimed_at FROM outbox
+            "SELECT id, chat_id, kind, ext, draft, text, rows, files, run_id, claimed_by, claimed_at, sent FROM outbox
              WHERE bot_id=?1 AND tries < ?2 AND (claimed_by IS NOT ?3 OR claimed_at < ?4) ORDER BY id",
         )?;
         let due: Vec<(Outgoing, Option<String>, Option<i64>)> = st
             .query_map(params![bot, OUTBOX_TRIES, *SENDER, now - OUTBOX_STALE], |r| {
-                let o = Outgoing { id: r.get(0)?, chat_id: r.get(1)?, kind: r.get(2)?, ext: r.get(3)?, draft: r.get(4)?, text: r.get(5)?, rows: r.get(6)?, files: r.get(7)?, run_id: r.get(8)? };
+                let o = Outgoing { id: r.get(0)?, chat_id: r.get(1)?, kind: r.get(2)?, ext: r.get(3)?, draft: r.get(4)?, text: r.get(5)?, rows: r.get(6)?, files: r.get(7)?, run_id: r.get(8)?, sent: r.get::<_, i64>(11)?.max(0) as usize };
                 Ok((o, r.get(9)?, r.get(10)?))
             })?
             .collect::<Result<_, _>>()?;

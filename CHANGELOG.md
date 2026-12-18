@@ -72,6 +72,25 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   reminder for you), **Wait for them** (the bot checks in three days whether it was done and offers a nudge, without
   sending it) or **Ignore**. Kept with the meeting, so opening or summarising it again never makes a second reminder.
 
+### Chat apps
+- **"Yes" answers a card:** replying "yes", "ok", "go ahead", "ja" or "doe maar" (or just 👍) to an approval card allows
+  it once, as its button does. Any other reply still says no, with your words as the reason.
+- **Slack threads stay a conversation:** when a card is posted in a thread, only a reply to the card itself answers it.
+  Other messages in that thread are ordinary chat.
+- **No waiting behind a slow message:** photos, voice notes and files are downloaded and read without holding up the next
+  message or a button tap (Telegram, Slack, Discord, Signal). Slack and Discord answer taps within their 3-second limit
+  even while an earlier message is still being handled, and Discord keeps its connection alive meanwhile.
+- **Discord reconnects from a dead connection:** when Discord stops acknowledging the connection, Mimir reconnects
+  instead of waiting on a socket that only looks open.
+- **Rate limits are respected:** when Telegram or Discord says to slow down, Mimir waits as long as they ask (up to 30
+  seconds) and tries once more, instead of sending the reply again in another format. Live replies in Telegram groups
+  update every 3 seconds, within Telegram's limit for groups.
+- **A long reply that fails part-way isn't repeated:** when part 3 of a reply fails, the next try sends part 3 onwards,
+  not the whole reply again. A reply that may have gone (a timeout, a server error) is no longer sent again at once as
+  plain text.
+- **No double answers after a restart:** Telegram resends the last messages after Mimir restarts; ones already answered
+  are skipped. A photo still downloading when Mimir stopped is still handled.
+
 ## 0.8.0
 
 ### The app

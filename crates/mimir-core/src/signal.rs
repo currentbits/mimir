@@ -304,16 +304,28 @@ impl Signal {
                         _ => continue,
                     };
                     let v: Value = serde_json::from_str(&text).unwrap_or_default();
-                    if let Err(e) = self.on_message(me, &core, &v["envelope"]).await {
-                        eprintln!("signal message: {e:#}");
-                    }
-                    // signal-cli keeps every attachment until deleted: whatever was fetched (and any envelope ignored,
-                    // a stranger's, a group's, one too big) goes now, not lingering past Mimir's own media cleanup.
-                    for id in attachment_ids(&v["envelope"]) {
-                        if let Err(e) = self.forget(&id).await {
-                            eprintln!("signal: deleting attachment: {e:#}");
+                    let files = attachment_ids(&v["envelope"]);
+                    if files.is_empty() {
+                        if let Err(e) = self.on_message(me, &core, &v["envelope"]).await {
+                            eprintln!("signal message: {e:#}");
                         }
+                        continue;
                     }
+                    // Files are downloaded, transcribed or read beside the connection: the next message doesn't wait.
+                    let (s, me, core) = (self.clone(), me.clone(), core.clone());
+                    tokio::spawn(async move {
+                        if let Err(e) = s.on_message(&me, &core, &v["envelope"]).await {
+                            eprintln!("signal message: {e:#}");
+                        }
+                        // signal-cli keeps every attachment until deleted: whatever was fetched (and any envelope
+                        // ignored, a stranger's, a group's, one too big) goes now, not lingering past Mimir's own
+                        // media cleanup.
+                        for id in files {
+                            if let Err(e) = s.forget(&id).await {
+                                eprintln!("signal: deleting attachment: {e:#}");
+                            }
+                        }
+                    });
                 }
             }
         }
