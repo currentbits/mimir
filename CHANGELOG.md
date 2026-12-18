@@ -77,8 +77,9 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   it once, as its button does. Any other reply still says no, with your words as the reason.
 - **Slack threads stay a conversation:** when a card is posted in a thread, only a reply to the card itself answers it.
   Other messages in that thread are ordinary chat.
-- **No waiting behind a slow message:** photos, voice notes and files are downloaded and read without holding up the next
-  message or a button tap (Telegram, Slack, Discord, Signal). Slack and Discord answer taps within their 3-second limit
+- **No waiting behind a slow message:** photos, voice notes and files are downloaded and read without holding up other
+  chats or a button tap (Telegram, Slack, Discord, Signal). In Telegram, a message sent right after a photo still comes
+  after it. Slack and Discord answer taps within their 3-second limit
   even while an earlier message is still being handled, and Discord keeps its connection alive meanwhile.
 - **Discord reconnects from a dead connection:** when Discord stops acknowledging the connection, Mimir reconnects
   instead of waiting on a socket that only looks open.
@@ -88,8 +89,9 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 - **A long reply that fails part-way isn't repeated:** when part 3 of a reply fails, the next try sends part 3 onwards,
   not the whole reply again. A reply that may have gone (a timeout, a server error) is no longer sent again at once as
   plain text.
-- **No double answers after a restart:** Telegram resends the last messages after Mimir restarts; ones already answered
-  are skipped. A photo still downloading when Mimir stopped is still handled.
+- **No double answers after a restart, and nothing dropped:** Telegram resends the last messages after Mimir restarts;
+  ones already taken are skipped. A message Mimir had taken but not handled yet (a photo still downloading, or a text
+  waiting behind it) is kept and handled after the restart.
 
 ## 0.8.0
 

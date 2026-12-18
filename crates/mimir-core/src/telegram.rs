@@ -43,6 +43,10 @@ pub(crate) struct Tg {
     files: String,
     /// The next update to fetch, kept across reconnects: an update that made handling fail isn't fetched again.
     offset: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    /// Each chat's messages, handed on in order by a task of its own (see `queue`), kept across reconnects.
+    queues: Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::sync::mpsc::UnboundedSender<Value>>>>,
+    /// Messages held over from before a restart were queued (once per process).
+    replayed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Tg {
@@ -58,6 +62,8 @@ impl Tg {
             base: format!("{api}/bot{}", token.trim()),
             files: format!("{api}/file/bot{}", token.trim()),
             offset: Default::default(),
+            queues: Default::default(),
+            replayed: Default::default(),
         })
     }
 
@@ -261,6 +267,12 @@ impl Tg {
         let mut menus: std::collections::HashMap<i64, Value> = Default::default();
         let mut menus_at: Option<std::time::Instant> = None;
         let mut offset: i64 = self.offset.load(std::sync::atomic::Ordering::Relaxed);
+        // Messages taken before a restart and not yet handed on: first, in the order they came.
+        if !self.replayed.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            for item in core.tg_held() {
+                self.queue(me, &core, me_id, item, false);
+            }
+        }
         loop {
             if menus_at.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(600)) {
                 menus_at = Some(std::time::Instant::now());
@@ -292,9 +304,6 @@ impl Tg {
             for u in updates.as_array().into_iter().flatten() {
                 offset = offset.max(u["update_id"].as_i64().unwrap_or(0) + 1);
                 self.offset.store(offset, std::sync::atomic::Ordering::Relaxed);
-                // Telegram sends the last batch again after a restart (it's confirmed only by the next getUpdates): a
-                // message already taken isn't answered twice. A photo still downloading then isn't taken yet, so it is.
-                let mid = u["message"]["message_id"].as_u64().map(u128::from);
                 let r = if u["callback_query"].is_object() {
                     self.on_button(me, &core, &u["callback_query"]).await
                 } else if u["guest_message"].is_object() {
@@ -307,55 +316,14 @@ impl Tg {
                     u["message"]["chat"]["id"].as_i64(),
                     u["message"]["text"].as_str().and_then(|t| for_bot(&u["message"], t, me_id, &my_name, || core.is_family(me, &address(&u["message"], false)))),
                 ) {
-                    let text = text.as_str();
-                    let chat = address(&u["message"], core.topics());
-                    if mid.is_some_and(|m| !core.mark_seen(me, &chat, m)) {
-                        continue;
-                    }
-                    let c = &u["message"]["chat"];
-                    let title = c["title"].as_str().or(c["username"].as_str()).or(c["first_name"].as_str()).unwrap_or("");
-                    let from = u["message"]["from"]["id"].as_i64().map(|i| i.to_string()).unwrap_or_default();
-                    let who = Sender { id: &from, dm: c["type"] == "private" };
-                    if u["message"]["forward_origin"].is_object() {
-                        // A forwarded message is someone else's words: outside content, like a file.
-                        let said = crate::with_document("(I forwarded you a message.)", "a forwarded message", text);
-                        core.incoming_outside(me, &chat, who, title, &said, u["message"]["date"].as_i64()).await
-                    } else if let Some(card) = replied_to(&u["message"], me_id).and(u["message"]["reply_to_message"]["message_id"].as_i64())
-                        && core.deny_by_reply(me, &chat, who, &card.to_string(), text)?
-                    {
-                        Ok(())
-                    } else if let Some(quoted) = replied_to(&u["message"], me_id) {
-                        core.incoming(me, &chat, who, title, &crate::with_reply(text, &quoted), u["message"]["date"].as_i64()).await
-                    } else {
-                        core.incoming(me, &chat, who, title, text, u["message"]["date"].as_i64()).await
-                    }
+                    self.queue(me, &core, me_id, json!({"update": u, "text": text}), true);
+                    Ok(())
                 } else if let (Some(_), Some(caption)) = (
                     u["message"]["chat"]["id"].as_i64(),
                     for_bot(&u["message"], u["message"]["caption"].as_str().unwrap_or(""), me_id, &my_name, || core.is_family(me, &address(&u["message"], false))),
                 ) {
                     // In a group, a photo or file addressed to the bot (or any in a family group); `on_media` checks who sent it.
-                    // Downloaded, transcribed or read meanwhile: the next message, a button, doesn't wait for that.
-                    let chat = address(&u["message"], core.topics());
-                    if mid.is_some_and(|m| core.seen(me, &chat).is_some_and(|s| s >= m)) {
-                        continue;
-                    }
-                    let (tg, me, core, m) = (self.clone(), me.clone(), core.clone(), u["message"].clone());
-                    tokio::spawn(async move {
-                        let r = match tg.on_media(&me, &core, &chat, &m, caption).await {
-                            // No file_size to check up front: getFile is where Telegram says it's over 20 MB.
-                            Err(e) if format!("{e:#}").contains("file is too big") => {
-                                me.send(&chat, tr("That file is over 20 MB, more than Telegram lets me download. Could you send a smaller one?")).await;
-                                Ok(())
-                            }
-                            r => r,
-                        };
-                        if let Some(m) = mid {
-                            core.mark_seen(&me, &chat, m);
-                        }
-                        if let Err(e) = r {
-                            eprintln!("telegram update: {e:#}");
-                        }
-                    });
+                    self.queue(me, &core, me_id, json!({"update": u, "caption": caption}), true);
                     Ok(())
                 } else {
                     Ok(())
@@ -364,6 +332,78 @@ impl Tg {
                     eprintln!("telegram update: {e:#}");
                 }
             }
+        }
+    }
+
+    /// A message for the bot, `{update, text}` or `{update, caption}` (a photo or file): handed to its chat's queue,
+    /// so the poll goes on (a button, another chat) while a file downloads, and a text sent after a photo still comes
+    /// after it. `fresh` (just fetched): kept in the database until it's handed on, since the next getUpdates confirms
+    /// it and Telegram won't send it again after a restart; one Telegram sends again (a restart before that
+    /// confirmation) is skipped once taken.
+    fn queue(&self, me: &Chan, core: &Arc<Core>, me_id: Option<i64>, item: Value, fresh: bool) {
+        let m = &item["update"]["message"];
+        let chat = address(m, core.topics());
+        if fresh {
+            if m["message_id"].as_u64().is_some_and(|id| !core.mark_seen(me, &chat, id.into())) {
+                return;
+            }
+            core.tg_hold(item["update"]["update_id"].as_i64().unwrap_or(0), &item);
+        }
+        let mut queues = self.queues.lock().unwrap();
+        let tx = queues.entry(chat.clone()).or_insert_with(|| self.worker(me, core, me_id));
+        if let Err(lost) = tx.send(item) {
+            // Its task ended (a panic): a new one.
+            let tx = self.worker(me, core, me_id);
+            let _ = tx.send(lost.0);
+            queues.insert(chat, tx);
+        }
+    }
+
+    /// One chat's messages, one at a time; each is let go of once it's handed on.
+    fn worker(&self, me: &Chan, core: &Arc<Core>, me_id: Option<i64>) -> tokio::sync::mpsc::UnboundedSender<Value> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        let (tg, me, core) = (self.clone(), me.clone(), core.clone());
+        tokio::spawn(async move {
+            while let Some(item) = rx.recv().await {
+                if let Err(e) = tg.on_message(&me, &core, me_id, &item).await {
+                    eprintln!("telegram update: {e:#}");
+                }
+                core.tg_release(item["update"]["update_id"].as_i64().unwrap_or(0));
+            }
+        });
+        tx
+    }
+
+    async fn on_message(&self, me: &Chan, core: &Arc<Core>, me_id: Option<i64>, item: &Value) -> Result<()> {
+        let m = &item["update"]["message"];
+        let chat = address(m, core.topics());
+        if let Some(caption) = item["caption"].as_str() {
+            return match self.on_media(me, core, &chat, m, caption.to_string()).await {
+                // No file_size to check up front: getFile is where Telegram says it's over 20 MB.
+                Err(e) if format!("{e:#}").contains("file is too big") => {
+                    me.send(&chat, tr("That file is over 20 MB, more than Telegram lets me download. Could you send a smaller one?")).await;
+                    Ok(())
+                }
+                r => r,
+            };
+        }
+        let text = item["text"].as_str().unwrap_or("");
+        let c = &m["chat"];
+        let title = c["title"].as_str().or(c["username"].as_str()).or(c["first_name"].as_str()).unwrap_or("");
+        let from = m["from"]["id"].as_i64().map(|i| i.to_string()).unwrap_or_default();
+        let who = Sender { id: &from, dm: c["type"] == "private" };
+        if m["forward_origin"].is_object() {
+            // A forwarded message is someone else's words: outside content, like a file.
+            let said = crate::with_document("(I forwarded you a message.)", "a forwarded message", text);
+            core.incoming_outside(me, &chat, who, title, &said, m["date"].as_i64()).await
+        } else if let Some(card) = replied_to(m, me_id).and(m["reply_to_message"]["message_id"].as_i64())
+            && core.deny_by_reply(me, &chat, who, &card.to_string(), text)?
+        {
+            Ok(())
+        } else if let Some(quoted) = replied_to(m, me_id) {
+            core.incoming(me, &chat, who, title, &crate::with_reply(text, &quoted), m["date"].as_i64()).await
+        } else {
+            core.incoming(me, &chat, who, title, text, m["date"].as_i64()).await
         }
     }
 

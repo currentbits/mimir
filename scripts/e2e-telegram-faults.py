@@ -1,6 +1,7 @@
 """Telegram when it misbehaves (issue #385), end to end: `mimir server` with two bots on scripts/mock-telegram.py and
 fake-ai.py. Pairing across bots, a 429 with retry_after, "file is too big" from getFile, the owner's photo in a group,
-draft edit pacing in a group, a failure on part 2 of a split reply, a restart mid-batch (unconfirmed updates replayed),
+draft edit pacing in a group, a failure on part 2 of a split reply, a restart mid-batch (unconfirmed updates replayed,
+a photo still downloading kept),
 and an approval card whose send fails.
 
 A KNOWN line is an open bug, checked for the right behaviour but not failing the run; FIXED? means it now passes, so
@@ -164,9 +165,11 @@ try:
     t = time.time(); push([update(text="hello replay"), update(photo=[{"file_id": "slowpic", "width": 90, "height": 90}])])
     check("answered before the restart", until(lambda: any("OK: hello replay" in x for x in texts(t)), 10), texts(t))
     check("the photo's download hangs", until(lambda: [c for c in calls(t) if c["method"] == "getFile"], 5), calls(t))
-    procs[-1].kill(); procs[-1].wait(); procs[-1] = server()
+    t_restart = time.time(); procs[-1].kill(); procs[-1].wait(); procs[-1] = server()
     until(up, 15)
     t2 = time.time(); msg("hello again")
+    # Taken before the restart but not handed on (its download hung): kept, and handled after it.
+    check("the photo cut off by the restart is fetched after it", until(lambda: [c for c in calls(t_restart) if c.get("file_id") == "slowpic"], 15), calls(t_restart))
     # Answered on its own, or folded into the reply being written when it arrived (the replayed batch, #380): both
     # answer it. Which one depends on timing.
     check("answers after the restart", until(lambda: any("OK: hello again" in x or "hello again</sent_while_you_were_answering>" in x.replace("&lt;", "<").replace("&gt;", ">") for x in texts(t2)), 20), texts(t2))

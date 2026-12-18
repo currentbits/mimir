@@ -7,6 +7,13 @@ impl Db {
         Ok(self.c().query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0)).optional()?)
     }
 
+    /// The settings whose key starts with `prefix`.
+    pub fn settings_like(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1")?;
+        Ok(st.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?)
+    }
+
     /// Read a setting and delete it in one step: only one of two callers racing for it gets it.
     pub fn setting_take(&self, key: &str) -> Result<Option<String>> {
         Ok(self.c().query_row("DELETE FROM settings WHERE key=?1 RETURNING value", [key], |r| r.get(0)).optional()?)

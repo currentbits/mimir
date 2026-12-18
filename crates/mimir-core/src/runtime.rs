@@ -903,6 +903,31 @@ impl Core {
         true
     }
 
+    /// A Telegram message taken but not handed on yet (behind a file in its chat, or a file downloading): kept, so a
+    /// restart picks it up (Telegram won't send it again once a later poll has confirmed it).
+    pub(crate) fn tg_hold(&self, update: i64, item: &serde_json::Value) {
+        if let Err(e) = self.db.set_setting(&format!("tg_held:{}:{update}", self.bot), &item.to_string()) {
+            eprintln!("telegram: {e:#}");
+        }
+    }
+
+    pub(crate) fn tg_release(&self, update: i64) {
+        let _ = self.db.setting_take(&format!("tg_held:{}:{update}", self.bot));
+    }
+
+    /// What `tg_hold` kept, oldest first.
+    pub(crate) fn tg_held(&self) -> Vec<serde_json::Value> {
+        let mut held: Vec<(i64, serde_json::Value)> = self
+            .db
+            .settings_like(&format!("tg_held:{}:", self.bot))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(k, v)| Some((k.rsplit(':').next()?.parse().ok()?, serde_json::from_str(&v).ok()?)))
+            .collect();
+        held.sort_by_key(|(id, _)| *id);
+        held.into_iter().map(|(_, v)| v).collect()
+    }
+
     /// Does a `slack:` routine of this bot wait for a channel message? Then `slack_said` with each one.
     pub(crate) fn slack_waits(&self) -> bool {
         crate::events::slack_waits(&self.db, self.bot)
@@ -3065,6 +3090,20 @@ mod tests {
         db.outbox_failed(left[0].id, "timeout", 0).unwrap();
         let again = db.outbox_take(1, crate::db::now() + 2 * crate::db::OUTBOX_STALE + 2).unwrap();
         assert_eq!(again.iter().map(|o| o.sent).collect::<Vec<_>>(), vec![2], "a try that sent nothing doesn't forget them");
+    }
+
+    #[test]
+    fn telegram_messages_taken_but_not_handed_on_are_kept_in_order() {
+        let p = std::env::temp_dir().join(format!("mimir-tg-held-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let core = core_on(&db, "http://127.0.0.1:9");
+        core.tg_hold(12, &json!({"text": "after"}));
+        core.tg_hold(3, &json!({"caption": "first"}));
+        assert_eq!(core.tg_held(), vec![json!({"caption": "first"}), json!({"text": "after"})], "by update, not as text");
+        core.tg_release(3);
+        assert_eq!(core.tg_held(), vec![json!({"text": "after"})]);
+        assert!(core_on(&db, "http://127.0.0.1:9").tg_held().len() == 1, "kept for the next process");
     }
 
     #[tokio::test]
