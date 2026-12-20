@@ -120,6 +120,28 @@ pub fn next_fire(expr: &str, after: i64) -> Result<i64> {
     }
 }
 
+/// The next clock times, as the scheduler sees them. Event triggers have no predictable times.
+pub fn routine_preview(cron: &str, after: i64, ends: i64) -> Result<Vec<i64>> {
+    let mut times = Vec::new();
+    let mut at = after;
+    for _ in 0..3 {
+        at = match next_fire(cron, at) {
+            Ok(IDLE) => break,
+            Ok(t) => t,
+            Err(_) if !times.is_empty() => break, // A cron with a final year can run out of dates.
+            Err(e) => return Err(e),
+        };
+        if ends != 0 && at > ends {
+            if times.is_empty() {
+                bail!("on that schedule it wouldn't run again before it ends; move or clear its end too");
+            }
+            break;
+        }
+        times.push(at);
+    }
+    Ok(times)
+}
+
 /// The shortest gap between two runs of a schedule over the next couple of days, in minutes.
 pub fn min_gap_minutes(expr: &str) -> Result<i64> {
     // ponytail: a calendar or event trigger runs as often as its events come; not counted
@@ -166,39 +188,118 @@ impl Routine {
     }
 }
 
+/// Optional form fields. Omitted values keep their current settings on an edit.
+#[derive(Default, serde::Deserialize)]
+pub(crate) struct RoutineOptions {
+    pub ends: Option<i64>,
+    pub delivery: Option<String>,
+    pub watch: Option<String>,
+    pub urgent: Option<String>,
+    pub only_when: Option<String>,
+}
+
+fn delivery_ok(value: &str) -> Result<()> {
+    if !["now", "digest", "log", "card"].contains(&value) {
+        bail!("delivery is now, digest, log or card");
+    }
+    Ok(())
+}
+
+fn alert_rule(rule: &str, only_when: bool) -> Result<String> {
+    // Keep comparisons meaningful in the prompt without allowing angle brackets.
+    let rule = if only_when {
+        rule.replace("<=", " at most ").replace(">=", " at least ").replace('<', " below ").replace('>', " above ")
+    } else {
+        rule.to_string()
+    };
+    let mut rule = rule.split_whitespace().collect::<Vec<_>>().join(" ").replace(['<', '>'], "");
+    if only_when {
+        rule = rule.replace('"', "");
+    }
+    if rule.chars().count() > 200 {
+        bail!("keep it under 200 characters");
+    }
+    Ok(rule)
+}
+
+impl RoutineOptions {
+    fn validate(&mut self, once: bool) -> Result<()> {
+        if let Some(end) = self.ends.filter(|e| *e != 0) {
+            if once {
+                bail!("a one-off has no end: it runs once");
+            }
+            if end <= now() {
+                bail!("that end has already passed");
+            }
+        }
+        if let Some(d) = &self.delivery {
+            delivery_ok(d)?;
+        }
+        if let Some(w) = &mut self.watch {
+            crate::watch::valid(w)?;
+            *w = w.trim().to_string();
+        }
+        self.urgent = self.urgent.as_deref().map(|r| alert_rule(r, false)).transpose()?;
+        self.only_when = self.only_when.as_deref().map(|r| alert_rule(r, true)).transpose()?;
+        Ok(())
+    }
+}
+
 impl Db {
     // ---------- routines ----------
 
     pub fn routine_create(&self, bot: i64, chat: i64, cron: &str, prompt: &str, quiet: bool) -> Result<Routine> {
-        if prompt.trim().is_empty() {
-            bail!("a routine needs a prompt");
-        }
-        let next = next_fire(cron, now())?;
-        self.calendar_private(chat, cron)?;
-        let c = self.c();
-        c.execute(
-            &format!("INSERT INTO routines(id, bot_id, chat_id, cron, prompt, next_fire, quiet) VALUES ({NEW_ID},?1,?2,?3,?4,?5,?6)"),
-            params![bot, chat, cron.trim(), prompt.trim(), next, quiet],
-        )?;
-        fresh_id(&c, c.last_insert_rowid())?;
-        Ok(Routine { id: c.last_insert_rowid(), bot_id: bot, chat_id: chat, cron: cron.trim().into(), prompt: prompt.trim().into(), next_fire: next, quiet, paused: false, delivery: "now".into(), tainted: false, once: false, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false, only_when: String::new() })
+        self.routine_add(bot, chat, cron, prompt, quiet, None, false, RoutineOptions::default())
     }
 
     /// A one-off at `at` (unix seconds): a reminder, or a task for later. It's deleted once it has run.
     pub fn routine_once(&self, bot: i64, chat: i64, at: i64, prompt: &str, quiet: bool) -> Result<Routine> {
+        self.routine_add(bot, chat, "", prompt, quiet, Some(at), false, RoutineOptions::default())
+    }
+
+    /// Validate the whole form before making the routine visible to the scheduler.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn routine_add(&self, bot: i64, chat: i64, cron: &str, prompt: &str, quiet: bool, at: Option<i64>, first_only: bool, mut options: RoutineOptions) -> Result<Routine> {
         if prompt.trim().is_empty() {
             bail!("a routine needs a prompt");
         }
-        if at <= now() {
-            bail!("that time has already passed");
+        let cron = cron.trim();
+        let next = if let Some(at) = at {
+            if !cron.is_empty() {
+                bail!("choose either a one-off time or a schedule");
+            }
+            if at <= now() || at >= IDLE {
+                bail!("choose a future time before 2100");
+            }
+            at
+        } else {
+            let next = next_fire(cron, now())?;
+            self.calendar_private(chat, cron)?;
+            next
+        };
+        let once = at.is_some() || (first_only && crate::events::on(cron)?.is_some());
+        options.validate(once)?;
+        let ends = options.ends.unwrap_or(0);
+        if ends > 0 && next < IDLE && next > ends {
+            bail!("on that schedule it wouldn't run again before it ends; move or clear its end too");
         }
-        let c = self.c();
-        c.execute(
-            &format!("INSERT INTO routines(id, bot_id, chat_id, cron, prompt, next_fire, quiet, once) VALUES ({NEW_ID},?1,?2,'',?3,?4,?5,1)"),
-            params![bot, chat, prompt.trim(), at, quiet],
+        let mut r = Routine {
+            cron: cron.into(), prompt: prompt.trim().into(), quiet, once, next_fire: next, ends,
+            delivery: options.delivery.unwrap_or_else(|| "now".into()), watch: options.watch.unwrap_or_default(),
+            urgent: options.urgent.unwrap_or_default(), only_when: options.only_when.unwrap_or_default(),
+            ..Routine::rehearsal(bot, chat)
+        };
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        tx.execute(
+            &format!("INSERT INTO routines(id, bot_id, chat_id, cron, prompt, next_fire, quiet, once, ends, delivery, watch, urgent, only_when)
+                      VALUES ({NEW_ID},?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"),
+            params![bot, chat, r.cron, r.prompt, next, quiet, once, ends, r.delivery, r.watch, r.urgent, r.only_when],
         )?;
-        fresh_id(&c, c.last_insert_rowid())?;
-        Ok(Routine { id: c.last_insert_rowid(), bot_id: bot, chat_id: chat, cron: String::new(), prompt: prompt.trim().into(), next_fire: at, quiet, paused: false, delivery: "now".into(), tainted: false, once: true, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false, only_when: String::new() })
+        r.id = tx.last_insert_rowid();
+        fresh_id(&tx, r.id)?;
+        tx.commit()?;
+        Ok(r)
     }
 
     /// A routine a bot made after reading outside content: its prompt may carry someone else's words.
@@ -266,32 +367,33 @@ impl Db {
     /// refused leaves both as they were. `None` keeps the end.
     #[allow(clippy::too_many_arguments)]
     pub fn routine_update(&self, chat: i64, id: i64, cron: &str, prompt: &str, quiet: bool, paused: bool, ends: Option<i64>) -> Result<bool> {
+        self.routine_edit(chat, id, cron, prompt, quiet, paused, RoutineOptions { ends, ..Default::default() })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn routine_edit(&self, chat: i64, id: i64, cron: &str, prompt: &str, quiet: bool, paused: bool, mut options: RoutineOptions) -> Result<bool> {
         if prompt.trim().is_empty() {
             bail!("a routine needs a prompt");
         }
-        // A one-off keeps its time (it has no schedule to work one out from).
-        let once: bool = self.c().query_row("SELECT once FROM routines WHERE id=?1 AND chat_id=?2", [id, chat], |r| r.get(0)).optional()?.unwrap_or(false);
-        if once && ends.is_some_and(|e| e != 0) {
-            bail!("a one-off has no end: it runs once");
-        }
-        if ends.is_some_and(|e| e != 0 && e <= now()) {
-            bail!("that end has already passed");
-        }
-        if once {
-            return Ok(self.c().execute("UPDATE routines SET prompt=?3, quiet=?4, paused=?5 WHERE id=?1 AND chat_id=?2", params![id, chat, prompt.trim(), quiet, paused])? > 0);
-        }
-        let next = next_fire(cron, now())?;
-        self.calendar_private(chat, cron)?;
-        let ends = match ends {
-            Some(e) => e,
-            None => self.c().query_row("SELECT ends FROM routines WHERE id=?1", [id], |r| r.get(0)).optional()?.unwrap_or(0),
+        let Some(r) = self.routine(id)?.filter(|r| r.chat_id == chat) else { return Ok(false) };
+        options.validate(r.once)?;
+        // A one-off keeps its time, including a failed one waiting for an explicit retry.
+        let (cron, next) = if r.once {
+            (r.cron.as_str(), None)
+        } else {
+            self.calendar_private(chat, cron)?;
+            (cron.trim(), Some(next_fire(cron, now())?))
         };
-        if !paused && ends > 0 && next < IDLE && next > ends {
+        let ends = options.ends.unwrap_or(r.ends);
+        if !paused && ends > 0 && next.is_some_and(|t| t < IDLE && t > ends) {
             bail!("on that schedule it wouldn't run again before it ends; move or clear its end too");
         }
         Ok(self.c().execute(
-            "UPDATE routines SET cron=?3, prompt=?4, quiet=?5, paused=?6, next_fire=?7, ends=?8 WHERE id=?1 AND chat_id=?2",
-            params![id, chat, cron.trim(), prompt.trim(), quiet, paused, next, ends],
+            "UPDATE routines SET cron=?3, prompt=?4, quiet=?5, paused=?6, next_fire=coalesce(?7,next_fire), ends=?8,
+             delivery=coalesce(?9,delivery), watch=coalesce(?10,watch), urgent=coalesce(?11,urgent), only_when=coalesce(?12,only_when),
+             watch_seen=CASE WHEN watch != ?10 THEN NULL ELSE watch_seen END,
+             watch_noise=CASE WHEN watch != ?10 THEN '' ELSE watch_noise END WHERE id=?1 AND chat_id=?2",
+            params![id, chat, cron, prompt.trim(), quiet, paused, next, ends, options.delivery, options.watch, options.urgent, options.only_when],
         )? > 0)
     }
 
@@ -353,9 +455,7 @@ impl Db {
     }
 
     pub fn routine_set_delivery(&self, chat: i64, id: i64, delivery: &str) -> Result<bool> {
-        if !["now", "digest", "log", "card"].contains(&delivery) {
-            bail!("delivery is now, digest, log or card");
-        }
+        delivery_ok(delivery)?;
         Ok(self.c().execute("UPDATE routines SET delivery=?3 WHERE id=?1 AND chat_id=?2", params![id, chat, delivery])? > 0)
     }
 
@@ -381,20 +481,14 @@ impl Db {
 
     /// The person's "come through right away if …" ("" = never): one line, no angle brackets (it goes into the prompt).
     pub fn routine_set_urgent(&self, chat: i64, id: i64, rule: &str) -> Result<bool> {
-        let rule = rule.split_whitespace().collect::<Vec<_>>().join(" ").replace(['<', '>'], "");
-        if rule.chars().count() > 200 {
-            bail!("keep it under 200 characters");
-        }
+        let rule = alert_rule(rule, false)?;
         Ok(self.c().execute("UPDATE routines SET urgent=?3 WHERE id=?1 AND chat_id=?2", params![id, chat, rule])? > 0)
     }
 
     /// The person's "only tell me when …" ("" = whenever there's something to say). One line, no angle brackets (it
     /// goes into the prompt). A run it doesn't hold for stays silent, like a quiet check that found nothing.
     pub fn routine_set_only_when(&self, chat: i64, id: i64, rule: &str) -> Result<bool> {
-        let rule = rule.split_whitespace().collect::<Vec<_>>().join(" ").replace(['<', '>', '"'], "");
-        if rule.chars().count() > 200 {
-            bail!("keep it under 200 characters");
-        }
+        let rule = alert_rule(rule, true)?;
         Ok(self.c().execute("UPDATE routines SET only_when=?3 WHERE id=?1 AND chat_id=?2", params![id, chat, rule])? > 0)
     }
 

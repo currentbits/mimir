@@ -50,6 +50,12 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   triage, meeting prep), written by your AI account from a made-up day, before you connect your email or calendar.
 
 ### Routines
+- **Plan a run without asking a bot.** Choose **Once** for a reminder or **Calendar event** to run before a meeting.
+  Clock schedules show the next three times that fit before the end date.
+- **Set alerts in the editor.** Add **Only tell me when** from the start or check a condition against past results
+  when editing. Numeric previews include the boundary for “at most” and “at least”.
+- **Save everything together.** An invalid watch or end date leaves the original routine untouched. New routines
+  only start once the whole form is valid.
 - **Why now?:** under each message a routine sent in the app: what started it, why it came right away, and how often it
   has written lately, with **Only when…**, **Move to digest** and **Pause** beside it.
 - **Only when…:** one line of your own ("the price is below $80"); the routine stays silent when it doesn't hold. A rule
@@ -73,6 +79,7 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   sending it) or **Ignore**. Kept with the meeting, so opening or summarising it again never makes a second reminder.
 
 ### Chat apps
+- Approval cards now explain how to reply “yes” to allow once or “no” with a reason to deny.
 - **"Yes" answers a card:** replying "yes", "ok", "go ahead", "ja" or "doe maar" (or just 👍) to an approval card allows
   it once, as its button does. Any other reply still says no, with your words as the reason.
 - **Slack threads stay a conversation:** when a card is posted in a thread, only a reply to the card itself answers it.

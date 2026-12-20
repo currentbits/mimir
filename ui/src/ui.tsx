@@ -147,10 +147,9 @@ export function Group({ title, note, children, action }: { title?: ReactNode; no
 
 /** An empty state: an icon by name, or anything else (a bot's face) in its place. */
 /** A view over the chat (Settings, Memory, a bot's page…): the chat dims behind it; Escape, × or a click beside it closes it. */
-/** `head`: a title (and a line under it) for views that don't bring their own. */
 /** `nav`: tabs between related sheets (the chat's sections), above the title; `page` resets the scroll when it changes. */
-export function Sheet({ label, onClose, wide, head, lead, nav, page, children }: {
-  label: string; onClose: () => void; wide?: boolean; head?: boolean; lead?: ReactNode; nav?: ReactNode; page?: string; children: ReactNode
+export function Sheet({ label, onClose, wide, lead, nav, page, children }: {
+  label: string; onClose: () => void; wide?: boolean; lead?: ReactNode; nav?: ReactNode; page?: string; children: ReactNode
 }) {
   const panel = useRef<HTMLElement>(null)
   const close = useRef(onClose)
@@ -173,8 +172,7 @@ export function Sheet({ label, onClose, wide, head, lead, nav, page, children }:
       <section ref={panel} tabIndex={-1} className={'sheet' + (wide ? ' wide' : '')} role="dialog" aria-label={label}>
         <button type="button" className="sheet-close" onClick={onClose} aria-label={`Close ${label}`} title="Close  esc"><Icon name="x" size={15} /></button>
         <div className="sheet-scroll" key={page}><div className="col">
-          {nav && <div className="sheet-nav">{nav}</div>}
-          {head && <div className="page-head"><div><h1 className="display">{label}</h1>{lead && <p className="lead">{lead}</p>}</div></div>}
+          {nav && <div className="sheet-nav">{nav}{lead && <span className="hint">{lead}</span>}</div>}
           {children}
         </div></div>
       </section>

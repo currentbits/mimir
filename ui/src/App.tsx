@@ -426,7 +426,6 @@ function Main() {
           // The chat's sections share one sheet, with tabs to move between them.
           <Sheet key={`${section ? 'section' : view}-${chat.chat_id}-${botId}`} page={view} label={sheetLabel} onClose={() => setView('chat')} wide={view === 'settings' || view === 'computer'}
             nav={section && !household ? <Segmented label="Sections" value={view as Tab} onChange={setView} options={tools} /> : undefined}
-            head={view === 'memory' || view === 'routines' || view === 'activity'}
             lead={chat.chat_id === LOCAL ? `${LOCAL_NAME}: shared by all your bots` : `${chatName(chat)} · ${ch.name}`}>
             {view === 'memory' && <MemoryView chatId={chat.chat_id} onChange={chats.reload} />}
             {view === 'skills' && <SkillsView chatId={chat.chat_id} />}

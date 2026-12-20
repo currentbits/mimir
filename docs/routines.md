@@ -2,11 +2,14 @@
 
 A routine is a task a bot runs on a schedule: "every weekday at 7:30, brief me on tech news", "every Sunday evening,
 review my week". Ask in plain words and the bot creates it (`routine_create`), or add one in the **Routines** tab with a
-schedule picker (every day, weekdays, weekly, every few hours, or custom cron). You can edit or pause a routine without
-losing it. Schedules are in your local time. A routine a bot creates runs at most every 15 minutes, its prompt is up to
-1,000 characters, and a chat holds at most 25 of them (routines you add yourself aren't limited).
+schedule picker. For daily, weekday, weekly, hourly and custom clock schedules, the editor shows up to three upcoming
+runs in your time zone, stopping at the **Until** date. On a self-hosted server, the schedule uses the server's clock.
+You can edit or pause a routine without losing it. If a setting is invalid, the whole form stays unsaved.
+A routine a bot creates runs at most every 15 minutes, its prompt is up to 1,000 characters, and a chat holds at
+most 25 of them (routines you add yourself aren't limited).
 
-**Reminders and one-offs.** "Remind me in 2 hours to call mum" or "on Friday at 9, check if the invoice was paid"
+**Reminders and one-offs.** Choose **New routine → When → Once** and pick a future date and time on your device.
+You can also ask in chat. "Remind me in 2 hours to call mum" or "on Friday at 9, check if the invoice was paid"
 becomes a routine that runs once, at that time, and is then gone (the Routines tab shows it as *Once · Fri 16 Oct
 09:00*). It can be paused or deleted like any routine.
 
@@ -26,11 +29,11 @@ straight away. It shows under Sam's chat's Routines. Guests can't set reminders 
 one that sends it, so it has to be one Sam paired with.
 
 **Timed off your calendar.** "An hour before each meeting with someone outside, brief me on who they are" runs off the
-calendar you linked in Meetings → Calendar instead of a clock. Where a cron goes, the schedule is
+calendar you linked in Meetings → Calendar. Choose **When → Calendar event**, enter how many minutes ahead to
+run (0 to 2,880), then pick **All timed events**, **Meetings with others** or **External meetings**. In Custom, the equivalent schedule is
 `calendar:<minutes before>`, optionally `:meetings` (only events with someone else invited) or `:outside` (only ones
-with someone from another email domain): `calendar:60:outside`. The bot can make one when you ask, or type it in the
-Routines tab under *Custom*. Each run is told the event (its title, time and who's invited), so pair it with the
-Meeting prep skill. A meeting that's added, moved or cancelled moves the run with it (the calendar is read every 10
+with someone from another email domain): `calendar:60:outside`. The bot can also make one when you ask.
+Each run is told the event (its title, time and who's invited), so pair it with the Meeting prep skill. A meeting that's added, moved or cancelled moves the run with it (the calendar is read every 10
 minutes); one added with less notice than the lead time gets no run. Such a routine only lives in a private chat, since
 your calendar is private. For "the evening before tomorrow's first meeting", use a plain cron (`0 20 * * *`) and have
 the routine look at tomorrow's calendar.
@@ -302,6 +305,11 @@ delayed or cancelled", instead of waiting. At most 3 results a day come through 
 that, the result waits as usual and says it matched. You set the rule in the Routines tab (Edit); a bot can't set or
 change it, so nothing it reads on a web page can widen it. A page can still try to make the AI think your rule holds,
 which is what the daily cap is for. Rehearsals and **Run now** don't use it.
+
+**Only tell me when** is available when you create or edit a routine. It controls whether a result is worth
+reporting. The routine still runs. While editing you can try a numeric condition against up to 20 past results.
+For example, “at most $80” includes $80 and “below $80” excludes it. The preview compares numbers with matching
+units, so a report with multiple prices may match on an old price. The bot judges the full condition on the next run.
 
 **Why now?** In the app, every message a routine sent has a *Why now?* link under it. It says what started it (its
 schedule, a one-off reminder, a follow-up the bot booked, a watched page that changed), why it came right away rather

@@ -188,7 +188,7 @@ static NL: &[(&str, &str)] = &[
     ("⌛ No answer in time, so not done", "⌛ Geen antwoord op tijd, dus niet gedaan"),
     ("❌ Denied", "❌ Geweigerd"),
     ("Why: {why}", "Waarom: {why}"),
-    ("Reply to this message to say no and why.", "Antwoord op dit bericht om te weigeren en te zeggen waarom."),
+    ("Reply “yes” to allow once, or “no” with a reason to deny.", "Antwoord “ja” om één keer toe te staan, of “nee” met een reden om te weigeren."),
     ("Edit in Mimir", "Bewerken in Mimir"),
     ("From now on this runs on {site} without asking (Settings → Permissions to change it).", "Voortaan gebeurt dit op {site} zonder te vragen (te wijzigen in Settings → Permissions)."),
     ("From now on this runs without asking (Settings → Permissions to change it).", "Voortaan gebeurt dit zonder te vragen (te wijzigen in Settings → Permissions)."),

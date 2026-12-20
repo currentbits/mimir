@@ -6,7 +6,7 @@ import { ask, Avatar, Group, Icon, Row, Segmented, Switch } from '../ui'
 import { ModelInput } from './accounts'
 import { TOOL_LABEL, toolLabel, type Rule } from './settings'
 import { LOCAL, randomLook, useLoad, online, presenceOf, CHANNEL, LookPicker, SECRETS_AT } from '../shared'
-import type { Bot, Delivery, Routine, Status, ToolServer, ChannelStatus, ComputerStatus } from '../types'
+import type { Bot, Delivery, Status, ToolServer, ChannelStatus, ComputerStatus } from '../types'
 
 const parseLook = (s?: string): Look => { try { return s ? JSON.parse(s) : {} } catch { return {} } }
 
@@ -66,8 +66,7 @@ export const TEMPLATES: { id: string; icon: string; name: string; job: string; p
 /** A new bot's starter routines run in the built-in chat (results there and as notifications). */
 export async function addStarterRoutines(botId: number, routines: Omit<StarterRoutine, 'on'>[]) {
   for (const r of routines.filter(r => r.prompt.trim())) {
-    const made = await invoke<Routine>('add_routine', { chatId: LOCAL, botId, cron: r.cron, prompt: r.prompt.trim(), quiet: !!r.quiet })
-    if (r.delivery && r.delivery !== 'now') await invoke('set_delivery', { chatId: LOCAL, id: made.id, delivery: r.delivery })
+    await invoke('save_routine', { chatId: LOCAL, botId, cron: r.cron, prompt: r.prompt.trim(), quiet: !!r.quiet, delivery: r.delivery })
   }
 }
 

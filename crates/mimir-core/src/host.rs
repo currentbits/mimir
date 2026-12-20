@@ -1456,14 +1456,26 @@ impl Host {
             }
             "routines" => ok(self.db.routines(arg(a, "chat_id")?)?),
             "routine_stats" => ok(self.db.routine_stats(arg(a, "chat_id")?, crate::db::now())?),
-            "add_routine" => {
-                let (chat, cron): (i64, String) = (arg(a, "chat_id")?, arg(a, "cron")?);
-                crate::events::ready(&self.db, chat, &cron)?;
-                let r = self.db.routine_create(arg(a, "bot_id")?, chat, &cron, &arg::<String>(a, "prompt")?, arg::<Option<bool>>(a, "quiet")?.unwrap_or(false))?;
-                if arg::<Option<bool>>(a, "first_only")?.unwrap_or(false) && crate::events::on(&cron)?.is_some() {
-                    self.db.routine_set_once(r.id)?;
+            "routine_preview" => ok(crate::db::routine_preview(&arg::<String>(a, "cron")?, crate::db::now(), arg::<Option<i64>>(a, "ends")?.unwrap_or(0))?),
+            // The editor uses a distinct command so an older remote server can't silently ignore the end or
+            // delivery settings and start a routine with defaults. Keep the existing commands for other clients.
+            "save_routine" | "add_routine" | "update_routine" => {
+                let (chat, cron, prompt): (i64, String, String) = (arg(a, "chat_id")?, arg(a, "cron")?, arg(a, "prompt")?);
+                let options = serde_json::from_value(a.clone())?;
+                if cmd == "update_routine" || (cmd == "save_routine" && a.get("id").is_some()) {
+                    let id = arg(a, "id")?;
+                    // A new trigger needs what it runs on; pausing one whose mailbox went away still works.
+                    if self.db.routine(id)?.is_none_or(|r| r.cron != cron.trim()) {
+                        crate::events::ready(&self.db, chat, &cron)?;
+                    }
+                    ok(self.db.routine_edit(chat, id, &cron, &prompt, arg(a, "quiet")?, arg(a, "paused")?, options)?)
+                } else {
+                    crate::events::ready(&self.db, chat, &cron)?;
+                    ok(self.db.routine_add(
+                        arg(a, "bot_id")?, chat, &cron, &prompt, arg::<Option<bool>>(a, "quiet")?.unwrap_or(false),
+                        arg(a, "at")?, arg::<Option<bool>>(a, "first_only")?.unwrap_or(false), options,
+                    )?)
                 }
-                ok(r)
             }
             // A meeting's commitment, tracked: "mine" is a reminder for you, "theirs" has the bot check whether it
             // was done (a follow-up). Its words came out of a transcript (other people's), so the routine is marked as
@@ -1767,15 +1779,6 @@ impl Host {
                     self.db.set_setting(tools::ACCEPT_INSTRUCTIONS, if on { "on" } else { "off" })?;
                 }
                 ok(self.db.setting(tools::ACCEPT_INSTRUCTIONS)?.as_deref() == Some("on"))
-            }
-            "update_routine" => {
-                let (chat, id, cron): (i64, i64, String) = (arg(a, "chat_id")?, arg(a, "id")?, arg(a, "cron")?);
-                // A new trigger needs what it runs on; pausing one whose mailbox went away still works.
-                if self.db.routine(id)?.is_none_or(|r| r.cron != cron.trim()) {
-                    crate::events::ready(&self.db, chat, &cron)?;
-                }
-                // A new end comes with the schedule, so the two are checked together (0 clears it).
-                ok(self.db.routine_update(chat, id, &cron, &arg::<String>(a, "prompt")?, arg(a, "quiet")?, arg(a, "paused")?, arg(a, "ends")?)?)
             }
             "delete_routine" => ok(self.db.routine_delete(arg(a, "chat_id")?, arg(a, "id")?)?),
             // With bot_id: that bot's own conversation in the chat (a bot opened from the sidebar); without, everyone's.
