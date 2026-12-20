@@ -1781,6 +1781,57 @@ mod tests {
     }
 
     #[test]
+    fn preview_uses_the_scheduler_and_stops_at_the_end() {
+        let t = Local.with_ymd_and_hms(2026, 10, 2, 9, 0, 0).unwrap().timestamp();
+        let cron = "0 8 * * Mon-Fri";
+        let times = routine_preview(cron, t, 0).unwrap();
+        assert_eq!(times.len(), 3);
+        assert_eq!(times[0], next_fire(cron, t).unwrap());
+        assert_eq!(times[1], next_fire(cron, times[0]).unwrap());
+        assert_eq!(routine_preview(cron, t, times[1]).unwrap(), &times[..2]);
+        assert!(routine_preview(cron, t, times[0] - 1).is_err());
+        assert!(routine_preview("invalid", t, 0).is_err());
+        assert!(routine_preview("calendar:45:meetings", t, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn routine_form_saves_everything_or_nothing() {
+        let d = db();
+        let cron = "0 8 * * *";
+        let end = now() + 3 * 86400;
+        let opts = || RoutineOptions {
+            ends: Some(end), delivery: Some("digest".into()), watch: Some(" mail ".into()),
+            urgent: Some("Sam  replies".into()), only_when: Some("price <= $80".into()),
+        };
+        let add = |o| d.routine_add(1, 0, cron, "check", true, None, false, o);
+        assert!(add(RoutineOptions { watch: Some("oops".into()), ..opts() }).is_err());
+        assert!(add(RoutineOptions { delivery: Some("unknown".into()), ..opts() }).is_err());
+        assert!(add(RoutineOptions { ends: Some(now() - 10), ..opts() }).is_err());
+        assert!(d.routine_add(1, 0, "", "once", false, Some(now() + 3600), false, opts()).is_err());
+        assert!(d.routines(0).unwrap().is_empty());
+        let r = add(opts()).unwrap();
+        d.routine_set_seen(r.id, "baseline").unwrap();
+        d.routine_add_noise(r.id, &["counter".into()]).unwrap();
+        let edit = |o| d.routine_edit(0, r.id, "0 12 * * *", "edited", true, false, o);
+        assert!(edit(RoutineOptions { urgent: Some("x".repeat(201)), delivery: Some("log".into()), ..opts() }).is_err());
+        let saved = d.routine(r.id).unwrap().unwrap();
+        assert_eq!((saved.cron.as_str(), saved.prompt.as_str(), saved.ends), (cron, "check", end));
+        assert_eq!((saved.delivery.as_str(), saved.watch.as_str()), ("digest", "mail"));
+        assert_eq!((saved.urgent.as_str(), saved.only_when.as_str()), ("Sam replies", "price at most $80"));
+        assert!(edit(opts()).unwrap());
+        assert_eq!(d.routine_seen(r.id).unwrap().as_deref(), Some("baseline"));
+        assert!(edit(RoutineOptions { watch: Some(String::new()), ..Default::default() }).unwrap());
+        assert!(d.routine_seen(r.id).unwrap().is_none() && d.routine_noise(r.id).unwrap().is_empty());
+        let edited = d.routine(r.id).unwrap().unwrap();
+        assert_eq!((edited.prompt.as_str(), edited.delivery.as_str(), edited.ends), ("edited", "digest", end));
+        let at = now() + 3600;
+        let once = d.routine_add(1, 0, "", "call", false, Some(at), false, RoutineOptions { ends: None, ..opts() }).unwrap();
+        assert!(once.once && once.next_fire == at && once.delivery == "digest");
+        assert!(d.routine_add(1, 0, cron, "both", false, Some(at), false, Default::default()).is_err());
+        assert!(d.routine_add(1, 0, "slack:#alerts", "first", false, None, true, Default::default()).unwrap().once);
+    }
+
+    #[test]
     fn cron_and_routines() {
         let t0 = Local.with_ymd_and_hms(2026, 10, 2, 9, 0, 0).unwrap().timestamp(); // Friday 09:00
         let next = next_fire("0 8 * * Mon-Fri", t0).unwrap();

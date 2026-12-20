@@ -80,8 +80,10 @@ No answer within 5 minutes means
 deny (routines park their asks for 24 hours instead; see [Needs you](routines.md#needs-you)). From the command line:
 `mimir approvals`, `mimir approve <id>`, `mimir deny <id> [why]`.
 
-**Say why.** **Deny…** in the app takes an optional reason, and in Telegram, Slack, Discord, Signal or WhatsApp a text reply to
-the card does the same (a number on Signal still picks a button). The bot is told *"Denied: <your reason>"* in your own
+**Reply to a card.** The person who paired the chat can reply directly to an approval card with a plain “yes”,
+“OK”, “go ahead”, “ja” or 👍 to **allow once**. Reply “no” with a reason to deny. Other text, including a qualified
+“yes, but…”, also denies and becomes the reason. On Slack only a reply to the card itself counts. On Signal a
+number still picks a button. In the app, **Deny…** takes an optional reason. The bot is told *"Denied: <your reason>"* in your own
 words and carries on with that, instead of only saying it wasn't done. A routine's ask has moved on by the time you
 answer, so your reason goes into that chat's conversation for the bot's next turn there.
 

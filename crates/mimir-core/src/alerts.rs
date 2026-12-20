@@ -7,20 +7,28 @@ use rusqlite::OptionalExtension;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-/// How a rule like "below $80" or "over 25%" compares, when Mimir can read it: (below?, the number, its unit).
-fn threshold(rule: &str) -> Option<(bool, f64, &'static str)> {
+/// A numeric comparison that we can estimate from past results without running the bot.
+#[derive(Debug, PartialEq)]
+enum Comparison { Below, Above, AtMost, AtLeast }
+
+fn threshold(rule: &str) -> Option<(Comparison, f64, &'static str)> {
+    use Comparison::*;
     let r = rule.to_lowercase();
-    const BELOW: [&str; 9] = ["below", "under", "less than", "cheaper than", "lower than", "at most", "drops to", "max", "<"];
-    const ABOVE: [&str; 7] = ["above", "over", "more than", "higher than", "exceeds", "at least", ">"];
-    let at = |words: &[&str]| words.iter().filter_map(|w| r.find(w).map(|i| i + w.len())).min();
-    let (below, from) = match (at(&BELOW), at(&ABOVE)) {
-        (Some(b), Some(a)) => (b < a, b.min(a)),
-        (Some(b), None) => (true, b),
-        (None, Some(a)) => (false, a),
-        _ => return None,
-    };
-    let (n, unit) = numbers(&r[from..]).into_iter().next()?;
-    Some((below, n, unit))
+    let ops = [
+        ("<=", AtMost), (">=", AtLeast), ("<", Below), (">", Above),
+        ("below", Below), ("under", Below), ("less than", Below), ("cheaper than", Below), ("lower than", Below),
+        ("at most", AtMost), ("drops to", AtMost), ("max", AtMost),
+        ("above", Above), ("over", Above), ("more than", Above), ("higher than", Above), ("exceeds", Above), ("at least", AtLeast),
+    ];
+    // Match whole words: "delivery" or "cover" shouldn't make a price an "over" rule.
+    let (at, word, op) = ops.into_iter().filter_map(|(word, op)| {
+        let (at, _) = r.match_indices(word).find(|(i, _)| {
+            word.starts_with(['<', '>']) || (!r[..*i].ends_with(char::is_alphabetic) && !r[*i + word.len()..].starts_with(char::is_alphabetic))
+        })?;
+        Some((at, word, op))
+    }).min_by_key(|(at, _, _)| *at)?;
+    let (n, unit) = numbers(&r[at + word.len()..]).into_iter().next()?;
+    Some((op, n, unit))
 }
 
 /// The numbers in a text, each with the unit beside it ("$", "€", "£", "%", or "").
@@ -61,8 +69,13 @@ fn numbers(text: &str) -> Vec<(f64, &'static str)> {
 
 /// Would a result have come through under `rule`? None when Mimir can't tell (the bot judges it on each run).
 pub fn would_send(rule: &str, said: &str) -> Option<bool> {
-    let (below, limit, unit) = threshold(rule)?;
-    Some(numbers(said).into_iter().filter(|(_, u)| unit.is_empty() || *u == unit).any(|(v, _)| if below { v < limit } else { v > limit }))
+    let (op, limit, unit) = threshold(rule)?;
+    Some(numbers(said).into_iter().filter(|(_, u)| unit.is_empty() || *u == unit).any(|(v, _)| match op {
+        Comparison::Below => v < limit,
+        Comparison::Above => v > limit,
+        Comparison::AtMost => v <= limit,
+        Comparison::AtLeast => v >= limit,
+    }))
 }
 
 #[derive(Serialize)]
@@ -152,9 +165,15 @@ mod tests {
 
     #[test]
     fn a_rule_with_a_number_is_checked_against_what_was_said() {
-        assert_eq!(threshold("only when it's below $80"), Some((true, 80.0, "$")));
-        assert_eq!(threshold("if it drops under €1.200"), Some((true, 1200.0, "€")));
-        assert_eq!(threshold("more than 25% off"), Some((false, 25.0, "%")));
+        assert_eq!(threshold("only when it's below $80"), Some((Comparison::Below, 80.0, "$")));
+        assert_eq!(threshold("if it drops under €1.200"), Some((Comparison::Below, 1200.0, "€")));
+        assert_eq!(threshold("more than 25% off"), Some((Comparison::Above, 25.0, "%")));
+        assert_eq!(would_send("cover below $80", "$80"), Some(false));
+        assert_eq!(would_send("cover below $80", "$79"), Some(true));
+        assert_eq!(would_send("at most $80", "$80"), Some(true));
+        assert_eq!(would_send("price <= $80", "$80"), Some(true));
+        assert_eq!(would_send("at least 25%", "25%"), Some(true));
+        assert_eq!(would_send("discount >=25%", "25%"), Some(true));
         assert_eq!(threshold("when Sam replies"), None);
         assert_eq!(would_send("below $80", "AMS→LIS is $74 today (was $89), 12:30 departure"), Some(true));
         assert_eq!(would_send("below $80", "Cheapest is $89; 3 seats at 14:05"), Some(false), "times and counts aren't prices");

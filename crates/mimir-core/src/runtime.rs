@@ -670,9 +670,8 @@ pub(crate) fn paused_note(until: i64) -> String {
     }
 }
 
-/// Whether a chat can be the decisions chat: paired, private, yours (not a guest's), and in a messaging app.
 /// A reply that's only a yes (any case, punctuation or a 👍 aside): "yes", "ok", "go ahead", "ja", "doe maar".
-/// Anything more ("yes, but cc Sam") is a reason, and the card says a reply is a no.
+/// Anything more ("yes, but cc Sam") is a reason to deny.
 pub(crate) fn says_yes(said: &str) -> bool {
     const YES: [&str; 22] = [
         "yes", "y", "yep", "yeah", "yup", "ok", "okay", "k", "sure", "approve", "approved", "allow", "go", "go ahead", "do it", "please do",
@@ -683,6 +682,7 @@ pub(crate) fn says_yes(said: &str) -> bool {
     YES.contains(&t.as_str()) || (t.is_empty() && said.contains('👍'))
 }
 
+/// Whether a chat can be the decisions chat: paired, private, yours (not a guest's), and in a messaging app.
 pub(crate) fn decisions_ok(db: &Db, chat: i64) -> bool {
     chat != crate::host::LOCAL_CHAT && chat != crate::INCOGNITO_CHAT && db.is_paired(chat).unwrap_or(false) && db.chat_private(chat) && !db.chat_guest(chat)
 }
@@ -728,7 +728,7 @@ pub(crate) fn card_text(a: &Approval) -> String {
     if a.kind == "signin" {
         return trf("🔑 I need you to sign in\n\n{summary}\n\nWaits {wait}.", &[("summary", &a.summary), ("wait", &wait)]);
     }
-    trf("🔐 Approve this action?\n\n{summary}\n\nWaits {wait}. {then}", &[("summary", &a.summary), ("wait", &wait), ("then", then)]) + " " + tr("Reply to this message to say no and why.") + &again
+    trf("🔐 Approve this action?\n\n{summary}\n\nWaits {wait}. {then}", &[("summary", &a.summary), ("wait", &wait), ("then", then)]) + " " + tr("Reply “yes” to allow once, or “no” with a reason to deny.") + &again
 }
 
 pub(crate) fn verdict(a: &Approval) -> String {
@@ -1380,7 +1380,7 @@ impl Core {
         Ok(card_buttons(&a).into_iter().flatten().map(|(_, d)| d).filter(|d| !d.starts_with("https://")).nth(n - 1))
     }
 
-    /// A text reply to a pending card: no, and this is why (the bot is told, in the person's words). True if it was
+    /// A text reply to a pending card: allow once, or deny with the person’s reason. True if it was
     /// one; the approvals loop then shows the outcome on the card. Only from the person who can press its buttons.
     pub(crate) fn deny_by_reply(&self, chan: &Chan, ext: &str, from: Sender<'_>, card: &str, said: &str) -> Result<bool> {
         let Some(chat) = self.db.chat_lookup(chan.kind(), ext)? else { return Ok(false) };
@@ -3283,7 +3283,7 @@ mod tests {
         assert!(b.edit_link.is_none(), "nothing to edit");
         assert!(card_buttons(&a).concat().iter().any(|(l, d)| l == "Edit in Mimir" && d.starts_with("https://")));
         assert!(card_buttons(&b).concat().iter().all(|(_, d)| d.starts_with("ap:")));
-        assert!(card_text(&a).contains("Reply to this message to say no and why."));
+        assert!(card_text(&a).contains("Reply “yes” to allow once, or “no” with a reason to deny."));
     }
 
     #[tokio::test]
