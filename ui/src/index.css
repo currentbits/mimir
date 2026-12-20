@@ -1400,7 +1400,9 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .sheet-scroll { flex: 1; min-height: 0; overflow: auto; }
 .sheet .col, .sheet .col.wide { max-width: none; padding: 30px 44px 56px; }
 .sheet .page-head { padding-right: 40px; }
-.sheet-nav { margin: -8px 0 22px; }
+.sheet-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: -8px 0 22px; padding-right: 36px; }
+.sheet-nav .hint { margin: 0; overflow-wrap: anywhere; }
+.sheet-nav ~ .page-head { padding-right: 0; }
 .sheet-close {
   position: absolute; top: 14px; right: 14px; z-index: 3; width: 30px; height: 30px; display: grid; place-items: center; padding: 0;
   border: 0; border-radius: 99px; background: var(--hover); color: var(--text-2); transition: background-color 120ms ease, color 120ms ease;
@@ -1427,6 +1429,9 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
   .sheet-backdrop { padding: 0; }
   .sheet, .sheet.wide { width: 100%; height: 100%; border-radius: 0; border: 0; }
   .sheet-close { top: max(10px, env(safe-area-inset-top)); }
+  .sheet-nav { margin-bottom: 16px; }
+  .sheet-nav ~ .page-head { flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+  .sheet-nav ~ .page-head .head-action { margin-left: 0; }
   .sheet .col, .sheet .col.wide { padding: max(18px, env(safe-area-inset-top)) 18px 40px; }
   .sheet .savebar { margin: 0 -18px -40px; padding: 12px 18px; }
   .settings-layout { grid-template-columns: 1fr; gap: 12px; }
@@ -1451,3 +1456,9 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .pi-text b { font-size: 13px; font-weight: 550; }
 .pi-text small { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-none { margin: 0; padding: 18px 12px; font-size: 13px; color: var(--text-3); }
+
+@media (max-width: 480px) {
+  .sheet-nav .segmented { width: 100%; }
+  .sheet-nav .segmented button { flex: 1; justify-content: center; padding: 0 2px; font-size: 12px; }
+  .sheet-nav .segmented .icon { display: none; }
+}

@@ -180,8 +180,10 @@ function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills =
           {w.mode === 'once' && <input className="input" type="datetime-local" aria-label="Run once at" required value={w.dateTime}
             onChange={e => when({ dateTime: e.target.value })} />}
           {w.mode === 'calendar' && <>
-            <input className="input" type="number" aria-label="Minutes before" min={0} max={2880} required value={w.lead} onChange={e => when({ lead: e.target.value })} />
-            <span>minutes before</span>
+            <label className="er when-row">
+              <input className="input" type="number" aria-label="Minutes before" min={0} max={2880} required value={w.lead} onChange={e => when({ lead: e.target.value })} />
+              minutes before
+            </label>
             <select className="select" aria-label="Which events" value={w.calendar} onChange={e => when({ calendar: e.target.value })}>
               <option value="">All timed events</option><option value="meetings">Meetings with others</option><option value="outside">External meetings</option>
             </select>
