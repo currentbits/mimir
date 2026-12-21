@@ -56,6 +56,7 @@ impl Prov {
 #[derive(Debug, Clone, Serialize)]
 pub struct EntryRow {
     pub id: i64,
+    pub capture_key: Option<String>,
     pub kind: String,
     pub title: String,
     pub body: String,
@@ -330,7 +331,7 @@ impl Db {
         let c = self.c();
         let mut st = c.prepare(
             "SELECT id, type, title, body, source, created_at, superseded_by, invalid, access_count, pinned, origin, bot_id, run_id, tainted, missteps, background, valid_until,
-               (SELECT asked FROM runs WHERE runs.id = entries.run_id), for_bot
+               (SELECT asked FROM runs WHERE runs.id = entries.run_id), for_bot, capture_key
              FROM entries WHERE scope=?1 ORDER BY id DESC LIMIT 1000",
         )?;
         let v = st
@@ -358,6 +359,7 @@ impl Db {
                     // What they typed, without a file's text after it.
                     asked: r.get::<_, Option<String>>(17)?.map(|a| a.split("\n\n[Attached:").next().unwrap_or("").to_string()),
                     for_bot: r.get(18)?,
+                    capture_key: r.get(19)?,
                 })
             })?
             .collect::<Result<_, _>>()?;

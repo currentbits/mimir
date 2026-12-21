@@ -316,6 +316,7 @@ pub(crate) enum Command<'a> {
     /// "/why": what the last reply drew on.
     Why,
     Routines,
+    Tasks(&'a str),
     New,
     /// "/branch", maybe as a reply to the message to branch from.
     Branch,
@@ -398,6 +399,11 @@ pub(crate) fn parse_command(text: &str) -> Command<'_> {
     }
     if let Some(n) = lower.strip_prefix("/undo").or_else(|| lower.strip_prefix("undo ")).and_then(|r| r.trim().parse().ok()) {
         return Command::Undo(n);
+    }
+    if let Some(rest) = lower.strip_prefix("/tasks")
+        && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+    {
+        return Command::Tasks(t["/tasks".len()..].trim());
     }
     match lower.as_str() {
         "/start" | "/help" => Command::Start,
@@ -688,6 +694,41 @@ pub(crate) fn says_yes(said: &str) -> bool {
 /// Whether a chat can be the decisions chat: paired, private, yours (not a guest's), and in a messaging app.
 pub(crate) fn decisions_ok(db: &Db, chat: i64) -> bool {
     chat != crate::host::LOCAL_CHAT && chat != crate::INCOGNITO_CHAT && db.is_paired(chat).unwrap_or(false) && db.chat_private(chat) && !db.chat_guest(chat)
+}
+
+/// A private messaging chat can only list tasks explicitly added through this command
+/// in this chat with this bot. Ordinary captures, project work and personal notes stay in the app.
+fn channel_tasks(db: &Db, chat: i64, bot: i64, args: &str) -> Result<String> {
+    if !decisions_ok(db, chat) {
+        return Ok(tr("Tasks are available in your own private chat.").into());
+    }
+    let help = tr("Use /tasks add followed by a title (up to 200 characters).");
+    let prefix = format!("channel:{chat}:{bot}:");
+    if !args.is_empty() {
+        let Some((verb, title)) = args.split_once(char::is_whitespace) else { return Ok(help.into()) };
+        let title = title.trim();
+        if !verb.eq_ignore_ascii_case("add") || title.is_empty() || title.chars().count() > 200 {
+            return Ok(help.into());
+        }
+        let task = db.task_save(&json!({
+            "title": title,
+            "source": {"kind": "message", "key": format!("{prefix}{}", crate::random_hex(16)?),
+                       "label": tr("Added with /tasks"), "chat_id": chat, "bot_id": bot}
+        }))?;
+        return Ok(format!("{} {}", tr("Added to Tasks."), task.title));
+    }
+    let c = db.c();
+    let mut st = c.prepare(
+        "SELECT title, due FROM tasks WHERE source_kind='message' AND source_key GLOB ?1
+         AND project_id IS NULL AND status!='done' ORDER BY due='', due, id DESC LIMIT 10",
+    )?;
+    let lines = st.query_map([prefix + "*"], |r| {
+        let title: String = r.get(0)?;
+        let due: String = r.get(1)?;
+        Ok(if due.is_empty() { format!("• {title}") } else { format!("• {due} · {title}") })
+    })?.collect::<Result<Vec<_>, _>>()?;
+    let heading = if lines.is_empty() { tr("No open tasks added here.") } else { tr("Up to 10 open tasks added here") };
+    Ok(format!("{heading}\n{}\n{help}", lines.join("\n")))
 }
 
 /// The one chat (setting decisions_chat) that also gets the routines' asks, failed routines and memory suggestions
@@ -1125,7 +1166,7 @@ impl Core {
             command = Command::Chat;
         }
         match command {
-            Command::Start => chan.send(ext, tr("Hi! Just talk to me. /memory shows what I remember, /routines lists schedules, /why shows what my last reply used, /new starts a fresh conversation, /branch (as a reply to a message) starts a new one from there, /stop cuts off a reply I'm writing, /undo N takes back something from my weekly list of what I learned.")).await,
+            Command::Start => chan.send(ext, tr("Hi! Just talk to me. /memory shows what I remember, /routines lists schedules, /tasks lists tasks added here, /why shows what my last reply used, /new starts a fresh conversation, /branch (as a reply to a message) starts a new one from there, /stop cuts off a reply I'm writing, /undo N takes back something from my weekly list of what I learned.")).await,
             Command::Memory => {
                 // What bots keep in mind, then what's waiting for you to confirm (bots don't keep those in mind).
                 let scope = format!("chat:{chat}");
@@ -1137,6 +1178,7 @@ impl Core {
                 chan.send(ext, &if lines.is_empty() { tr("Nothing remembered yet.").into() } else { lines.join("\n") }).await;
             }
             Command::Why => chan.send(ext, &why(self.db.last_reply_used(self.bot, chat)?)).await,
+            Command::Tasks(args) => chan.send(ext, &channel_tasks(&self.db, chat, self.bot, args)?).await,
             Command::Routines => {
                 let out = crate::tools::call(&ToolCtx::new(self.db.clone(), self.bot, chat), "routine_list", &json!({})).await?;
                 chan.send(ext, &out).await;
@@ -3353,6 +3395,33 @@ mod tests {
         assert!(crate::tools::unanswered("").contains("never reached the user"));
     }
 
+    #[test]
+    fn tasks_command_is_private_to_the_originating_chat_and_bot() {
+        let p = std::env::temp_dir().join(format!("mimir-channel-tasks-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        for chat in [42, 43, -100, 77] {
+            db.pair(chat, "Test").unwrap();
+        }
+        db.chat_set_guest(77, true).unwrap();
+        for chat in [-100, 77, 99] {
+            channel_tasks(&db, chat, 1, "add No").unwrap();
+        }
+        assert!(db.tasks().unwrap().is_empty());
+        channel_tasks(&db, 42, 1, "add Renew pass").unwrap();
+        let id = db.tasks().unwrap()[0].id;
+        db.task_save(&json!({"id": id, "notes": "private", "due": "2030-07-12"})).unwrap();
+        db.task_save(&json!({"title": "private"})).unwrap();
+        let here = channel_tasks(&db, 42, 1, "").unwrap();
+        assert!(here.contains("2030-07-12 · Renew pass") && !here.contains("private"));
+        assert!(!channel_tasks(&db, 43, 1, "").unwrap().contains("Renew pass"));
+        assert!(!channel_tasks(&db, 42, 2, "").unwrap().contains("Renew pass"));
+        db.task_save(&json!({"id": id, "status": "done"})).unwrap();
+        assert!(!channel_tasks(&db, 42, 1, "").unwrap().contains("Renew pass"));
+        drop(db);
+        let _ = std::fs::remove_file(p);
+    }
+
     #[tokio::test]
     async fn routine_asks_also_go_to_the_decisions_chat_and_close_everywhere() {
         let p = std::env::temp_dir().join(format!("mimir-decisions-{}.db", std::process::id()));
@@ -3710,6 +3779,9 @@ mod tests {
         assert!(matches!(parse_command("Pair AB12"), Command::Pair("AB12")));
         assert!(matches!(parse_command("pairing is fun"), Command::Chat));
         assert!(matches!(parse_command("/memory"), Command::Memory));
+        assert!(matches!(parse_command("/tasks"), Command::Tasks("")));
+        assert!(matches!(parse_command("/tasks add Renew"), Command::Tasks("add Renew")));
+        assert!(matches!(parse_command("/tasksmith"), Command::Chat));
         assert!(matches!(parse_command("/why"), Command::Why));
         assert!(matches!(parse_command("what's in my memory?"), Command::Chat));
         assert!(matches!(parse_command("/stop"), Command::Stop(true)));

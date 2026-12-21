@@ -17,7 +17,7 @@ doesn’t send anything to an AI. Choose a bot near the top to start a chat.
 On desktop, drag the edge of the sidebar or focus it and use the arrow keys. Enter folds or expands it.
 Right-click a bot or chat to pin it. Press **Ctrl+6** for Today, **Ctrl+0** for Inbox or **Ctrl+K** to find
 a bot, chat or page. On a Mac use Command in place of Ctrl. On a phone, the bottom bar has Today, Chats,
-Inbox, Tasks and More. **Tasks** opens Following, where you can check goals and watches.
+Inbox, Tasks and More. **[Tasks](tasks-and-projects.md)** collects commitments and projects. Select **Following** there to check goals and watches.
 
 ## Bots
 
@@ -189,7 +189,7 @@ that run stops and starts over with your new message added (anything it already 
 A message that arrives while a routine runs there, or with a photo or file, waits instead: typing at once, and after a
 few seconds one note: "Finishing a routine first…" or "Finishing my last reply first…". Its reply follows.
 
-Chat commands: `/memory`, `/why` (what the last reply used: memories, skills, pages), `/routines`, `/new`, `/branch`, `/stop` (a bare "stop" works too while it's writing), `/undo <n>`
+Chat commands: `/tasks` (tasks added in your private chat), `/memory`, `/why` (what the last reply used: memories, skills, pages), `/routines`, `/new`, `/branch`, `/stop` (a bare "stop" works too while it's writing), `/undo <n>`
 (take back something it learned; see [Memory](memory.md#learned-this-week)), and `/<skill>` for each of the bot's
 skills (see [Skills](skills.md)). Everything else is plain language.
 

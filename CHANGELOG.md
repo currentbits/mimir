@@ -4,10 +4,16 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Tasks and projects
+- **Keep commitments in Tasks.** Save a reply, meeting promise or email as a task. Add steps and dependencies,
+  reschedule work and see approaching deadlines on Today. Use `/tasks` in a paired private chat.
+- **Bring bots into a project.** Choose who can answer, keep notes private or share them explicitly, and hand a
+  saved answer to another member. Each project keeps its own history and request budget.
+
 ### Today and navigation
 - **Start on Today.** Open a request, a scheduled routine or the details of a recent reply from one page.
   Running now shows work in progress, including tasks handed to other bots. Stop a supported reply from its row.
-- **Find what needs you.** Inbox separates decisions, problems and suggestions. Tasks opens Following, with
+- **Find what needs you.** Inbox separates decisions, problems and suggestions. In Tasks, choose Following for
   goals, quiet checks and watches. On a phone, use More for settings and the chat’s other sections.
 - **Make room for your work.** Pin a chat or bot, resize the sidebar or fold it to icons. Use the arrow keys
   to move between tabs.

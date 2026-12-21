@@ -618,7 +618,10 @@ pub fn handed_over(db: &crate::db::Db) -> Vec<HandedOver> {
 pub fn hand_over(db: &crate::db::Db, mut h: HandedOver) -> Result<()> {
     let _g = HANDING.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = handed_over(db);
-    h.id = list.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+    // A dismissed reply may still have a task linking to it. Never reassign that link.
+    let last: i64 = db.setting("last_handed_id")?.and_then(|s| s.parse().ok()).unwrap_or(0);
+    h.id = last.max(list.iter().map(|x| x.id).max().unwrap_or(0)) + 1;
+    db.set_setting("last_handed_id", &h.id.to_string())?;
     list.insert(0, h);
     db.set_setting(HANDED, &serde_json::to_string(&list)?)
 }
@@ -956,6 +959,8 @@ mod tests {
         assert_eq!(list.iter().map(|x| (x.id, x.summary.as_str())).collect::<Vec<_>>(), [(2, "wants a contract signed"), (1, "asks you out for coffee")]);
         super::handed_done(&db, 2).unwrap();
         assert_eq!(super::handed_over(&db).len(), 1);
+        super::hand_over(&db, h("another contract")).unwrap();
+        assert_eq!(super::handed_over(&db)[0].id, 3);
     }
 
     #[test]

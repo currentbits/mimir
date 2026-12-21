@@ -92,6 +92,18 @@ scout = q("SELECT id FROM bots WHERE name='Scout'")
 check("bot_create approved: Scout exists", len(scout) == 1, (r, q("SELECT id,name FROM bots")))
 check("bot_create: Scout shows in the bot list", any(b["name"] == "Scout" for b in api("bots")))
 
+# Project team requests have a separate, explicit handoff history. Never pollute the bot's regular conversation.
+before_team = q("SELECT count(*) FROM messages")
+team = api("project_save", {"project": {"name": "Trip", "members": [1, search_id], "budget": 2, "memory": "Private notes"}})
+request = {"id": team["id"], "updated_at": team["updated_at"]}
+first = api("project_ask", {**request, "bot_id": 1, "prompt": "List weekend ideas"})
+second = api("project_ask", {**request, "bot_id": search_id, "parent_id": first["id"], "prompt": "Compare them"})
+history = api("project_history", {"id": team["id"]})
+check("a second member receives the chosen answer", "List weekend ideas" in second["answer"] and second["parent_id"] == first["id"], second)
+check("the handoff stays in project history", history == [first, second] and before_team == q("SELECT count(*) FROM messages"))
+check("project requests spend the shared budget", next(p for p in api("projects") if p["id"] == team["id"])["used"] == 2)
+api("project_save", {"project": {**request, "archived": True}})
+
 # Per-bot threads
 mine = api("messages", {"chatId": 0, "botId": search_id})
 ada = api("messages", {"chatId": 0, "botId": 1})

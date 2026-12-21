@@ -3,6 +3,7 @@
 // `today` command: nothing is made up and nothing asks an AI.
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { invoke } from '../api'
+import type { Task } from '../work'
 import { ago, time } from '../format'
 import { LoadingRows, StateLabel, type Tone } from '../foundation'
 import { INCOGNITO, useLoad } from '../shared'
@@ -18,6 +19,8 @@ import './today.css'
 type TodayData = { upcoming: Routine[]; recent: Run[]; quiet: number; since: number; upcoming_count: number; recent_count: number; chats: Chat[] }
 
 type Props = {
+  active: boolean
+  openTasks: (id?: number) => void
   inbox: Inbox | null | undefined
   inboxError: string | null
   retryInbox: () => void
@@ -167,6 +170,11 @@ export function TodayView(props: Props) {
     return invoke<TodayData>('today', { since: visit.since, until: midnight.getTime() / 1000 })
   }, [visit.since], 30_000)
   const data = today.data
+  // A date-only deadline is a calendar day on the viewer's device. Refresh when a sheet closes.
+  const day = new Date(clock.getTime() - clock.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+  const due = useLoad(() => props.active
+    ? invoke<Pick<Task, 'id' | 'title' | 'due' | 'bot_id'>[]>('tasks_due', { day })
+    : Promise.resolve([]), [props.active, day], 30_000)
 
   const botName = (id: number) => bots.find(b => b.id === id)?.name ?? `Bot ${id}`
   const where = (id: number) => id === INCOGNITO ? 'Incognito chat' : chatName(data?.chats.find(c => c.chat_id === id) ?? { chat_id: id, title: '', memories: 0, channel: 'local' })
@@ -176,7 +184,7 @@ export function TodayView(props: Props) {
   const needCount = needs ? needs.length : null
   const since = data?.since ?? visit.since
 
-  const ids = { needs: useId(), upcoming: useId(), since: useId() }
+  const ids = { tasks: useId(), needs: useId(), upcoming: useId(), since: useId() }
   const jump = (id: string) => {
     const el = document.getElementById(id)
     if (!el) return
@@ -209,7 +217,7 @@ export function TodayView(props: Props) {
   return (
     <div className="today" data-testid="today">
       <header className="today-head">
-        <p className="today-date"><time dateTime={new Date(clock.getTime() - clock.getTimezoneOffset() * 60000).toISOString().slice(0, 10)}>{DATE.format(clock)}</time></p>
+        <p className="today-date"><time dateTime={day}>{DATE.format(clock)}</time></p>
         <h1 className="today-hello" data-testid="today-greeting">{greeting(clock)}</h1>
         <p className="today-summary" aria-live="polite">{summary}</p>
         <div className="today-talk" role="group" aria-label="Start a chat">
@@ -288,6 +296,20 @@ export function TodayView(props: Props) {
           <div className="today-running">
             <RunningNow openChat={openChat} openInbox={openInbox} />
           </div>
+
+          {(!!due.data?.length || due.error) && <Section id={ids.tasks} cls="due" title="Tasks due" count={due.data?.length} testid="today-tasks"
+            action={<button type="button" className="today-link" onClick={() => props.openTasks()}>All tasks<Icon name="chevron" size={13} /></button>}>
+            {due.error ? <Failed error={due.error} retry={due.reload} /> :
+              <Reveal items={due.data ?? []} show={4} noun="task" testid="today-tasks-more" keyOf={t => String(t.id)} render={t => (
+                <button type="button" className="today-item" onClick={() => props.openTasks(t.id)}>
+                  <span className="today-item-main">
+                    <span className="today-item-title">{t.title}</span>
+                    <span className="today-item-desc">{t.due < day ? 'Overdue · ' + t.due : 'Today'}{t.bot_id && ' · ' + botName(t.bot_id)}</span>
+                  </span>
+                  <span className="today-item-go"><Icon name="chevron" size={13} /></span>
+                </button>
+              )} />}
+          </Section>}
 
           <Section id={ids.upcoming} cls="upcoming" title="Coming up" note="Later today" count={data?.upcoming_count} testid="today-upcoming">
             {!data ? today.error ? <Failed error={today.error} retry={today.reload} /> : <LoadingRows label="Loading what’s coming up" />

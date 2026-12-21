@@ -15,7 +15,7 @@ For contributors: how the pieces fit together.
 
 | Module | Does |
 |---|---|
-| `db/` | SQLite (one file): memories with FTS5 search and versions, bots, chats, messages (FTS5 too, for `chat_search`), routines, runs, tool calls, approvals, rules, suggestions, skills (versions, uses, proposals by kind), meetings. `mod.rs` holds `Db`, opening and migrations; each area (`memory.rs`, `chats.rs`, `routines.rs`…) has its own `impl Db` block |
+| `db/` | SQLite (one file): memories with FTS5 search and versions, bots, chats, messages (FTS5 too, for `chat_search`), routines, runs, tasks, projects and team replies, tool calls, approvals, rules, suggestions, skills (versions, uses, proposals by kind), meetings. `mod.rs` holds `Db`, opening and migrations; each area (`memory.rs`, `chats.rs`, `routines.rs`…) has its own `impl Db` block |
 | `host` | `Host::call(cmd, args)`: every command the UI sends; starts and stops each bot's runtime; the secret store |
 | `runtime` | Per-bot channel listeners (Telegram, Slack, Discord, Signal, WhatsApp, iMessage), the 30 s routine scheduler, approval cards, the daily digest |
 | `telegram`, `slack`, `discord`, `signal`, `whatsapp`, `imessage` | The messaging apps (outbound connections, streaming replies; WhatsApp's messages come in on the server's `/whatsapp` webhook; iMessage polls this Mac's `chat.db` and sends with AppleScript) |
