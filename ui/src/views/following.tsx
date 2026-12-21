@@ -6,6 +6,7 @@ import { invoke } from '../api'
 import { ago, ahead, fullTime } from '../format'
 import { Avatar, Empty, Icon, tell } from '../ui'
 import { Bots, useLoad } from '../shared'
+import { LoadingRows, StateLabel } from '../foundation'
 import type { Goal, Routine, Tab } from '../types'
 
 type Next = { at: number; routine_id: number; text: string; followup: boolean }
@@ -29,11 +30,21 @@ function standing(f: Followed): string {
   return f.next ? `Checks again ${ahead(f.next.at)}` : 'Working on it, nothing booked'
 }
 
+/** Who a goal is waiting on, as a state label: the one thing to scan the list for is "waiting on you". */
+function stateOf(f: Followed): ['running' | 'waiting' | 'blocked' | 'neutral', string] {
+  const g = f.goal
+  if (g.status === 'review') return ['waiting', 'Your review']
+  if (g.status === 'blocked' || f.waiting_on === 'you') return ['waiting', 'Waiting on you']
+  if (f.waiting_on === 'budget') return ['blocked', 'Out of budget']
+  if (g.status === 'paused' || f.waiting_on === 'paused') return ['neutral', 'Paused']
+  return ['running', f.next ? 'On it' : 'Working']
+}
+
 /** What was done for a chat's goal, oldest first, with who's waiting and what's next. */
 export function GoalTimeline({ chatId }: { chatId: number }) {
   const botOf = useContext(Bots)
   const t = useLoad(() => invoke<Timeline>('goal_timeline', { chatId }), [chatId], 15000)
-  if (!t.data) return t.error ? <p className="error">{t.error}</p> : null
+  if (!t.data) return t.error ? <p className="error">{t.error}</p> : <LoadingRows label="Loading the timeline" />
   const { events, next, turns } = t.data
   return (
     <div className="goal-tl">
@@ -63,14 +74,14 @@ export function FollowingView({ tab, openChat }: { tab: 'following' | 'finished'
   const botOf = useContext(Bots)
   const data = useLoad(() => invoke<Following>('following'), [], 15000)
   const [open, setOpen] = useState<number | null>(null)
-  if (!data.data) return data.error ? <p className="error">{data.error}</p> : null
+  if (!data.data) return data.error ? <p className="error">{data.error}</p> : <LoadingRows label={tab === 'finished' ? 'Loading what was finished' : 'Loading what your bots follow'} />
   const { goals, watches, finished } = data.data
   // Pausing or resuming a watch: the same change as its switch in the chat's Routines.
   const pause = (r: Routine) => invoke('update_routine', { chatId: r.chat_id, id: r.id, cron: r.cron, prompt: r.prompt, quiet: r.quiet, paused: !r.paused, ends: null })
     .then(data.reload, e => tell(`Couldn't ${r.paused ? 'resume' : 'pause'} it: ${e}`))
   const timeline = (chat: number) => open === chat && <div className="inbox-row-more"><GoalTimeline chatId={chat} /></div>
   const timelineBtn = (chat: number) => (
-    <button className="btn btn-sm" aria-expanded={open === chat} onClick={() => setOpen(open === chat ? null : chat)}>{open === chat ? 'Hide' : 'Timeline'}</button>
+    <button className="btn btn-sm" aria-expanded={open === chat} aria-label={open === chat ? 'Hide the timeline' : 'Show the timeline'} onClick={() => setOpen(open === chat ? null : chat)}>{open === chat ? 'Hide' : 'Timeline'}</button>
   )
   if (tab === 'finished') return finished.length ? (
     <div className="group">{finished.map(({ goal: g, last }) => {
@@ -80,10 +91,10 @@ export function FollowingView({ tab, openChat }: { tab: 'following' | 'finished'
           <div className="inbox-row">
             <Avatar id={b.id} name={b.name} size={28} still />
             <div className="inbox-main">
-              <div className="inbox-title">{g.text}</div>
+              <div className="inbox-title"><StateLabel tone="done">Done</StateLabel> {g.text}</div>
               <div className="inbox-desc">{b.name} · done {ago(g.done_at ?? g.updated_at)}{g.evidence ? ` · closed on: ${g.evidence.split('\n').join('; ')}` : last.line ? ` · ${cut(last.line)}` : ' · marked done by you'}</div>
             </div>
-            <div className="row-ctl">{timelineBtn(g.chat_id)}<button className="btn btn-sm btn-ghost" onClick={() => openChat(g.chat_id, 'chat')}>Open the chat</button></div>
+            <div className="row-ctl">{timelineBtn(g.chat_id)}<button className="btn btn-sm btn-ghost" aria-label={`Open the chat for “${cut(g.text, 60)}”`} onClick={() => openChat(g.chat_id, 'chat')}>Open the chat</button></div>
           </div>
           {timeline(g.chat_id)}
         </div>
@@ -96,19 +107,19 @@ export function FollowingView({ tab, openChat }: { tab: 'following' | 'finished'
   return (
     <>
       {goals.length > 0 && <>
-        <div className="section-title" style={{ marginTop: 0 }}><h2>Goals</h2><span className="count">{goals.length}</span></div>
+        <div className="section-title" style={{ marginTop: 0 }}><h2>Goals</h2><span className="count">{goals.length}<span className="inbox-sr"> {goals.length === 1 ? 'goal' : 'goals'}</span></span></div>
         <div className="group">{goals.map(f => {
-          const g = f.goal, b = botOf(g.bot_id)
+          const g = f.goal, b = botOf(g.bot_id), [tone, state] = stateOf(f)
           return (
             <div key={g.id} className="follow-item">
               <div className="inbox-row">
                 <Avatar id={b.id} name={b.name} size={28} still />
                 <div className="inbox-main">
-                  <div className="inbox-title">{g.text}</div>
+                  <div className="inbox-title"><StateLabel tone={tone}>{state}</StateLabel> {g.text}</div>
                   <div className={'inbox-desc' + (f.waiting_on === 'you' ? ' waiting-you' : '')}>{b.name} · {standing(f)}</div>
                   {f.last.line && <div className="inbox-desc">Last: {cut(f.last.line, 140)} · {ago(f.last.at)}</div>}
                 </div>
-                <div className="row-ctl">{timelineBtn(g.chat_id)}<button className="btn btn-sm btn-ghost" onClick={() => openChat(g.chat_id, 'chat')}>Open the chat</button></div>
+                <div className="row-ctl">{timelineBtn(g.chat_id)}<button className="btn btn-sm btn-ghost" aria-label={`Open the chat for “${cut(g.text, 60)}”`} onClick={() => openChat(g.chat_id, 'chat')}>Open the chat</button></div>
               </div>
               {timeline(g.chat_id)}
             </div>
@@ -116,14 +127,14 @@ export function FollowingView({ tab, openChat }: { tab: 'following' | 'finished'
         })}</div>
       </>}
       {watches.length > 0 && <>
-        <div className="section-title"><h2>Watching</h2><span className="count">{watches.length}</span></div>
+        <div className="section-title"><h2>Watching</h2><span className="count">{watches.length}<span className="inbox-sr"> {watches.length === 1 ? 'watch' : 'watches'}</span></span></div>
         <div className="group">{watches.map(({ routine: r, last }) => {
           const b = botOf(r.bot_id)
           return (
             <div key={r.id} className="inbox-row">
               <Avatar id={b.id} name={b.name} size={28} still />
               <div className="inbox-main">
-                <div className="inbox-title">{cut(r.prompt)}</div>
+                <div className="inbox-title"><StateLabel tone={r.paused ? 'neutral' : 'running'}>{r.paused ? 'Paused' : 'Watching'}</StateLabel> {cut(r.prompt)}</div>
                 <div className="inbox-desc">{b.name} · {last ? `${last.said}${last.told ? ' (told you)' : ''} · ${ago(last.at)}` : 'Hasn’t looked yet'} · {r.paused ? 'Paused' : r.goal_held ? 'Waits with its goal' : `Next ${fullTime(r.next_fire)}`}</div>
               </div>
               <div className="row-ctl">

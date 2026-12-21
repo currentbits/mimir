@@ -1229,10 +1229,20 @@ impl Core {
             let own = Arc::ptr_eq(&provider, &core.provider);
             let kind = provider.kind();
             let asked = text.clone();
-            let task = tokio::spawn(async move { turn(&provider, &ctx, Trigger::Message(&asked)).await });
+            let (task, watch) = crate::live::spawn_reply(async move { turn(&provider, &ctx, Trigger::Message(&asked)).await });
+            let tid = task.id();
             TURNS.lock().unwrap().insert((core.bot, chat), task.abort_handle());
             let out = task.await;
-            TURNS.lock().unwrap().remove(&(core.bot, chat));
+            // Only this reply's own entry: never a newer one's.
+            {
+                let mut turns = TURNS.lock().unwrap();
+                if turns.get(&(core.bot, chat)).is_some_and(|h| h.id() == tid) {
+                    turns.remove(&(core.bot, chat));
+                }
+            }
+            // Whether it was cut off before its reply was saved, and the runs it left unfinished: exactly these are
+            // closed as stopped. Already known: its task has ended.
+            let end = watch.ended().await;
             if let Some(t) = typing {
                 t.abort();
             }
@@ -1256,7 +1266,15 @@ impl Core {
                 }
                 Ok(Err(e)) => crate::friendly_error(&format!("{e:#}")),
                 Err(e) if !e.is_cancelled() => crate::friendly_error(&e.to_string()),
-                // /stop: keep what was asked and written so far, like Stop in the app.
+                // /stop: keep what was asked and written so far, like Stop in the app. Once: not if its reply was
+                // already saved when the cut took effect (then that saved reply is what it says).
+                Err(_) if !end.stopped => core
+                    .db
+                    .recent(core.bot, conv, 1)
+                    .ok()
+                    .and_then(|m| m.into_iter().next())
+                    .filter(|(role, _)| role == "assistant")
+                    .map_or_else(|| tr("_Stopped._").to_string(), |(_, t)| t),
                 Err(_) => {
                     let partial = crate::live::get(core.bot, chat).unwrap_or_default();
                     let steered = crate::live::steered(core.bot, chat);
@@ -1264,7 +1282,7 @@ impl Core {
                     let note = if partial.trim().is_empty() { tr("_Stopped before replying._").to_string() } else { format!("{}\n\n{}", partial.trim_end(), tr("_Stopped._")) };
                     let logged = core
                         .db
-                        .run_stop(core.bot, chat, &text)
+                        .run_stop_runs(core.bot, chat, &text, &end.cut)
                         .and_then(|_| std::iter::once(&text).chain(&steered).try_for_each(|t| core.db.log(core.bot, conv, "user", t, None)))
                         .and_then(|_| core.db.log(core.bot, conv, "assistant", &note, None));
                     if let Err(e) = logged {

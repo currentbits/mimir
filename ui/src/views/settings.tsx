@@ -7,6 +7,7 @@ import { SignInChatGPT, SignInGrok, ConnectOpenRouter, SignInBrowser } from './a
 import { useLoad, Bots, SECRETS_AT, LOCAL } from '../shared'
 import type { Bot, ComputerStatus, Chat, Account, ToolServer, Grant, Preview } from '../types'
 import { DIRECTORY, type Listed } from '../directory'
+import './forms.css'
 
 type VaultEntry = { name: string; domains: string[]; bot?: number; totp?: boolean }
 
@@ -61,6 +62,13 @@ function useSettingsFilter(q: string) {
         g.hidden = !any
         if (any) shown++
       }
+      // A section's less-used groups sit behind "More … settings": a search opens the ones it finds something in
+      // (they stay open after), and hides the rest. With no search, each keeps however you left it.
+      for (const d of root.querySelectorAll<HTMLDetailsElement>('details.set-more')) {
+        const found = [...d.querySelectorAll<HTMLElement>('section.group-wrap')].some(g => !g.hidden)
+        d.hidden = !!words.length && !found
+        if (words.length && found && !d.open) d.open = true
+      }
       setNone(words.length > 0 && shown === 0)
     }
     apply()
@@ -70,6 +78,20 @@ function useSettingsFilter(q: string) {
     return () => mo.disconnect()
   }, [q])
   return { ref, none }
+}
+
+/** A section's less-used groups, folded under one line that names them; a search opens it when it finds something inside. */
+function MoreSettings({ section, names, children }: { section: string; names: string[]; children: ReactNode }) {
+  return (
+    <details className="set-more">
+      <summary>
+        <Icon name="chevron" size={14} />
+        <span className="set-more-title">More {section} settings</span>
+        <span className="set-more-list">{names.join(' · ')}</span>
+      </summary>
+      {children}
+    </details>
+  )
 }
 
 /** The left-hand nav of Settings: where each run of groups starts. */
@@ -131,20 +153,26 @@ export function SettingsView({ onComputer, find = '' }: { onComputer: () => void
         {inDesktop && <UpdateSettings />}
         <DigestSettings />
         <MainBotSettings />
-        <DecisionsSettings />
-        <LanguageSettings />
         <LimitsSettings />
+        <MoreSettings section="general" names={['Decisions', 'Language']}>
+          <DecisionsSettings />
+          <LanguageSettings />
+        </MoreSettings>
         </div>
         <div className="set-cat" data-cat="ai">
         <ApiKeySettings />
         <WebSearchSettings />
-        <ScanSettings />
+        <MoreSettings section="AI" names={['Scanned PDFs']}>
+          <ScanSettings />
+        </MoreSettings>
         </div>
         <div className="set-cat" data-cat="accounts">
         <EmailSettings />
         <CalendarSettings />
         <KnowMeSettings />
-        <MemoryFolderSettings />
+        <MoreSettings section="account" names={['Memory folder']}>
+          <MemoryFolderSettings />
+        </MoreSettings>
         </div>
         <div className="set-cat" data-cat="tools">
         <ComputerSettings onChange={() => { onComputer(); toolsChanged() }} />
@@ -153,13 +181,17 @@ export function SettingsView({ onComputer, find = '' }: { onComputer: () => void
         </div>
         <div className="set-cat" data-cat="permissions">
         <PermissionSettings key={tools} />
-        <WebhooksOutSettings />
+        <MoreSettings section="permission" names={['Webhooks out']}>
+          <WebhooksOutSettings />
+        </MoreSettings>
         </div>
         <div className="set-cat" data-cat="data">
-        <ExportFolders />
         <DataSettings />
-        {(!inDesktop || remoteServer()) && <ChatApiSettings />}
         <ServerSettings />
+        <MoreSettings section="data" names={['Export folders', ...(!inDesktop || remoteServer() ? ['Chat API'] : [])]}>
+          <ExportFolders />
+          {(!inDesktop || remoteServer()) && <ChatApiSettings />}
+        </MoreSettings>
         </div>
         </div>
       </div>

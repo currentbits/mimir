@@ -27,6 +27,7 @@ mod runs;
 mod settings;
 mod skills;
 mod suggestions;
+mod today;
 
 pub use approvals::*;
 pub use bots::*;
@@ -1328,6 +1329,75 @@ mod tests {
         assert!(d.child_runs(child).unwrap().is_empty());
         assert_eq!(d.messages(0, 5).unwrap().last().unwrap().run_id, Some(parent), "a reply carries its run");
         assert_eq!(d.runs(Some(0), 10).unwrap().len(), 2, "the run log still lists both");
+    }
+
+    #[tokio::test]
+    async fn stopping_a_reply_stops_the_helpers_it_asked_and_their_waiting_asks() {
+        // A CLI-backed reply calls ask_bot: the helper runs (and asks) inside the MCP subprocess, so the host's
+        // live::ReplyEnd.cut holds only the reply. The persisted parent_run link is what ties the helper to it.
+        let d = db();
+        // Keep this test's run ids separate in the process-wide live task registry.
+        d.c().execute("INSERT INTO runs(id, bot_id, chat_id, trigger, provider, started_at, ended_at, status) VALUES (930000, 0, 0, 'message', 'test', 0, 0, 'ok')", []).unwrap();
+        let (bot, chat, helper, other) = (1, 7, 2, 3);
+        let reply = d.run_start(bot, chat, "message", None, "test").unwrap();
+        let child = d.run_start(helper, 0, "delegated", None, "test").unwrap();
+        d.run_set_parent(child, reply).unwrap();
+        // The helper asked another bot in turn: still the stopped reply's work.
+        let grandchild = d.run_start(other, 0, "delegated", None, "test").unwrap();
+        d.run_set_parent(grandchild, child).unwrap();
+        // The helper's asks show on the original bot's card in the original chat, noted with the helper's run.
+        let child_ask = d.approval_for_run(bot, chat, "email_send", "Email the club", 600, "rule", None, Some(child)).unwrap();
+        let grandchild_ask = d.approval_for_run(bot, chat, "web_fetch", "Open court.example", 600, "rule", None, Some(grandchild)).unwrap();
+        let reply_ask = d.approval_for_run(bot, chat, "calendar_add", "Book Thursday", 600, "rule", None, Some(reply)).unwrap();
+        // A parked ask under the helper waits in Needs you after the run ends: it stays.
+        let parked = d.approval_for_run(bot, chat, "email_send", "Email later", 600, "rule", None, Some(child)).unwrap();
+        d.approval_park(parked, "{}", false).unwrap();
+
+        // Unrelated work goes on: a routine in the same chat, a helper another reply asked, and what they wait on.
+        let routine = d.run_start(bot, chat, "routine", None, "test").unwrap();
+        let routine_ask = d.approval_for_run(bot, chat, "web_search", "Search news", 600, "rule", None, Some(routine)).unwrap();
+        let elsewhere = d.run_start(bot, chat + 1, "message", None, "test").unwrap();
+        let their_helper = d.run_start(helper, 0, "delegated", None, "test").unwrap();
+        d.run_set_parent(their_helper, elsewhere).unwrap();
+        let their_ask = d.approval_for_run(bot, chat + 1, "email_send", "Email the dentist", 600, "rule", None, Some(their_helper)).unwrap();
+
+        // A helper asked to work in the background has its own live task despite the same parent.
+        let later = d.run_start(helper, 0, "delegated", None, "test").unwrap();
+        d.run_set_parent(later, reply).unwrap();
+        let later_ask = d.approval_for_run(bot, chat, "web_search", "Find a coach", 600, "rule", None, Some(later)).unwrap();
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let background = tokio::spawn(async move {
+            let _guard = crate::live::run_begin(later, false);
+            ready.send(()).unwrap();
+            std::future::pending::<()>().await
+        });
+        started.await.unwrap();
+        d.run_stop_runs(bot, chat, "Find me a padel court", &[reply]).unwrap();
+        background.abort();
+        assert!(background.await.unwrap_err().is_cancelled());
+
+        // The subprocess can still return a result after seeing the denial.
+        d.run_finish(child, Ok(&Usage::default())).unwrap();
+        d.run_finish(grandchild, Err("denied")).unwrap();
+        let runs = d.runs(None, 20).unwrap();
+        let run = |id| runs.iter().find(|r| r.id == id).unwrap();
+        let ask_status = |id| d.approval(id).unwrap().unwrap().status;
+        for (r, who) in [(reply, "the reply"), (child, "its helper"), (grandchild, "the helper's helper")] {
+            assert_eq!(run(r).status, "error", "{who} is stopped");
+            assert_eq!(run(r).error.as_deref(), Some("Stopped by you"));
+            assert!(d.run_where(r).unwrap().is_none(), "{who} no longer runs");
+        }
+        for (a, what) in [(reply_ask, "the reply's ask"), (child_ask, "the helper's ask"), (grandchild_ask, "the helper's helper's ask")] {
+            assert_eq!(ask_status(a), "denied", "{what} isn't left pending after Stop");
+        }
+        assert!(d.run_waiting(child).unwrap().is_empty() && d.run_waiting(grandchild).unwrap().is_empty());
+        assert_eq!(ask_status(parked), "pending", "a parked ask stays in Needs you");
+        for (r, who) in [(later, "the background task"), (routine, "the routine in the same chat"), (elsewhere, "another reply"), (their_helper, "another reply's helper")] {
+            assert_eq!(run(r).status, "running", "{who} goes on");
+        }
+        assert_eq!(ask_status(later_ask), "pending", "the background helper's ask stays");
+        assert_eq!(ask_status(routine_ask), "pending", "the routine's ask stays");
+        assert_eq!(ask_status(their_ask), "pending", "another reply's helper's ask stays");
     }
 
     #[test]

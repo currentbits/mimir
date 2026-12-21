@@ -1,0 +1,121 @@
+//! Today is a read of the schedule and run log. In particular, never call due() or paused() here:
+//! both do maintenance that belongs to the scheduler.
+use super::*;
+
+const LIMIT: usize = 24;
+const DAY: i64 = 86_400;
+pub(super) const OWN_CHATS: &str = "(chat_id = 0 OR chat_id IN (SELECT chat_id FROM chats WHERE guest = 0 AND chat_id != ?1))";
+
+#[derive(Serialize)]
+pub(crate) struct Today {
+    upcoming: Vec<Routine>,
+    upcoming_count: usize,
+    recent: Vec<Run>,
+    recent_count: i64,
+    quiet: i64,
+    chats: Vec<Chat>,
+    since: i64,
+}
+
+impl Db {
+    pub(crate) fn today(&self, since: Option<i64>, until: Option<i64>) -> Result<Today> {
+        let t = now();
+        // Midnight on the viewer's device can differ from midnight on a self-hosted server.
+        self.today_at(t, since.unwrap_or(t - DAY).clamp(t - 7 * DAY, t), until.unwrap_or_else(routines::midnight).clamp(t, t + 26 * 3600))
+    }
+
+    fn today_at(&self, t: i64, since: i64, until: i64) -> Result<Today> {
+        let mut upcoming = if self.away().is_some() {
+            vec![]
+        } else {
+            self.routines_where(
+                &format!("{OWN_CHATS} AND paused = 0 AND next_fire >= ?2 AND next_fire < ?3 AND (ends = 0 OR next_fire <= ends)
+                    AND NOT EXISTS (SELECT 1 FROM settings WHERE key IN ('pause:all', 'pause:' || routines.bot_id)
+                        AND (value = '0' OR CAST(value AS INTEGER) > routines.next_fire))"),
+                [crate::INCOGNITO_CHAT, t, until],
+            )?
+        };
+        let holds = self.holds(t)?;
+        upcoming.retain(|r| !r.goal_held && !holds.iter().any(|(key, bot, routine, hold)| {
+            *bot == r.bot_id && !key.starts_with("hold:person:") && routine.is_none_or(|id| id == r.id) && hold.until > r.next_fire
+        }));
+        upcoming.sort_by_key(|r| (r.next_fire, r.id));
+        let upcoming_count = upcoming.len();
+        upcoming.truncate(LIMIT);
+
+        // Only visible outcomes. Failures already have their own place in Needs your attention.
+        let filter = format!("{OWN_CHATS} AND person IS NULL AND ended_at > ?2 AND ended_at <= ?3 AND trigger IN ('message','routine','reported','delegated')");
+        let args = [crate::INCOGNITO_CHAT, since, t];
+        let (recent_count, quiet) = self.c().query_row(
+            &format!("SELECT count(*) FILTER (WHERE status='ok'), count(*) FILTER (WHERE status='unchanged') FROM runs WHERE {filter}"),
+            args,
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut recent = self.query_runs(&format!("{filter} AND status='ok' ORDER BY ended_at DESC, id DESC LIMIT {LIMIT}"), args)?;
+        // The full reply is available in Activity.
+        for r in &mut recent {
+            r.reply = r.reply.as_deref().map(|s| crate::tools::truncate(s, 400));
+        }
+        let chats = self.chats()?.into_iter().filter(|c| !c.guest && c.chat_id != crate::INCOGNITO_CHAT).collect();
+        Ok(Today { upcoming, upcoming_count, recent, recent_count, quiet, chats, since })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn today_is_a_read_only_bounded_schedule_and_recap() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("mimir-today-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path)?;
+        let t = now() + 100;
+        db.pair(12, "My chat")?;
+        db.pair(13, "Guest")?;
+        db.chat_set_guest(13, true)?;
+        let add = |bot, chat, offset| db.routine_once(bot, chat, t + offset, "remind me", false);
+        let later = add(1, 0, 60)?;
+        let first = add(1, 12, 0)?;
+        add(1, 0, 120)?;
+        add(1, 0, -1)?;
+        add(1, 13, 30)?;
+        add(1, crate::INCOGNITO_CHAT, 30)?;
+        add(1, 14, 30)?;
+        add(2, 0, 40)?;
+        db.pause_set(Some(2), 0)?;
+        db.pause_set(Some(1), t - 10)?;
+        let held = add(1, 0, 35)?;
+        db.hold_set(&format!("hold:routine:{}", held.id), &Hold { until: t + 60, why: "limit".into(), waive: None })?;
+        let paused = add(1, 0, 50)?;
+        db.c().execute("UPDATE routines SET paused=1 WHERE id=?1", [paused.id])?;
+        let finished = |chat, trigger, status, end| -> Result<i64> {
+            let id = db.run_start(1, chat, trigger, None, "test")?;
+            db.c().execute("UPDATE runs SET status=?2, ended_at=?3 WHERE id=?1", params![id, status, end])?;
+            Ok(id)
+        };
+        let latest = finished(12, "message", "ok", t)?;
+        finished(0, "routine", "unchanged", t - 5)?;
+        finished(0, "catch_up", "ok", t)?;
+        finished(0, "message", "ok", t - 60)?;
+        finished(0, "routine", "error", t)?;
+        for chat in [13, 14, crate::INCOGNITO_CHAT] {
+            finished(chat, "message", "ok", t)?;
+        }
+        let view = db.today_at(t, t - 60, t + 120)?;
+        assert_eq!(view.upcoming.iter().map(|r| r.id).collect::<Vec<_>>(), [first.id, later.id]);
+        assert_eq!((view.recent_count, view.quiet), (1, 1));
+        assert_eq!(view.recent[0].id, latest);
+        assert!(view.chats.iter().all(|c| !c.guest));
+        assert_eq!(db.setting("pause:1")?, Some((t - 10).to_string()), "viewing must not resume a bot");
+        for _ in 0..201 {
+            finished(12, "message", "ok", t)?;
+        }
+        let view = db.today_at(t, t - 60, t + 120)?;
+        assert_eq!((view.recent.len(), view.recent_count), (LIMIT, 202));
+        assert!(db.activity(12, Some(latest))?.iter().any(|r| r.id == latest));
+        assert!(!db.activity(0, Some(latest))?.iter().any(|r| r.id == latest));
+        assert!(db.today(Some(0), None)?.since >= t - 100 - 7 * DAY);
+        Ok(())
+    }
+}

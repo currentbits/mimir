@@ -5,6 +5,8 @@ You message (or talk to) them in Telegram, Slack, Discord, Signal or the desktop
 schedule, use your email, calendar and the web, and ask before they act. Mimir has no AI and no servers of its own.
 Website: [heymimir.app](https://heymimir.app).
 
+- **Today.** See what needs a decision, what your bots are doing now, what’s scheduled and what finished while
+  you were away. Opening the page uses no AI calls.
 - **Bots that know you, and learn.** They remember facts, preferences and tasks (shared by all your bots or kept for
   one, plus a household everyone shares; all visible and correctable), search your earlier conversations, and learn
   skills: from tasks that went well, from your corrections, when you say "save that as a skill", from a link or

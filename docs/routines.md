@@ -4,6 +4,8 @@ A routine is a task a bot runs on a schedule: "every weekday at 7:30, brief me o
 review my week". Ask in plain words and the bot creates it (`routine_create`), or add one in the **Routines** tab with a
 schedule picker. For daily, weekday, weekly, hourly and custom clock schedules, the editor shows up to three upcoming
 runs in your time zone, stopping at the **Until** date. On a self-hosted server, the schedule uses the server's clock.
+Start with the task, timing and delivery. Open **Advanced options** for quiet checks, conditions and an
+end date. **In short** describes the current choices before you save.
 You can edit or pause a routine without losing it. If a setting is invalid, the whole form stays unsaved.
 A routine a bot creates runs at most every 15 minutes, its prompt is up to 1,000 characters, and a chat holds at
 most 25 of them (routines you add yourself aren't limited).
@@ -372,7 +374,8 @@ routine's "come through right away if" rule (above).
 
 ## Needs you
 
-The first item in the sidebar collects what's waiting on you: approvals, runs that didn't work (in plain words, with a
+Open **Inbox → Needs you** to see decisions, problems and suggestions. Live requests appear in order of
+expiry before requests a routine left for later. The sections collect approvals, runs that didn't work (in plain words, with a
 fix button: "Couldn't reach the AI. Is it running?" → *Check the AI account*), bots that can't connect (a rejected
 token, an AI account that's signed out; the bot's chat says so too, with a way to its settings), approvals nobody
 answered in time, memory suggestions, and [goals](#goals) that are over their budget or blocked on you.
@@ -381,8 +384,8 @@ A suggestion appears when you've allowed the same plain ask five times in 30 day
 sets that tool (or that tool on that site) to Allow for every bot, after saying so; it still asks after outside
 content. **Keep asking** dismisses it. For one bot or one task instead, use *Allow for…* on its next card.
 
-**Following and Finished.** Two more tabs at the top of Needs you answer "what changed while I was away?" across every
-bot, without opening each chat (the sidebar's count stays what needs you):
+**Following and Finished.** Two more tabs at the top of Inbox answer "what changed while I was away?" across every
+bot, without opening each chat (the sidebar counts decisions and problems separately):
 
 - **Following:** every goal still on, with its bot, who it's waiting on ("Waiting on you", "Ready for your review",
   "Checks again tomorrow at 9:00"), the last thing done for it and when; and every quiet check and watch, with what

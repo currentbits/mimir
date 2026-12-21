@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { inDesktop, invoke, remoteServer } from '../api'
 import { ahead, fullDay, fullTime, IDLE, schedule, tok, untilText, usd } from '../format'
 import { ask, Avatar, Empty, Icon, Switch } from '../ui'
@@ -6,6 +6,7 @@ import { RulePreview } from './whynow'
 import { Menu, Paused, pausedText } from './chat'
 import { RUN_DOT, skillSlug, useLoad, Bots, when, RehearsalResult } from '../shared'
 import type { Run, Delivery, Bot, Skill, Routine, Rehearsed } from '../types'
+import './forms.css'
 
 /** A routine's last 30 days and its last runs, newest first. */
 type RoutineStats = { id: number; runs: number; tokens: number; cost_usd: number | null; failed: number; missed: number; unchanged?: number; ignored?: string[]; last: { status: Run['status']; at: number; tokens: number }[] }
@@ -113,6 +114,57 @@ function NextRuns({ cron, ends }: { cron: string; ends: number }) {
   </div>
 }
 
+const DELIVERY_SAYS: Record<Delivery, string> = {
+  now: 'messages you right away',
+  digest: 'adds it to your daily digest',
+  card: 'rewrites a card pinned at the top of the chat',
+  log: 'only logs it in Activity',
+}
+
+const clip = (t: string, n = 90) => { const s = t.trim().replace(/\s+/g, ' '); return s.length > n ? s.slice(0, n - 1) + '…' : s }
+const hostOf = (watch: string) => { if (watch === 'mail') return 'new mail'; try { return new URL(watch).host } catch { return watch } }
+
+/** Why the routine can't be saved yet, in a few words; '' when it can. */
+function missing(d: RoutineDraft, cron: string, valid: boolean): string {
+  if (!d.prompt.trim()) return 'Say what it should do.'
+  if (valid) return ''
+  const w = d.when
+  return w.mode === 'once' ? (w.dateTime ? 'Choose a future time before 2100.' : 'Choose when it runs.')
+    : w.mode === 'calendar' ? 'Say how many minutes before.'
+    : w.mode === 'mail' ? 'Say which email to wait for.'
+    : w.mode === 'slack' ? 'Say which Slack message to wait for.'
+    : w.mode === 'custom' && !cron.trim() ? 'Enter a schedule.' : 'Finish the schedule.'
+}
+
+/** The routine as it stands, in plain words: only what saving it would really do. */
+function Summary({ draft, cron, bot, at, problem }: { draft: RoutineDraft; cron: string; bot?: string; at: number | null; problem: string }) {
+  const w = draft.when
+  const timing = w.mode === 'once' ? (at && !Number.isNaN(at) ? `Once, ${fullTime(at / 1000)}` : 'Once, at a time you choose')
+    : !cron.trim() ? (w.mode === 'mail' ? 'When a matching email arrives' : w.mode === 'slack' ? 'On a matching Slack message' : 'On a schedule you haven’t finished')
+    : schedule(cron)
+  const first = firstMatch(draft)
+  const lines: ReactNode[] = [
+    <><b>{timing}</b>{first && ', for the first match only'}{bot && <>, {bot}</>} {draft.prompt.trim()
+      ? <>will {draft.prompt.trim().startsWith('/') ? 'run the skill' : 'do'} <q>{clip(draft.prompt)}</q>{/[.!?…]$/.test(clip(draft.prompt)) ? '' : '.'}</> : 'will do what you describe above.'}</>,
+    draft.quiet
+      ? <>It’s a quiet check: read-only and silent unless something needs your attention; then it {DELIVERY_SAYS[draft.delivery]}.</>
+      : <>When it runs, it {DELIVERY_SAYS[draft.delivery]}.</>,
+  ]
+  if (draft.quiet && draft.watch.trim()) lines.push(<>It looks at {hostOf(draft.watch.trim())} first, and the AI runs only when that changed.</>)
+  if (draft.onlyWhen.trim()) lines.push(<>It stays silent unless {clip(draft.onlyWhen, 120)}.</>)
+  if (draft.urgent.trim() && (draft.delivery === 'digest' || draft.delivery === 'log')) lines.push(<>It comes through right away if {clip(draft.urgent, 120)}.</>)
+  else if (draft.urgent.trim()) lines.push(<>During quiet hours, it still comes through if {clip(draft.urgent, 120)}.</>)
+  if (once(draft)) lines.push(<>Then it’s gone.</>)
+  else if (draft.until) lines.push(<>Its last run is on or before {untilText(endOf(draft.until))}; then it’s gone.</>)
+  return (
+    <section className="rf-summary" aria-label="Summary">
+      <h3>In short</h3>
+      {lines.map((l, i) => <p key={i}>{l}</p>)}
+      {problem && <p className="rf-missing">{problem}</p>}
+    </section>
+  )
+}
+
 function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills = [] }: {
   draft: RoutineDraft; setDraft: (d: RoutineDraft) => void; bots: Bot[]; onCancel: () => void; onSave: () => Promise<unknown>; inline?: Routine; skills?: Skill[]
 }) {
@@ -131,12 +183,21 @@ function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills =
   const at = w.mode === 'once' ? new Date(w.dateTime).getTime() : null
   const valid = at === null ? !!cron.trim() : at > now && at < IDLE * 1000
   const preview = cron.trim() && ['daily', 'weekdays', 'weekly', 'hours', 'custom'].includes(w.mode)
+  const problem = missing(draft, cron, valid)
   const save = async () => {
     if (saving || !valid || !draft.prompt.trim()) return
     setSaving(true)
     setError('')
     try { await onSave() } catch (e) { setError(String(e)) } finally { setSaving(false) }
   }
+  // The less-used options start open when the routine already uses one (a quiet check, a condition, an end date).
+  const [advanced, setAdvanced] = useState(() => draft.quiet || !!draft.onlyWhen || !!draft.urgent || !!draft.until)
+  const set = [
+    draft.quiet && (draft.watch.trim() ? `Quiet, watching ${hostOf(draft.watch.trim())}` : 'Quiet'),
+    draft.onlyWhen.trim() && 'Only when…',
+    draft.urgent.trim() && 'Urgent if…',
+    !once(draft) && draft.until && `Until ${untilText(endOf(draft.until))}`,
+  ].filter(Boolean) as string[]
   // The data a page loaded while you were in control of the bots' computer: a check can watch that instead.
   const [found, setFound] = useState<{ page: string; bot?: number; offers: { url: string; holds: string }[] }>({ page: '', offers: [] })
   const page = draft.quiet && /^https?:\/\//.test(draft.watch.trim()) ? draft.watch.trim() : ''
@@ -147,19 +208,34 @@ function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills =
     invoke<{ url: string; holds: string }[]>('watch_offer', { botId: draft.botId, url: page }).then(o => { if (live) setFound({ page, bot: draft.botId, offers: o }) }, () => {})
     return () => { live = false }
   }, [page, draft.botId])
+  const id = useId()
+  const deliveryHint = draft.delivery === 'now' ? 'A message (and a notification) as soon as it runs.' : draft.delivery === 'digest' ? 'Collected into one message a day, at the time set in Settings.' : draft.delivery === 'card' ? 'Nothing is sent: it rewrites a card pinned at the top of the chat (a list, bills due). Tick items there yourself.' : 'Nothing is sent; see what it found in Activity.'
   return (
-    <form className={(inline ? 'routine-inline' : 'editor-card') + ' editor routine-form'} onSubmit={e => { e.preventDefault(); void save() }}>
-      <label className="field-label"><span>What should it do?</span>
-        <textarea className="textarea" autoFocus value={draft.prompt} placeholder="e.g. Send me the top 3 tech headlines, one line each, with links."
-          onChange={e => setDraft({ ...draft, prompt: e.target.value })} /></label>
-      {runnable.length > 0 && (
-        <label className="field-label"><span>Or run one of its skills</span>
-          <select className="select" value={runnable.find(k => draft.prompt.trim() === `/${skillSlug(k.name)}`)?.id ?? ''}
-            onChange={e => { const k = runnable.find(x => x.id === Number(e.target.value)); if (k) setDraft({ ...draft, prompt: `/${skillSlug(k.name)}` }) }}>
-            <option value="">Choose a skill…</option>{runnable.map(k => <option key={k.id} value={k.id}>{k.name}</option>)}
-          </select></label>
-      )}
-      <div className="field-label"><span>When</span>
+    <form className={(inline ? 'routine-inline' : 'editor-card') + ' editor routine-form rf'} aria-label={inline ? 'Edit routine' : 'New routine'} data-routine={inline?.id} tabIndex={inline ? -1 : undefined} onSubmit={e => { e.preventDefault(); void save() }}>
+      <fieldset className="rf-step">
+        <legend><span className="rf-num" aria-hidden="true">1</span>What should it do?</legend>
+        <textarea className="textarea" autoFocus aria-label="What should it do?" aria-describedby={`${id}-what`} value={draft.prompt} placeholder="e.g. Send me the top 3 tech headlines, one line each, with links."
+          onChange={e => setDraft({ ...draft, prompt: e.target.value })} />
+        <span className="hint" id={`${id}-what`}>Write it as you’d ask the bot in a chat.</span>
+        {(runnable.length > 0 || (bots.length > 1 && !inline)) && <div className="rf-pair">
+          {runnable.length > 0 && (
+            <label className="field-label"><span>Or run one of its skills</span>
+              <select className="select" value={runnable.find(k => draft.prompt.trim() === `/${skillSlug(k.name)}`)?.id ?? ''}
+                onChange={e => { const k = runnable.find(x => x.id === Number(e.target.value)); if (k) setDraft({ ...draft, prompt: `/${skillSlug(k.name)}` }) }}>
+                <option value="">Choose a skill…</option>{runnable.map(k => <option key={k.id} value={k.id}>{k.name}</option>)}
+              </select></label>
+          )}
+          {bots.length > 1 && !inline && (
+            <label className="field-label"><span>Which bot</span>
+              <select className="select" aria-label="Bot" value={draft.botId} onChange={e => setDraft({ ...draft, botId: Number(e.target.value) })}>
+                {bots.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+              </select></label>
+          )}
+        </div>}
+      </fieldset>
+
+      <fieldset className="rf-step">
+        <legend><span className="rf-num" aria-hidden="true">2</span>When should it run?</legend>
         <div className="er when-row">
           <select className="select" aria-label="When" value={w.mode} onChange={e => {
             const mode = e.target.value as WhenMode
@@ -178,7 +254,7 @@ function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills =
             </optgroup>
           </select>
           {w.mode === 'once' && <input className="input" type="datetime-local" aria-label="Run once at" required value={w.dateTime}
-            onChange={e => when({ dateTime: e.target.value })} />}
+            aria-invalid={!!w.dateTime && !valid} aria-describedby={`${id}-when`} onChange={e => when({ dateTime: e.target.value })} />}
           {w.mode === 'calendar' && <>
             <label className="er when-row">
               <input className="input" type="number" aria-label="Minutes before" min={0} max={2880} required value={w.lead} onChange={e => when({ lead: e.target.value })} />
@@ -199,73 +275,86 @@ function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills =
               {[1, 2, 3, 4, 6, 8, 12].map(n => <option key={n} value={n}>Every {n === 1 ? 'hour' : `${n} hours`}</option>)}
             </select>
           )}
-          {w.mode === 'custom' && <input className="input mono" aria-label="Cron schedule" value={w.cron} placeholder="30 8 * * Mon-Fri" onChange={e => when({ cron: e.target.value })} />}
-          {w.mode === 'mail' && <input className="input mono" aria-label="Which email" value={w.rule} placeholder='from:acme.com subject:invoice' onChange={e => when({ rule: e.target.value })} />}
-          {w.mode === 'slack' && <input className="input mono" aria-label="Which Slack message" value={w.rule} placeholder='#deploys from:@sam failed' onChange={e => when({ rule: e.target.value })} />}
-          {w.mode === 'github' && <input className="input mono" aria-label="Which GitHub events" value={w.rule} placeholder='issues.opened repo:acme/app' onChange={e => when({ rule: e.target.value })} />}
+          {w.mode === 'custom' && <input className="input mono" aria-label="Cron schedule" aria-describedby={`${id}-when`} value={w.cron} placeholder="30 8 * * Mon-Fri" onChange={e => when({ cron: e.target.value })} />}
+          {w.mode === 'mail' && <input className="input mono" aria-label="Which email" aria-describedby={`${id}-when`} value={w.rule} placeholder='from:acme.com subject:invoice' onChange={e => when({ rule: e.target.value })} />}
+          {w.mode === 'slack' && <input className="input mono" aria-label="Which Slack message" aria-describedby={`${id}-when`} value={w.rule} placeholder='#deploys from:@sam failed' onChange={e => when({ rule: e.target.value })} />}
+          {w.mode === 'github' && <input className="input mono" aria-label="Which GitHub events" aria-describedby={`${id}-when`} value={w.rule} placeholder='issues.opened repo:acme/app' onChange={e => when({ rule: e.target.value })} />}
         </div>
-        {w.mode === 'once' && <span className={w.dateTime && !valid ? 'error' : 'hint'}>{w.dateTime && !valid
-          ? 'Choose a future time before 2100.' : 'Uses your local time. After it runs successfully, it leaves this list.'}</span>}
-        {w.mode === 'calendar' && <span className="hint">Uses the calendar linked in Meetings. External meetings include someone from another email domain. Private chats only.</span>}
-        {w.mode === 'mail' && <span className="hint"><code>from:</code> an address or domain, <code>subject:</code> a word or "a phrase", and any other words the email must contain. Mimir checks new mail every 2 minutes; mail that doesn’t match costs nothing.</span>}
-        {w.mode === 'slack' && <span className="hint">The <code>#channel</code> (a channel the bot is in), <code>from:@person</code>, and any words the message must contain. Mimir watches it itself; messages that don’t match cost nothing.</span>}
-        {w.mode === 'github' && <span className="hint">Events like <code>issues.opened</code>, <code>pull_request</code> or <code>push</code> (several with commas; none for any), and <code>repo:owner/name</code>. Point a GitHub webhook at the address shown after saving; other events are taken without a run.</span>}
+        <div id={`${id}-when`} className="rf-hints">
+          {w.mode === 'once' && <span className={w.dateTime && !valid ? 'error' : 'hint'}>{w.dateTime && !valid
+            ? 'Choose a future time before 2100.' : 'Uses your local time. After it runs successfully, it leaves this list.'}</span>}
+          {w.mode === 'calendar' && <span className="hint">Uses the calendar linked in Meetings. External meetings include someone from another email domain. Private chats only.</span>}
+          {w.mode === 'mail' && <span className="hint"><code>from:</code> an address or domain, <code>subject:</code> a word or "a phrase", and any other words the email must contain. Mimir checks new mail every 2 minutes; mail that doesn’t match costs nothing.</span>}
+          {w.mode === 'slack' && <span className="hint">The <code>#channel</code> (a channel the bot is in), <code>from:@person</code>, and any words the message must contain. Mimir watches it itself; messages that don’t match cost nothing.</span>}
+          {w.mode === 'github' && <span className="hint">Events like <code>issues.opened</code>, <code>pull_request</code> or <code>push</code> (several with commas; none for any), and <code>repo:owner/name</code>. Point a GitHub webhook at the address shown after saving; other events are taken without a run.</span>}
+          {w.mode === 'webhook' && <span className="hint">Runs each time its address on your Mimir server is called, with what was sent. After saving, the routine shows the address and its secret.</span>}
+          {w.mode === 'custom' && <span className="hint">{readable !== cron ? `Runs: ${readable}` : 'Cron format: minute hour day-of-month month weekday, e.g. 30 8 * * Mon-Fri'}</span>}
+        </div>
         {(w.mode === 'mail' || w.mode === 'slack') && draft.firstOnly !== undefined && (
           <div className="quiet-row">
             <Switch label="Only the first one" checked={draft.firstOnly} onChange={firstOnly => setDraft({ ...draft, firstOnly })} />
             <div><b>Only the first one</b><span>Runs for the first match, then it’s gone (“tell me when it arrives”).</span></div>
           </div>
         )}
-        {w.mode === 'webhook' && <span className="hint">Runs each time its address on your Mimir server is called, with what was sent. After saving, the routine shows the address and its secret.</span>}
-        {w.mode === 'custom' && <span className="hint">{readable !== cron ? `Runs: ${readable}` : 'Cron format: minute hour day-of-month month weekday, e.g. 30 8 * * Mon-Fri'}</span>}
-      </div>
-      {!once(draft) && <label className="field-label"><span>Until (optional)</span>
-        <input className="input" type="date" style={{ width: 180 }} value={draft.until} min={dayOf(now / 1000)} onChange={e => setDraft({ ...draft, until: e.target.value })} />
-        <span className="hint">Its last run is the last one on or before that day; then it’s gone.</span>
-      </label>}
-      {preview && <NextRuns key={cron + ':' + draft.until + ':' + Math.floor(now / 60000)} cron={cron} ends={endOf(draft.until)} />}
-      <div className="quiet-row">
-        <Switch label="Quiet" checked={draft.quiet} onChange={quiet => setDraft({ ...draft, quiet })} />
-        <div><b>Quiet</b><span>Read-only, and it only messages you when something needs your attention.</span></div>
-      </div>
-      {draft.quiet && (
-        <label className="field-label"><span>Watch (optional)</span>
-          <input className="input" value={draft.watch} placeholder="https://… or mail" onChange={e => setDraft({ ...draft, watch: e.target.value })} />
-          <span className="hint">A page, a feed, or <code>mail</code> for new unread email (only in your own private chat). Mimir looks first and only runs the AI when it changed, so checking often costs almost nothing.</span>
-          {offers.filter(o => o.url !== draft.watch.trim()).map(o => (
-            <span key={o.url} className="hint">
-              Watch this instead: <code>GET {o.url}</code>{o.holds && <> (it holds “{o.holds}”)</>}. The page loaded it on the bots’ computer; watching it needs no browser, and it’s sent with the bot’s own login there.{' '}
-              <button type="button" className="linkish" onClick={() => setDraft({ ...draft, watch: o.url })}>Use it</button>
-            </span>
-          ))}
-        </label>
-      )}
-      <div className="field-label"><span>Send it</span>
-        <select className="select" aria-label="Send it" value={draft.delivery} onChange={e => setDraft({ ...draft, delivery: e.target.value as Delivery })}>
+        {preview && <NextRuns key={cron + ':' + draft.until + ':' + Math.floor(now / 60000)} cron={cron} ends={endOf(draft.until)} />}
+      </fieldset>
+
+      <fieldset className="rf-step">
+        <legend><span className="rf-num" aria-hidden="true">3</span>How should you hear about it?</legend>
+        <select className="select rf-fit" aria-label="Send it" aria-describedby={`${id}-send`} value={draft.delivery} onChange={e => setDraft({ ...draft, delivery: e.target.value as Delivery })}>
           <option value="now">Right away</option><option value="digest">In my daily digest</option>
           <option value="card">Update a card</option><option value="log">Just log it</option>
         </select>
-        <span className="hint">{draft.delivery === 'now' ? 'A message (and a notification) as soon as it runs.' : draft.delivery === 'digest' ? 'Collected into one message a day, at the time set in Settings.' : draft.delivery === 'card' ? 'Nothing is sent: it rewrites a card pinned at the top of the chat (a list, bills due). Tick items there yourself.' : 'Nothing is sent; see what it found in Activity.'}</span>
-      </div>
-      <label className="field-label"><span>Only tell me when (optional)</span>
-        <input className="input" value={draft.onlyWhen} maxLength={200} placeholder="e.g. the price drops below $80" onChange={e => setDraft({ ...draft, onlyWhen: e.target.value })} />
-        <span className="hint">The bot still runs. It stays silent unless this condition is met.</span>
-      </label>
-      {inline && <RulePreview routine={inline} rule={draft.onlyWhen} />}
-      <label className="field-label"><span>Come through right away if (optional)</span>
-        <input className="input" value={draft.urgent} maxLength={200} placeholder="e.g. my flight is delayed or cancelled" onChange={e => setDraft({ ...draft, urgent: e.target.value })} />
-        <span className="hint">When it would otherwise wait (in the digest, log only, or quiet hours). The message says it came through because of this. At most 3 a day, all bots together.</span>
-      </label>
+        <span className="hint" id={`${id}-send`}>{deliveryHint}</span>
+      </fieldset>
+
+      <details className="rf-advanced" open={advanced} onToggle={e => setAdvanced(e.currentTarget.open)}>
+        <summary>
+          <Icon name="chevron" size={14} />
+          <span className="rf-adv-title">Advanced options</span>
+          <span className="rf-adv-set">{set.length ? set.join(' · ') : 'Quiet checks, conditions, an end date'}</span>
+        </summary>
+        <div className="rf-adv-body">
+          <div className="quiet-row">
+            <Switch label="Quiet" checked={draft.quiet} onChange={quiet => setDraft({ ...draft, quiet })} />
+            <div><b>Quiet</b><span>Read-only, and it only messages you when something needs your attention.</span></div>
+          </div>
+          {draft.quiet && (
+            <label className="field-label rf-indent"><span>Watch (optional)</span>
+              <input className="input" value={draft.watch} placeholder="https://… or mail" onChange={e => setDraft({ ...draft, watch: e.target.value })} />
+              <span className="hint">A page, a feed, or <code>mail</code> for new unread email (only in your own private chat). Mimir looks first and only runs the AI when it changed, so checking often costs almost nothing.</span>
+              {offers.filter(o => o.url !== draft.watch.trim()).map(o => (
+                <span key={o.url} className="hint">
+                  Watch this instead: <code>GET {o.url}</code>{o.holds && <> (it holds “{o.holds}”)</>}. The page loaded it on the bots’ computer; watching it needs no browser, and it’s sent with the bot’s own login there.{' '}
+                  <button type="button" className="linkish" onClick={() => setDraft({ ...draft, watch: o.url })}>Use it</button>
+                </span>
+              ))}
+            </label>
+          )}
+          <label className="field-label"><span>Only tell me when (optional)</span>
+            <input className="input" value={draft.onlyWhen} maxLength={200} placeholder="e.g. the price drops below $80" onChange={e => setDraft({ ...draft, onlyWhen: e.target.value })} />
+            <span className="hint">The bot still runs. It stays silent unless this condition is met.</span>
+          </label>
+          {inline && <RulePreview routine={inline} rule={draft.onlyWhen} />}
+          <label className="field-label"><span>Come through right away if (optional)</span>
+            <input className="input" value={draft.urgent} maxLength={200} placeholder="e.g. my flight is delayed or cancelled" onChange={e => setDraft({ ...draft, urgent: e.target.value })} />
+            <span className="hint">When it would otherwise wait (in the digest, log only, or quiet hours). The message says it came through because of this. At most 3 a day, all bots together.</span>
+          </label>
+          {once(draft) ? <p className="hint">A one-off has no end date: it’s gone after it runs.</p>
+            : <label className="field-label"><span>Until (optional)</span>
+              <input className="input rf-date" type="date" value={draft.until} min={dayOf(now / 1000)} onChange={e => setDraft({ ...draft, until: e.target.value })} />
+              <span className="hint">Its last run is the last one on or before that day; then it’s gone.</span>
+            </label>}
+        </div>
+      </details>
+
+      <Summary draft={draft} cron={cron} at={at} problem={problem} bot={bots.length > 1 ? bots.find(b => b.id === draft.botId)?.name : undefined} />
+
       {error && <div role="alert" className="error">{error}</div>}
-      <div className="er" style={{ alignItems: 'center' }}>
-        {bots.length > 1 && !inline && (
-          <select className="select" aria-label="Bot" style={{ width: 180 }} value={draft.botId} onChange={e => setDraft({ ...draft, botId: Number(e.target.value) })}>
-            {bots.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-          </select>
-        )}
-        <span className="grow hint">{readable !== cron ? readable : ''}</span>
+      <div className="er rf-actions">
         <button type="button" className="btn btn-ghost" disabled={saving} onClick={onCancel}>Cancel</button>
-        <button className="btn btn-primary" disabled={saving || !draft.prompt.trim() || !valid}>{saving ? 'Saving…' : inline ? 'Save' : 'Add routine'}</button>
+        <button className="btn btn-primary" disabled={saving || !draft.prompt.trim() || !valid} aria-describedby={problem ? `${id}-why` : undefined}>{saving ? 'Saving…' : inline ? 'Save' : 'Add routine'}</button>
+        {problem && <span id={`${id}-why`} className="rf-sr">{problem}</span>}
       </div>
     </form>
   )
@@ -285,7 +374,8 @@ function WebhookAddress({ chatId, id }: { chatId: number; id: number }) {
   )
 }
 
-export function RoutinesView({ chatId, bots }: { chatId: number; bots: Bot[] }) {
+/** `initialRoutine`: a routine to bring into view once the list loads (from Today, say): scrolled to, lit and focused. */
+export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number; bots: Bot[]; initialRoutine?: number }) {
   const rows = useLoad(() => invoke<Routine[]>('routines', { chatId }), [chatId])
   const stats = useLoad(() => invoke<RoutineStats[]>('routine_stats', { chatId }), [chatId], 30000)
   const botOf = useContext(Bots)
@@ -300,6 +390,34 @@ export function RoutinesView({ chatId, bots }: { chatId: number; bots: Bot[] }) 
   const rehearse = (id: number) => { setRehearsal({ id, r: null }); invoke<Rehearsed>('rehearse', { chatId, routineId: id }).then(r => setRehearsal({ id, r }), e => { setRehearsal(null); setErr(String(e)) }) }
   const skillRows = useLoad(() => invoke<Skill[]>('skills', { chatId }), [chatId])
   const list = rows.data ?? []
+  // Bring the asked-for routine into view once, when the list has loaded; say so if it's gone.
+  const listRef = useRef<HTMLDivElement>(null)
+  const shown = useRef<number | undefined>(undefined)
+  const [lit, setLit] = useState<number | null>(null)
+  const [goneFor, setGoneFor] = useState<number | undefined>()
+  const gone = initialRoutine !== undefined && goneFor === initialRoutine
+  const loaded = !!rows.data
+  useEffect(() => {
+    const id = initialRoutine
+    if (id === undefined || !loaded || shown.current === id) return
+    shown.current = id
+    // After this render has put the rows on screen.
+    let done = false
+    const frame = requestAnimationFrame(() => {
+      done = true
+      const el = listRef.current?.querySelector<HTMLElement>(`[data-routine="${id}"]`)
+      if (!el) { setGoneFor(id); return }
+      el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+      el.focus({ preventScroll: true })
+      setLit(id)
+    })
+    return () => { if (!done) { cancelAnimationFrame(frame); shown.current = undefined } }
+  }, [initialRoutine, loaded])
+  useEffect(() => {
+    if (lit === null) return
+    const t = setTimeout(() => setLit(null), 4000)
+    return () => clearTimeout(t)
+  }, [lit])
   const update = async (r: Routine, patch: Partial<ReturnType<typeof formValues>> & { paused?: boolean }) => {
     const changed = await invoke<boolean>('save_routine', {
       chatId, id: r.id, cron: r.cron, prompt: r.prompt, quiet: r.quiet, paused: r.paused, ...patch,
@@ -330,6 +448,8 @@ export function RoutinesView({ chatId, bots }: { chatId: number; bots: Bot[] }) 
         <p className="lead">What your bots do on a schedule, and what they keep an eye on for you.</p></div>
         {!draft && <button className="btn btn-primary head-action" onClick={() => start('0 8 * * *', '', false)}><Icon name="plus" size={14} />New routine</button>}</div>
       {err && <p className="error">{err}</p>}
+      {gone && <p className="hint rf-gone" role="status">That routine isn’t here any more: it may have finished or been deleted.{' '}
+        <button type="button" className="linkish" onClick={() => setGoneFor(undefined)}>Dismiss</button></p>}
       {draft && <RoutineForm skills={skillRows.data ?? []} draft={draft} setDraft={setDraft} bots={bots} onCancel={() => setDraft(null)} onSave={add} />}
       {list.length === 0 ? !draft && (
         <Empty icon="clock" title="Nothing scheduled">
@@ -338,7 +458,7 @@ export function RoutinesView({ chatId, bots }: { chatId: number; bots: Bot[] }) 
       ) : (
         <>
           <div className="section-title" style={{ marginTop: 0 }}><h2>Scheduled</h2><span className="count">{list.length}</span></div>
-          <div className="group">
+          <div className="group" ref={listRef}>
             {list.map(r => {
               const b = botOf(r.bot_id)
               const held = pausedOf(r.bot_id)
@@ -347,7 +467,8 @@ export function RoutinesView({ chatId, bots }: { chatId: number; bots: Bot[] }) 
                   onSave={() => update(r, formValues(editing.draft))} />
               )
               return (
-                <div className={'routine' + (r.paused || held !== undefined || r.goal_held ? ' paused' : '')} key={r.id}>
+                <div className={'routine' + (r.paused || held !== undefined || r.goal_held ? ' paused' : '') + (lit === r.id ? ' rf-lit' : '')} key={r.id}
+                  data-routine={r.id} tabIndex={-1} aria-current={lit === r.id ? 'true' : undefined}>
                   <span className={'ri' + (r.quiet ? ' quiet' : '')}><Icon name={r.quiet ? 'eye' : 'clock'} /></span>
                   <div>
                     <div className="rp selectable">{r.prompt}</div>
