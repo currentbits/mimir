@@ -179,8 +179,9 @@ export function TasksView({ bots, chats, onSource, onFollowing, initial, initial
   }
   const reopen = async (t: Task, quiet = false) => {
     try {
-      await save({ id: t.id, updated_at: t.updated_at, status: 'open' })
+      const saved = await save({ id: t.id, updated_at: t.updated_at, status: 'open' })
       if (!quiet) say(`“${t.title}” is open again.`)
+      return saved
     } catch (e) { void tell(`Couldn’t reopen “${t.title}”: ${e}`) }
   }
   const reschedule = async (t: Task, due: string) => {
@@ -264,7 +265,7 @@ export function TasksView({ bots, chats, onSource, onFollowing, initial, initial
           closeDetail()
         }}
         onComplete={t => { void complete(t); closeDetail() }}
-        onReopen={t => { void reopen(t) }}
+        onReopen={reopen}
         onDelete={async t => { if (await remove(t)) { returnTo.current = null; closeDetail() } }} />
     )
   ) : null
@@ -563,9 +564,9 @@ const draftOf = (t: Task | null, project: number | null, due: string): Draft => 
 function TaskEditor({ task, presetProject, presetDue, tasks, projects, bots, chats, today, headingId, onSource, onClose, onSave, onComplete, onReopen, onDelete }: {
   task: Task | null; presetProject: number | null; presetDue: string; tasks: Task[]; projects: Project[]; bots: Bot[]; chats: Chat[]; today: string
   headingId: string; onSource: (s: TaskSource) => void; onClose: () => void
-  onSave: (patch: Partial<Task>) => Promise<void>; onComplete: (t: Task) => void; onReopen: (t: Task) => void; onDelete: (t: Task) => Promise<void>
+  onSave: (patch: Partial<Task>) => Promise<void>; onComplete: (t: Task) => void; onReopen: (t: Task) => Promise<Task | undefined>; onDelete: (t: Task) => Promise<void>
 }) {
-  const [revision] = useState(task?.updated_at)
+  const [revision, setRevision] = useState(task?.updated_at)
   const [initial] = useState(() => draftOf(task, presetProject, presetDue))
   const [d, setD] = useState<Draft>(initial)
   const [busy, setBusy] = useState(false)
@@ -606,6 +607,14 @@ function TaskEditor({ task, presetProject, presetDue, tasks, projects, bots, cha
     setNewStep('')
   }
 
+  // Reopen changes only the status and history. Keep any unsaved edits, and advance
+  // this draft's revision only when the server accepted the version it started from.
+  const reopenHere = async (t: Task) => {
+    setBusy(true)
+    const saved = await onReopen({ ...t, updated_at: revision ?? t.updated_at })
+    if (saved) setRevision(saved.updated_at)
+    setBusy(false)
+  }
   const submit = async () => {
     const title = d.title.trim()
     if (!title) { setError('Give the task a title.'); titleRef.current?.focus(); return }
@@ -789,7 +798,7 @@ function TaskEditor({ task, presetProject, presetDue, tasks, projects, bots, cha
           </button>}
           <span className="grow" />
           {task && (done
-            ? <button type="button" className="btn" onClick={() => onReopen(task)} disabled={busy} data-testid="task-reopen"><Icon name="retry" size={14} />Reopen</button>
+            ? <button type="button" className="btn" onClick={() => void reopenHere(task)} disabled={busy} data-testid="task-reopen"><Icon name="retry" size={14} />Reopen</button>
             : <button type="button" className="btn" onClick={() => onComplete(task)} disabled={busy || dirty} title={dirty ? 'Save your changes first' : undefined} data-testid="task-complete">
               <Icon name="check" size={14} />{task.repeat !== 'none' ? 'Done for now' : 'Mark done'}
             </button>)}

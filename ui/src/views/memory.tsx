@@ -9,6 +9,7 @@ import type { Bot, Kind, Skill } from '../types'
 import { dueOf, SaveTask } from './capture'
 
 type EntryRow = {
+  capture_key?: string | null
   id: number; kind: Kind; title: string; body: string; source: string; created_at: number
   status: 'active' | 'superseded' | 'forgotten'; superseded_by: number | null; access_count: number; pinned?: boolean; background?: boolean
   origin?: '' | 'you' | 'bot' | 'tidy' | 'import' | 'know_me'; bot_id?: number | null; tainted?: boolean; missteps?: number; valid_until?: number | null; asked?: string | null
@@ -59,7 +60,7 @@ export function MemoryView({ chatId, onChange }: { chatId: number; onChange: () 
     for (let p = replaced.get(id); p !== undefined && out.length < 50; p = replaced.get(p)) { const r = byId.get(p); if (r) out.push(r) }
     return out
   }
-  const card = (r: EntryRow, showKind = false) => <MemoryCard key={r.id} r={r} versions={earlier(r.id)} act={act} chatId={chatId} showKind={showKind} />
+  const card = (r: EntryRow, showKind = false) => <MemoryCard key={r.capture_key ?? r.id} r={r} versions={earlier(r.id)} act={act} chatId={chatId} showKind={showKind} />
   const pinned = history === 'now' ? visible.filter(r => r.pinned) : []
   const background = history === 'now' ? visible.filter(r => r.background) : []
 
@@ -447,9 +448,9 @@ function MemoryCard({ r, versions, act, chatId, showKind }: { r: EntryRow; versi
             title={r.background ? 'Bring back: your bots keep this in mind again' : 'Move to background: out of mind, but found when a message needs it'}
             aria-label={`${r.background ? 'Bring back' : 'Move to background'} ${r.title}`}
             onClick={() => act(invoke('background', { chatId, id: r.id, on: !r.background }))}><Icon name="archive" size={14} /></button>
-          {r.kind === 'task' && <SaveTask compact className="btn btn-ghost btn-sm icon-btn" chatId={chatId} task={{
+          {r.kind === 'task' && r.capture_key && <SaveTask compact className="btn btn-ghost btn-sm icon-btn" chatId={chatId} task={{
             title: r.title, notes: r.body, ...(r.valid_until ? { due: dueOf(r.valid_until) } : {}),
-            source: { kind: 'memory', key: String(r.id), label: r.title, chat_id: chatId, ...(r.bot_id ? { bot_id: r.bot_id } : {}) },
+            source: { kind: 'memory', key: r.capture_key, label: r.title, chat_id: chatId, ...(r.bot_id ? { bot_id: r.bot_id } : {}) },
           }} />}
           <button className="btn btn-ghost btn-sm icon-btn" title="Correct" aria-label={`Correct ${r.title}`} onClick={() => setEditing(true)}><Icon name="pencil" size={14} /></button>
           <button className="btn btn-ghost btn-danger btn-sm icon-btn" title="Forget" aria-label={`Forget ${r.title}`} onClick={() => act(invoke('forget', { chatId, id: r.id }))}><Icon name="trash" size={14} /></button>

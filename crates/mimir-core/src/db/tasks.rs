@@ -87,8 +87,17 @@ const SOURCE_KINDS: [&str; 7] = ["project", "message", "meeting", "email", "memo
 const COLS: &str = "id, title, notes, due, priority, status, repeat, steps, depends_on, bot_id, project_id, source, completed, updated_at";
 
 pub(super) fn migrate_tasks(c: &Connection) -> Result<()> {
+    // A memory's numeric rowid can be reused after a permanent erase. Give task memories
+    // a stable capture key, including any that already existed when upgrading.
+    if !c.prepare("SELECT 1 FROM pragma_table_info('entries') WHERE name='capture_key'")?.exists([])? {
+        c.execute_batch("ALTER TABLE entries ADD COLUMN capture_key TEXT")?;
+    }
     c.execute_batch(
-        "CREATE TABLE IF NOT EXISTS tasks(
+        "UPDATE entries SET capture_key=lower(hex(randomblob(16))) WHERE type='task' AND capture_key IS NULL;
+         CREATE TRIGGER IF NOT EXISTS task_memory_key AFTER INSERT ON entries WHEN new.type='task' BEGIN
+           UPDATE entries SET capture_key=lower(hex(randomblob(16))) WHERE id=new.id;
+         END;
+         CREATE TABLE IF NOT EXISTS tasks(
            id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', due TEXT NOT NULL DEFAULT '',
            priority TEXT NOT NULL DEFAULT 'normal', status TEXT NOT NULL DEFAULT 'open', repeat TEXT NOT NULL DEFAULT 'none',
            steps TEXT NOT NULL DEFAULT '[]', depends_on TEXT NOT NULL DEFAULT '[]', bot_id INTEGER, project_id INTEGER,
@@ -96,7 +105,18 @@ pub(super) fn migrate_tasks(c: &Connection) -> Result<()> {
            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
          );
          CREATE UNIQUE INDEX IF NOT EXISTS tasks_source ON tasks(source_kind, source_key) WHERE source_kind IS NOT NULL;
-         CREATE INDEX IF NOT EXISTS tasks_project ON tasks(project_id);",
+         CREATE INDEX IF NOT EXISTS tasks_project ON tasks(project_id);
+         -- A deleted source can no longer be followed. Keep the saved work independently
+         -- and release its key before SQLite reuses the source id.
+         CREATE TRIGGER IF NOT EXISTS task_routine_removed AFTER DELETE ON routines BEGIN
+           UPDATE tasks SET source=NULL, source_kind=NULL, source_key=NULL WHERE source_kind='routine' AND source_key=CAST(old.id AS TEXT);
+         END;
+         CREATE TRIGGER IF NOT EXISTS task_goal_removed AFTER DELETE ON goals BEGIN
+           UPDATE tasks SET source=NULL, source_kind=NULL, source_key=NULL WHERE source_kind='goal' AND source_key=CAST(old.id AS TEXT);
+         END;
+         CREATE TRIGGER IF NOT EXISTS task_meeting_removed AFTER DELETE ON meetings BEGIN
+           UPDATE tasks SET source=NULL, source_kind=NULL, source_key=NULL WHERE source_kind='meeting' AND source_key GLOB old.id || ':*';
+         END;",
     )?;
     Ok(())
 }
@@ -488,6 +508,37 @@ mod tests {
         ] {
             assert!(save(&d, bad.clone()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn erased_memory_id_can_be_reused_without_reusing_its_task() -> Result<()> {
+        let d = db();
+        let capture = |title: &str| -> Result<(i64, Task)> {
+            let id = d.store("chat:0", "task", title, "Call the agent", "", None)?;
+            let entry = d.entries("chat:0")?.remove(0);
+            let task = d.task_save(&json!({"title":title,"source":{"kind":"memory","key":entry.capture_key,"label":title}}))?;
+            Ok((id, task))
+        };
+        let (old_id, old) = capture("Before")?;
+        assert_eq!(d.erase("chat:0", old_id)?, 1);
+        let (new_id, new) = capture("After")?;
+        assert_eq!(old_id, new_id);
+        assert_ne!(old.id, new.id);
+        assert_eq!(new.title, "After");
+        assert_eq!(capture("After")?.1.id, new.id);
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_a_reminder_releases_its_source_link_but_keeps_the_task() -> Result<()> {
+        let d = db();
+        let r = d.routine_once(1, 0, now() + 3600, "Review", false)?;
+        let task = d.task_save(&json!({"title":"Review","source":{"kind":"routine","key":r.id.to_string(),"label":"Reminder"}}))?;
+        assert!(d.routine_delete(0, r.id)?);
+        assert!(d.task(task.id)?.source.is_none());
+        let next = d.task_save(&json!({"title":"Follow up","source":{"kind":"routine","key":r.id.to_string(),"label":"Reminder"}}))?;
+        assert_ne!(task.id, next.id);
+        Ok(())
     }
 
     #[test]
