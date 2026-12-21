@@ -1,0 +1,105 @@
+/* ---------------- the app's frame: sidebar places, folding and resizing, Today, a phone's tab bar ---------------- */
+
+.app.shell { grid-template-columns: var(--rail-w, 252px) minmax(0, 1fr); }
+.app.shell.rail-collapsed { grid-template-columns: 68px minmax(0, 1fr); }
+.app.shell .rail { position: relative; min-width: 0; }
+
+/* The places: Today, Inbox, Tasks and the chat's sections. Compact rows with their own highlight (the glide is the
+   bots' and chats'). */
+.rail-nav { display: grid; gap: 1px; padding: 2px 0 6px; margin-bottom: 2px; border-bottom: 0.5px solid var(--line); }
+.rail-nav .nav-item { min-height: 34px; padding: 5px 8px; gap: 10px; margin: 0; }
+.rail-scroll.has-glide .rail-nav .nav-item.on, .rail-nav .nav-item.on { background: var(--selected); }
+.rail-nav .nav-item .ri-name { font-size: 13.5px; font-weight: 500; color: var(--text-2); }
+.rail-nav .nav-item:hover .ri-name, .rail-nav .nav-item.on .ri-name { color: var(--text); }
+.rail-nav .nav-item.on .ri-name { font-weight: 600; }
+.nav-glyph { width: 30px; height: 24px; flex: none; display: grid; place-items: center; color: var(--text-2); }
+.nav-item.on .nav-glyph { color: var(--text); }
+.nav-item.waiting .nav-glyph { color: var(--pending); }
+.nav-badges { display: inline-flex; gap: 4px; flex: none; margin-left: auto; }
+.nav-badges .badge { height: 18px; }
+.nav-badges .badge.count { animation: pop 360ms var(--spring-soft) both; }
+.nav-badges .badge.failures { padding: 0 6px 0 5px; gap: 3px; animation: pop 360ms var(--spring-soft) both; }
+
+/* The top: Back appears once there's somewhere to go back to; the last button folds the sidebar. */
+.rail-top .rail-tools { gap: 4px; }
+.rail-top .rail-tool.rail-fold, .rail-top .rail-tool.rail-back { background: none; }
+.rail-top .rail-tool.rail-fold:hover, .rail-top .rail-tool.rail-back:hover { background: var(--hover); }
+
+.rail-foot .settings-item .icon { margin: 0 2px 0 7px; }
+
+/* The edge: a wide, invisible handle; a hairline shows on hover and while dragging. */
+.rail-resize {
+  position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; z-index: 5; cursor: col-resize; touch-action: none; outline: none;
+}
+.rail-resize::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; border-radius: 2px;
+  background: var(--accent); opacity: 0; transition: opacity 160ms ease 80ms;
+}
+.rail-resize:hover::after, .rail-resize:focus-visible::after, :root.rail-resizing .rail-resize::after { opacity: .55; }
+:root.rail-resizing, :root.rail-resizing * { cursor: col-resize !important; user-select: none !important; }
+
+/* Folded to icons: names stay for screen readers and tooltips; labels become dividers. */
+.rail-collapsed .rail .ri-text, .rail-collapsed .rail .ri-count, .rail-collapsed .rail .rail-hint, .rail-collapsed .rail .brand {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.rail-collapsed .rail-top { height: auto; flex-direction: column; justify-content: flex-start; padding: 12px 0 6px; }
+:root[data-shell="mac"] .rail-collapsed .rail-top { padding-top: 40px; }
+.rail-collapsed .rail-top .rail-tools { flex-direction: column-reverse; margin: 0; gap: 4px; }
+.rail-collapsed .rail-scroll { padding: 0 8px 10px; }
+.rail-collapsed .rail-glide { left: 8px; right: 8px; }
+.rail-collapsed .rail .rail-item { justify-content: center; padding: 6px 0; gap: 0; }
+.rail-collapsed .rail-label { height: 0.5px; padding: 0; margin: 10px 10px; background: var(--line); overflow: hidden; color: transparent; }
+.rail-collapsed .rail-nav .nav-item { position: relative; }
+.rail-collapsed .nav-badges { position: absolute; top: 1px; right: 3px; margin: 0; flex-direction: column; gap: 2px; pointer-events: none; }
+.rail-collapsed .nav-badges .badge { height: 15px; min-width: 15px; padding: 0 4px; font-size: 10px; }
+.rail-collapsed .nav-badges .badge .icon { display: none; }
+.rail-collapsed .rail-foot { flex-direction: column; padding: 8px 8px 12px; gap: 4px; }
+.rail-collapsed .rail-foot .rail-item { width: 100%; flex: none; }
+.rail-collapsed .rail-foot .settings-item .icon { margin: 0; }
+
+/* Today: a page of its own in the main area, like the chat. Today lays out what's inside. */
+.today-page { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+
+/* The chat under Today and the sheets: kept, not shown. */
+.chat-host { display: contents; }
+.chat-host.covered {
+  display: flex; flex-direction: column; position: absolute; inset: 0;
+  visibility: hidden; pointer-events: none; overflow: hidden;
+}
+
+/* A phone's More. */
+.more-list { display: grid; gap: 2px; }
+.more-item { min-height: 52px; }
+.more-item .ri-glyph { color: var(--text-2); }
+.more-item .more-chev { flex: none; color: var(--text-3); }
+
+@media (max-width: 760px) {
+  .app.shell, .app.shell.rail-collapsed { grid-template-columns: 1fr; }
+  /* The tab bar has the places; the Chats screen is bots and chats. */
+  .app.shell .rail-nav, .app.shell .rail-resize, .app.shell .rail-fold, .app.shell .rail-foot .settings-item { display: none; }
+  /* Folding is for the desktop: on a phone the sidebar is a full screen. */
+  .rail-collapsed .rail .ri-text, .rail-collapsed .rail .ri-count, .rail-collapsed .rail .rail-hint, .rail-collapsed .rail .brand {
+    position: static; width: auto; height: auto; overflow: visible; clip-path: none;
+  }
+  .rail-collapsed .rail .ri-text { display: grid; flex: 1; min-width: 0; overflow: hidden; }
+  .rail-collapsed .rail-top { flex-direction: row; justify-content: flex-start; padding: max(10px, env(safe-area-inset-top)) 12px 6px 18px; }
+  .rail-collapsed .rail-top .rail-tools { flex-direction: row; margin-left: auto; }
+  .rail-collapsed .rail .rail-item { justify-content: flex-start; padding: 8px 10px; gap: 10px; }
+  .rail-collapsed .rail-label { height: auto; margin: 0; padding: 14px 10px 4px; background: none; color: var(--text-3); }
+  .rail-collapsed .rail-foot { flex-direction: row; }
+  .rail-collapsed .rail-scroll { padding: 0 10px 10px; }
+
+  .app.shell .tabbar { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .app.shell .tabbar button { min-width: 0; padding: 0 2px; }
+  .app.shell .tabbar .badge { left: calc(50% + 6px); }
+  .app.shell .tabbar .badge.failures { min-width: 18px; justify-content: center; padding: 0 5px; }
+}
+
+@media (max-width: 360px) {
+  .app.shell .tabbar button { font-size: 10.5px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-badges .badge { animation: none !important; }
+  .rail-resize::after { transition: none; }
+}

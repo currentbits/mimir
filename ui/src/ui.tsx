@@ -96,6 +96,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, s
   // One thumb glides to the selected option. First placement and resizes jump; changes slide.
   const box = useRef<HTMLDivElement>(null)
   const [placed, setPlaced] = useState(false)
+  const active = options.findIndex(o => o.id === value)
   const place = (animate: boolean) => {
     const el = box.current
     const on = el?.querySelector<HTMLElement>('button.on')
@@ -115,8 +116,18 @@ export function Segmented<T extends string>({ value, options, onChange, label, s
   return (
     <div ref={box} className={'segmented' + (size ? ' ' + size : '') + (placed ? ' glide' : '')} role="tablist" aria-label={label}>
       {placed && <span className="thumb" aria-hidden="true" />}
-      {options.map(o => (
-        <button key={o.id} type="button" role="tab" aria-selected={value === o.id} className={value === o.id ? 'on' : ''} onClick={() => onChange(o.id)} title={o.hint}>
+      {options.map((o, index) => (
+        <button key={o.id} type="button" role="tab" aria-selected={value === o.id} tabIndex={index === Math.max(0, active) ? 0 : -1}
+          onKeyDown={e => {
+            if (e.altKey || e.ctrlKey || e.metaKey) return
+            const n = options.length
+            const next = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1
+              : e.key === 'ArrowRight' ? (index + 1) % n : e.key === 'ArrowLeft' ? (index + n - 1) % n : -1
+            if (next < 0) return
+            e.preventDefault()
+            box.current?.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus()
+            onChange(options[next].id)
+          }} className={value === o.id ? 'on' : ''} onClick={() => onChange(o.id)} title={o.hint}>
           {o.icon && <Icon name={o.icon} size={14} />}{o.label}
         </button>
       ))}
@@ -152,6 +163,7 @@ export function Sheet({ label, onClose, wide, lead, nav, page, children }: {
   label: string; onClose: () => void; wide?: boolean; lead?: ReactNode; nav?: ReactNode; page?: string; children: ReactNode
 }) {
   const panel = useRef<HTMLElement>(null)
+  const [opener] = useState(() => document.activeElement)
   const close = useRef(onClose)
   close.current = onClose
   useEffect(() => {
@@ -165,13 +177,20 @@ export function Sheet({ label, onClose, wide, lead, nav, page, children }: {
       close.current()
     }
     window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
-  }, [])
+    return () => {
+      window.removeEventListener('keydown', key)
+      if (document.activeElement === document.body && opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+    }
+  }, [opener])
+  useLayoutEffect(() => {
+    const scroll = panel.current?.querySelector('.sheet-scroll')
+    if (scroll) scroll.scrollTop = 0
+  }, [page])
   return (
     <div className="sheet-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <section ref={panel} tabIndex={-1} className={'sheet' + (wide ? ' wide' : '')} role="dialog" aria-label={label}>
         <button type="button" className="sheet-close" onClick={onClose} aria-label={`Close ${label}`} title="Close  esc"><Icon name="x" size={15} /></button>
-        <div className="sheet-scroll" key={page}><div className="col">
+        <div className="sheet-scroll"><div className="col">
           {nav && <div className="sheet-nav">{nav}{lead && <span className="hint">{lead}</span>}</div>}
           {children}
         </div></div>
@@ -226,12 +245,19 @@ export function AskHost() {
   return (
     <div className="ask-backdrop" onMouseDown={e => e.target === e.currentTarget && close(null)}>
       <form className="ask-box" role="alertdialog" aria-modal="true" aria-label={a.text}
-        onSubmit={e => { e.preventDefault(); close(a.value !== undefined ? val : '') }} onKeyDown={e => e.key === 'Escape' && close(null)}>
+        onSubmit={e => { e.preventDefault(); close(a.value !== undefined ? val : '') }} onKeyDown={e => {
+          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(null) }
+          if (e.key !== 'Tab') return
+          const fields = e.currentTarget.querySelectorAll<HTMLElement>('input,button')
+          const first = fields[0], last = fields[fields.length - 1]
+          if (e.shiftKey && e.target === first) { e.preventDefault(); last.focus() }
+          if (!e.shiftKey && e.target === last) { e.preventDefault(); first.focus() }
+        }}>
         <p>{a.text}</p>
         {a.value !== undefined && <input className="input" autoFocus value={val} onChange={e => setVal(e.target.value)} aria-label={a.text} />}
         <div className="ask-actions">
-          {!a.notice && <button type="button" className="btn btn-ghost" onClick={() => close(null)}>Cancel</button>}
-          <button className={'btn ' + (a.danger ? 'btn-danger-solid' : 'btn-primary')} autoFocus={a.value === undefined}>{a.ok}</button>
+          {!a.notice && <button type="button" className="btn btn-ghost" autoFocus={a.danger && a.value === undefined} onClick={() => close(null)}>Cancel</button>}
+          <button className={'btn ' + (a.danger ? 'btn-danger-solid' : 'btn-primary')} autoFocus={!a.danger && a.value === undefined}>{a.ok}</button>
         </div>
       </form>
     </div>

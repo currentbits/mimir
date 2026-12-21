@@ -280,45 +280,62 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
         Trigger::Reported { .. } => ("reported", None),
     };
     let run = ctx.db.run_start(ctx.bot_id, ctx.chat_id, kind, routine_id, &provider.name())?;
-    if let Some(p) = ctx.person {
-        ctx.db.run_person(run, p)?;
-    }
-    // A handed-over task (and its report back) arrives carrying the asking run's id: link them, so the hand-off can be followed.
-    let parent = match (&trigger, ctx.run_id) {
-        (Trigger::Delegated { .. } | Trigger::Reported { .. }, Some(parent)) => {
-            ctx.db.run_set_parent(run, parent)?;
-            Some(parent)
+    // Tied to the task it runs in, so Stop reaches this run and no other (`live::run_begin`). A reply's run finishing
+    // means what was asked and answered is saved: Stop then has nothing to save.
+    let task = live::run_begin(run, kind == "message");
+    let setup = || -> Result<ToolCtx> {
+        if let Some(p) = ctx.person {
+            ctx.db.run_person(run, p)?;
         }
-        _ => None,
+        // A handed-over task (and its report back) arrives carrying the asking run's id: link them, so the hand-off can be followed.
+        let parent = match (&trigger, ctx.run_id) {
+            (Trigger::Delegated { .. } | Trigger::Reported { .. }, Some(parent)) => {
+                ctx.db.run_set_parent(run, parent)?;
+                Some(parent)
+            }
+            _ => None,
+        };
+        // What it spends counts toward the goal it works for (not a rehearsal's).
+        if kind != "rehearsal" {
+            ctx.db.goal_claim_run(run, ctx.chat_id, routine_id, parent)?;
+        }
+        let mut ctx = ctx.clone().with_run(Some(run));
+        // Replies to a person stream into a live draft the UI can show as it's written.
+        // Not guest mode's: its reply goes elsewhere, and what you write in your private chat meanwhile mustn't steer it.
+        ctx.stream = matches!(trigger, Trigger::Message(_)) && !ctx.db.is_guest_mode(ctx.conv);
+        // A conversation remembers having read untrusted content; routines and handed-over tasks start clean
+        // (their own fresh sessions), though a delegate inherits its caller's taint in ask_bot.
+        ctx.sticky = matches!(trigger, Trigger::Message(_));
+        if ctx.sticky && ctx.db.conv_tainted(ctx.bot_id, ctx.conv)? {
+            ctx.pre_taint();
+        }
+        if ctx.sticky
+            && let Some(kept) = ctx.db.setting(&tools::private_key(ctx.bot_id, ctx.conv))?
+        {
+            ctx.restore_private(&kept);
+        }
+        // A routine a bot made after reading outside content: its prompt may be someone else's words, every time it runs.
+        // Likewise a report back from a helper that read some (or was handed a task after the asker did).
+        if matches!(&trigger, Trigger::Routine(r) if r.tainted) || matches!(trigger, Trigger::Reported { tainted: true, .. }) {
+            ctx.pre_taint();
+        }
+        // A routine made after reading a sensitive source: its prompt may hold what was read.
+        if let Trigger::Routine(r) = &trigger {
+            ctx.restore_routine(r.id)?;
+        }
+        Ok(ctx)
     };
-    // What it spends counts toward the goal it works for (not a rehearsal's).
-    if kind != "rehearsal" {
-        ctx.db.goal_claim_run(run, ctx.chat_id, routine_id, parent)?;
-    }
-    let mut ctx = ctx.clone().with_run(Some(run));
-    // Replies to a person stream into a live draft the UI can show as it's written.
-    // Not guest mode's: its reply goes elsewhere, and what you write in your private chat meanwhile mustn't steer it.
-    ctx.stream = matches!(trigger, Trigger::Message(_)) && !ctx.db.is_guest_mode(ctx.conv);
-    // A conversation remembers having read untrusted content; routines and handed-over tasks start clean
-    // (their own fresh sessions), though a delegate inherits its caller's taint in ask_bot.
-    ctx.sticky = matches!(trigger, Trigger::Message(_));
-    if ctx.sticky && ctx.db.conv_tainted(ctx.bot_id, ctx.conv)? {
-        ctx.pre_taint();
-    }
-    if ctx.sticky
-        && let Some(kept) = ctx.db.setting(&tools::private_key(ctx.bot_id, ctx.conv))?
-    {
-        ctx.restore_private(&kept);
-    }
-    // A routine a bot made after reading outside content: its prompt may be someone else's words, every time it runs.
-    // Likewise a report back from a helper that read some (or was handed a task after the asker did).
-    if matches!(&trigger, Trigger::Routine(r) if r.tainted) || matches!(trigger, Trigger::Reported { tainted: true, .. }) {
-        ctx.pre_taint();
-    }
-    // A routine made after reading a sensitive source: its prompt may hold what was read.
-    if let Trigger::Routine(r) = &trigger {
-        ctx.restore_routine(r.id)?;
-    }
+    let ctx = match setup() {
+        Ok(ctx) => ctx,
+        // Closed as the error it is: not left running, nor taken for a run Stop cut off.
+        Err(e) => {
+            if let Err(l) = ctx.db.run_finish(run, Err(&format!("{e:#}"))) {
+                eprintln!("run log: {l:#}");
+            }
+            task.finish();
+            return Err(e);
+        }
+    };
     if ctx.stream {
         live::reset(ctx.bot_id, ctx.chat_id);
         // Messages sent from now until it's answered steer this reply instead of waiting their turn.
@@ -353,6 +370,7 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
     if let Err(e) = logged {
         eprintln!("run log: {e:#}");
     }
+    task.finish();
     // The chat's title and "so far" line, by the routine model, after the reply is out. Not for a guest mode reply,
     // a rehearsal or a task from another bot (incognito turns don't come through here). Off in tests, whose fake
     // accounts count every call.

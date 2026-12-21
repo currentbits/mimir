@@ -5,11 +5,12 @@ import { ahead, setLooks } from './format'
 import { ask, AskHost, tell, Avatar, Icon, Segmented, Sheet } from './ui'
 import { CHANNEL, useLoad, LOCAL, HOUSEHOLD, Bots, online, presenceOf } from './shared'
 import type { Tab, Status, Busy, Bot, Chat, Inbox, ComputerStatus, Pause } from './types'
+import { LoadingRows } from './foundation'
 import { ActivityView } from './views/activity'
 import { BotImport, BotPage } from './views/bot'
 import { Paused, pausedText, ChatView, Menu, pauseChoices } from './views/chat'
 import { ComputerView } from './views/computer'
-import { inboxCount, Approvals, InboxView, SignInForm } from './views/inbox'
+import { inboxCounts, Approvals, InboxView, SignInForm } from './views/inbox'
 import { MeetingsView } from './views/meetings'
 import { MemoryView } from './views/memory'
 import { Onboarding } from './views/onboarding'
@@ -17,8 +18,12 @@ import { Palette, type PaletteItem } from './palette'
 import { RoutinesView } from './views/routines'
 import { SettingsView } from './views/settings'
 import { SkillsView } from './views/skills'
+import { TodayView } from './views/today'
+import { NavIcon, RailResizer, RAIL_DEFAULT } from './shell'
+import { useBackStack, useStored } from './navigation'
+import './navigation.css'
 
-type View = Tab | 'settings' | 'bot' | 'inbox' | 'computer' | 'meetings'
+type View = Tab | 'today' | 'settings' | 'bot' | 'inbox' | 'computer' | 'meetings' | 'more'
 
 /** The built-in chat: on this computer, or the web chat of a self-hosted server. */
 const LOCAL_NAME = inDesktop && !remoteServer() ? 'This computer' : 'Web chat'
@@ -89,6 +94,34 @@ const TABS: { id: Tab; label: string; icon: string; hint: string }[] = [
   { id: 'routines', label: 'Routines', icon: 'clock', hint: `Routines  ${shortcut('4')}` }, { id: 'activity', label: 'Activity', icon: 'activity', hint: `Activity  ${shortcut('5')}` },
 ]
 
+/** A link into the app: #today, #inbox, #tasks (or #following), #approval-<id> and #run-<id> (that card in the
+ *  inbox), #computer, #signin (the sign-in form), #bot-<id> (that bot's chat). */
+type Link = { view: View; focus?: string } | { signin: true } | { bot: number } | null
+const linkOf = (h: string): Link => {
+  if (h === '#computer') return { view: 'computer' }
+  if (h === '#today') return { view: 'today' }
+  if (h === '#inbox') return { view: 'inbox' }
+  if (h === '#tasks' || h === '#following') return { view: 'inbox', focus: 'following' }
+  const card = /^#(approval|run)-(\d+)$/.exec(h)
+  if (card) return { view: 'inbox', focus: `${card[1]}-${card[2]}` }
+  if (h === '#signin') return { signin: true }
+  const bot = /^#bot-(\d+)$/.exec(h)
+  return bot ? { bot: Number(bot[1]) } : null
+}
+
+/** Where you are, for Back: what's open, which chat, who you talk to there. */
+type Jump = { tab: Tab; ref: number; n: number }
+type Spot = {
+  view: View; base: 'chat' | 'today'; chatId: number; chatBot: number | null; viaBot: boolean; botId: number
+  focus?: string; phoneList: boolean; sheetChatId?: number; jump: Jump | null
+}
+const spotKey = (s: Spot) => JSON.stringify([
+  s.view, s.base, s.chatId, s.viaBot ? s.chatBot : null, s.viaBot, s.view === 'bot' ? s.botId : 0,
+  s.view === 'inbox' ? s.focus ?? '' : '', s.phoneList, s.sheetChatId, s.jump?.ref,
+])
+
+type Pins = { bots: number[]; chats: number[] }
+
 function Main() {
   const bots = useLoad(() => invoke<Bot[]>('bots'), [])
   const statuses = useLoad(() => invoke<Status[]>('statuses'), [], 2000)
@@ -106,7 +139,9 @@ function Main() {
   const approvals = inbox.data?.approvals ?? []
   // Bots that aren't working (an account or a messaging app that won't connect) need you too.
   const troubled = (statuses.data ?? []).flatMap(s => { const t = troubleOf(s); return t ? [{ id: s.bot_id, text: t }] : [] })
-  const needs = inboxCount(inbox.data) + troubled.length
+  // Keep the badges in sync with Inbox. Suggestions can wait without a warning badge.
+  const { decide: decisions, problems: failures, later } = inboxCounts(inbox.data, troubled.length)
+  const needs = decisions + failures + later
   const [chatId, setChatId] = useState<number>(LOCAL)
   const [botId, setBotId] = useState<number>(1) // for the bot page; 0 = new bot
   const [incognito, setIncognito] = useState(false)
@@ -115,37 +150,96 @@ function Main() {
   // Incognito ends when you go to another chat.
   useEffect(() => setIncognito(false), [chatId])
   // A link to the live computer (a bot asking you to take over) opens it: #computer. "Edit in Mimir" on a chat app's
-  // card opens Needs you, where the card is: #approval-<id> (a webhook out's link: #inbox). A sign-in card's opens the sign-in form: #signin. A task
-  // a bot did in its own chat for another bot links to that bot's chat: #bot-<id>.
-  const linked = (): View | null => location.hash === '#computer' ? 'computer' : location.hash === '#inbox' || location.hash.startsWith('#approval-') ? 'inbox' : null
-  const [view, setView] = useState<View>(() => linked() ?? 'chat')
+  // card opens the inbox, where the card is: #approval-<id> (a webhook out's link: #inbox). A sign-in card's opens the
+  // sign-in form: #signin. A task a bot did in its own chat for another bot links to that bot's chat: #bot-<id>.
+  // Anything else opens on Today.
+  const [view, setView] = useState<View>(() => { const l = linkOf(location.hash); return l && 'view' in l ? l.view : l && 'bot' in l ? 'chat' : 'today' })
+  // What the inbox opens on: a card ('approval-<id>', 'run-<id>') or a tab ('needs', 'following', 'finished').
+  const [focus, setFocus] = useState<string | undefined>(() => { const l = linkOf(location.hash); return l && 'view' in l ? l.focus : undefined })
+  // Each explicit "open the inbox" starts it afresh, even on the same card.
+  const [inboxN, setInboxN] = useState(0)
+  // A run or routine to show when a section opens (from Today or the inbox), once.
+  const [jump, setJump] = useState<Jump | null>(null)
+  // Opening a different chat’s run or routine must leave the current conversation and its draft intact.
+  const [sheetChatId, setSheetChatId] = useState<number>()
+  // The page under the sheets: Today or the chat. A sheet closes back to it.
+  const [base, setBase] = useState<'today' | 'chat'>(() => view === 'chat' ? 'chat' : 'today')
+  const surface = view === 'today' || view === 'chat' ? view : base
   const [signIn, setSignIn] = useState(false)
+  // On a phone the sidebar is a full screen of its own, opened from the tab bar's Chats.
+  const [phoneList, setPhoneList] = useState(false)
+  // A bot's right-click menu, a chat's, or pause choices (for one bot, or all of them: id null).
+  const [menu, setMenu] = useState<{ x: number; y: number; id: number | null; pick?: boolean; chat?: number } | null>(null)
+
+  const go = (v: View, sheetId?: number) => {
+    setPhoneList(false)
+    setView(v)
+    setJump(null)
+    setSheetChatId(sheetId)
+    if (v === 'today' || v === 'chat') setBase(v)
+  }
+  const openInbox = (f?: string) => { go('inbox'); setFocus(f); setInboxN(n => n + 1) }
+
+  // Back: the browser's, a phone's back gesture, a mouse's back button, ⌘[, or the sidebar's arrow.
+  const spot: Spot = { view, base, chatId, chatBot, viaBot, botId, focus, phoneList, sheetChatId, jump }
+  const nav = useBackStack(spot, spotKey, s => {
+    setView(s.view)
+    setBase(s.base)
+    setChatId(s.chatId)
+    setChatBot(s.chatBot)
+    setViaBot(s.viaBot)
+    setBotId(s.botId)
+    setFocus(s.focus)
+    setPhoneList(s.phoneList)
+    setSheetChatId(s.sheetChatId)
+    if (s.view === 'inbox') setInboxN(n => n + 1)
+    setJump(s.jump)
+    setMenu(null)
+  }, (prev, next) => prev.view === 'bot' && next.view === 'bot' && prev.botId === 0)
+  // A sheet closes back to the page it opened over: as Back when that's the step before, so Back doesn't reopen it.
+  const closeSheet = () => {
+    const p = nav.previous()
+    if (p && spotKey(p) === spotKey({ ...spot, view: base, phoneList: false, sheetChatId: undefined, jump: null })) nav.back()
+    else go(base)
+  }
+
   useEffect(() => {
-    const go = () => {
-      const v = linked()
-      const bot = /^#bot-(\d+)$/.exec(location.hash)
-      if (v) setView(v)
-      else if (location.hash === '#signin') setSignIn(true)
-      else if (bot) { setChatBot(Number(bot[1])); setChatId(LOCAL); setIncognito(false); setViaBot(true); setView('chat') }
-      else return
-      history.replaceState(null, '', location.pathname + location.search)
+    const follow = () => {
+      const l = linkOf(location.hash)
+      if (!l) return
+      if ('signin' in l) setSignIn(true)
+      else if ('bot' in l) { setChatBot(l.bot); setChatId(LOCAL); setIncognito(false); setViaBot(true); go('chat') }
+      else if (l.view === 'inbox') openInbox(l.focus)
+      else go(l.view)
+      nav.mark(location.pathname + location.search)
     }
-    go()
-    window.addEventListener('hashchange', go)
-    return () => window.removeEventListener('hashchange', go)
-  }, [])
+    follow()
+    window.addEventListener('hashchange', follow)
+    return () => window.removeEventListener('hashchange', follow)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
   // Tell the server where its web app is reached, for links in messages (only a server keeps it).
   useEffect(() => {
     const at = inDesktop ? remoteServer()?.url : location.origin
     if (at && (!inDesktop || remoteServer())) invoke('public_url', { url: at }).catch(() => {})
   }, [])
+
+  // The sidebar: its width and whether it's folded to icons (kept on this device), and what you pinned to its top.
+  const [railWidth, setRailWidth] = useStored('mimir.rail.width', RAIL_DEFAULT)
+  const [collapsed, setCollapsed] = useStored('mimir.rail.collapsed', false)
+  const [pins, setPins] = useStored<Pins>('mimir.pins', { bots: [], chats: [] })
+  const pin = (kind: keyof Pins, id: number) => setPins(p => ({ ...p, [kind]: p[kind].includes(id) ? p[kind].filter(x => x !== id) : [...p[kind], id] }))
+  // The bots and chats you went to last come first when you jump (⌘K).
+  const [recent, setRecent] = useStored<string[]>('mimir.recent', [])
+  const touch = (key: string) => setRecent(r => [key, ...r.filter(x => x !== key)].slice(0, 12))
+
   // The sidebar's selection is one highlight that glides to the chosen bot or chat.
   const railRef = useRef<HTMLDivElement>(null)
   const railOn = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
     const el = railRef.current
     if (!el) return
-    const on = el.querySelector<HTMLElement>('.rail-item.on')
+    // Bots and chats only: the places above them have their own highlight.
+    const on = el.querySelector<HTMLElement>(':scope > .rail-item.on')
     el.classList.toggle('has-glide', !!on)
     if (!on) return
     // Glide only when the selection changes; when the list itself shifts (bots loading), jump.
@@ -172,16 +266,25 @@ function Main() {
   // A meeting being transcribed (this computer), for the sidebar's dot.
   const meetingNow = useLoad(() => inDesktop ? localInvoke<{ recording: boolean }>('meeting', { action: 'status' }) : Promise.resolve({ recording: false }), [], 3000)
   const recording = !!meetingNow.data?.recording
-  const openBot = (id: number) => { setBotId(id); setView('bot'); setMenu(null) }
-  // From elsewhere (Needs you): the chat as a whole, not the bot view you had open before.
-  const openChat = (id: number, v: Tab) => { setChatId(id); setViaBot(false); setView(v) }
+  const openBot = (id: number) => { setBotId(id); go('bot'); setMenu(null) }
+  // From elsewhere (Today, the inbox): the chat as a whole, not the bot view you had open before; `ref` is the run
+  // (Activity) or routine (Routines) to show there.
+  const openChat = (id: number, v: Tab, ref?: number) => {
+    if (v === 'chat') {
+      setChatId(id)
+      setViaBot(false)
+      setIncognito(false)
+      go(v)
+      return
+    }
+    go(v, id)
+    if (ref !== undefined && (v === 'activity' || v === 'routines')) setJump({ tab: v, ref, n: Date.now() })
+  }
   // Clicking a bot opens a chat with it (on this computer); its settings are a right-click (or the gear by the
   // composer's bot picker) away.
-  const talkTo = (id: number) => { setChatBot(id); setChatId(LOCAL); setIncognito(false); setViaBot(true); setView('chat'); setMenu(null) }
+  const talkTo = (id: number) => { setChatBot(id); setChatId(LOCAL); setIncognito(false); setViaBot(true); go('chat'); setMenu(null); touch(`b${id}`) }
   // The chat stays as it was under whatever opens over it.
   const botChat = viaBot && chat.chat_id === LOCAL
-  // A bot's right-click menu, or pause choices (for one bot, or all of them: id null).
-  const [menu, setMenu] = useState<{ x: number; y: number; id: number | null; pick?: boolean } | null>(null)
   // A bot file being read before it's added (from a file, or a bot's own for Duplicate).
   const [importing, setImporting] = useState<{ text: string; duplicateOf?: number } | null>(null)
   const pauses = useLoad(() => invoke<Pause[]>('pause'), [], 5000)
@@ -192,10 +295,8 @@ function Main() {
     return u.length ? (u.includes(0) ? 0 : Math.max(...u)) : undefined
   }
   const setPause = (botId: number | null, on: boolean, until = 0) => { setMenu(null); invoke('pause', { botId, on, until }).then(pauses.reload, e => tell(String(e))) }
-  // On a phone the sidebar is a full screen of its own, opened from the tab bar's Chats.
-  const [phoneList, setPhoneList] = useState(false)
-  const phoneTab = phoneList || view === 'chat' ? 'chats' : view
-  const go = (v: View) => { setPhoneList(false); setView(v) }
+  const sheetOpen = view !== 'today' && view !== 'chat'
+  const phoneTab = phoneList || view === 'chat' ? 'chats' : view === 'today' ? 'today' : view === 'inbox' ? (focus === 'following' ? 'tasks' : 'inbox') : 'more'
   // A bot pointing at a setting ("Settings → Email") opens Settings searched for it.
   const [find, setFind] = useState('')
   useEffect(() => { if (view !== 'settings') setFind('') }, [view])
@@ -206,50 +307,76 @@ function Main() {
     // What's in front: Settings' own search box, or the chat's (it opens from its button) when no sheet covers it;
     // anything else, Memory's.
     const sheet = !!document.querySelector('.sheet')
-    const box = document.querySelector<HTMLInputElement>(sheet ? '.sheet .settings-search input' : '.chat-search input')
+    const box = document.querySelector<HTMLInputElement>(sheet ? '.sheet .settings-search input' : '.chat-host:not([hidden]) .chat-search input')
     if (box) { box.focus(); box.select(); return }
-    const open = !sheet && document.querySelector<HTMLButtonElement>('.chat-search-toggle')
+    const open = !sheet && document.querySelector<HTMLButtonElement>('.chat-host:not([hidden]) .chat-search-toggle')
     if (open) { open.click(); return }
-    setView('memory')
+    go('memory')
     setTimeout(() => document.querySelector<HTMLInputElement>('.sheet .search input')?.focus(), 50)
   }
-  // The macOS menu bar sends its commands here (same actions as the shortcuts below).
+  // ⌘K: jump to a bot, a chat or a place.
+  const [palette, setPalette] = useState(false)
+  // The macOS menu bar and the tray send their commands here (same actions as the shortcuts below).
+  const command = useRef<(id: string) => void>(() => {})
+  useLayoutEffect(() => { command.current = id => {
+    if (id === 'new_bot') openBot(0)
+    else if (id === 'search') findIt()
+    else if (id === 'inbox') openInbox()
+    else if (id === 'tasks') openInbox('following')
+    else if (['today', 'settings', 'chat', 'memory', 'skills', 'routines', 'activity', 'meetings', 'computer'].includes(id)) go(id as View)
+  } })
   useEffect(() => {
     if (!inDesktop) return
     let off: (() => void) | undefined
-    import('@tauri-apps/api/event').then(({ listen }) => listen<string>('menu', e => {
-      const id = e.payload
-      if (id === 'new_bot') { setBotId(0); setView('bot') }
-      else if (id === 'search') findIt()
-      else if (['settings', 'inbox', 'chat', 'memory', 'skills', 'routines', 'activity', 'meetings'].includes(id)) setView(id as View)
-    })).then(u => { off = u }, () => {})
+    import('@tauri-apps/api/event').then(({ listen }) => listen<string>('menu', e => command.current(e.payload))).then(u => { off = u }, () => {})
     return () => off?.()
   }, [])
-  // ⌘K: jump to a bot, a chat or a place.
-  const [palette, setPalette] = useState(false)
-  // ⌘ on macOS, Ctrl elsewhere: 1–5 sections, 0 Needs you, comma Settings, N new bot, F search (this chat, or memory), K jump.
+  // ⌘ on macOS, Ctrl elsewhere: 1–5 sections, 6 Today, 0 inbox, comma Settings, N new bot, F search (this chat, or
+  // memory), K jump, \ fold the sidebar, [ back.
+  const onKey = useRef<(e: KeyboardEvent) => void>(() => {})
+  useLayoutEffect(() => { onKey.current = e => {
+    if (e.defaultPrevented || document.querySelector('.ask-backdrop, .confirm-box')) return
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
+    const tab = TABS[Number(e.key) - 1]
+    if (tab) go(tab.id)
+    else if (e.key === '6') go('today')
+    else if (e.key === ',') go('settings')
+    else if (e.key === '0') openInbox()
+    else if (e.key === 'n') openBot(0)
+    else if (e.key === 'f') findIt()
+    else if (e.key === 'k') setPalette(o => !o)
+    else if (e.key === '\\') setCollapsed(c => !c)
+    else if (e.key === '[' && nav.canBack) nav.back()
+    else return
+    e.preventDefault()
+  } })
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
-      const tab = TABS[Number(e.key) - 1]
-      if (tab) setView(tab.id)
-      else if (e.key === ',') setView('settings')
-      else if (e.key === '0') setView('inbox')
-      else if (e.key === 'n') { setBotId(0); setView('bot') }
-      else if (e.key === 'f') findIt()
-      else if (e.key === 'k') setPalette(o => !o)
-      else return
-      e.preventDefault()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    const k = (e: KeyboardEvent) => onKey.current(e)
+    window.addEventListener('keydown', k)
+    return () => window.removeEventListener('keydown', k)
   }, [])
   const chatName = (c: Chat) => c.chat_id === LOCAL ? LOCAL_NAME : c.title || `Chat ${c.chat_id}`
   const ch = CHANNEL[chat.chat_id === LOCAL ? 'local' : chat.channel] ?? CHANNEL.local
 
   const current = chatBot ?? botList[0]?.id ?? 1
-  // A bot's row is lit while you chat with it, or while its page is open over the chat.
-  const botOn = (id: number) => view === 'bot' ? botId === id : botChat && current === id
+  // A bot's row is lit while you chat with it, or while its page is open over the chat (or over Today).
+  const botOn = (id: number) => view === 'bot' ? botId === id : surface === 'chat' && botChat && current === id
+  // A row's menu: right-click, the menu key or Shift+F10 (from the keyboard there's no pointer: it opens by the row).
+  const rowMenu = (open: (at: { x: number; y: number }) => void) => ({
+    onContextMenu: (e: React.MouseEvent<HTMLElement>) => {
+      e.preventDefault()
+      const r = e.currentTarget.getBoundingClientRect()
+      open(e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: r.left + 24, y: r.bottom })
+    },
+    onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
+      // Not every browser turns these into a contextmenu event.
+      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+        e.preventDefault()
+        const r = e.currentTarget.getBoundingClientRect()
+        open({ x: r.left + 24, y: r.bottom })
+      }
+    },
+  })
   const botRow = (b: Bot) => {
     const st = statusOf(b.id)
     const on = online(st)
@@ -259,22 +386,9 @@ function Main() {
     const w: Busy | undefined = asks ? { bot_id: b.id, chat_id: 0, trigger: 'ask', step: 'Waiting for your OK' } : busy.data?.find(x => x.bot_id === b.id)
     const title = titles.data?.find(t => t.bot_id === b.id)?.title
     return (
-      <button key={b.id} className={'rail-item' + (botOn(b.id) ? ' on' : '')}
+      <button key={`b${b.id}`} type="button" className={'rail-item rail-bot' + (botOn(b.id) ? ' on' : '')}
         onClick={() => talkTo(b.id)} title={`Chat with ${b.name} · right-click for settings`}
-        onContextMenu={e => {
-          e.preventDefault()
-          // From the keyboard there's no pointer: open it by the row.
-          const r = e.currentTarget.getBoundingClientRect()
-          setMenu(e.clientX || e.clientY ? { x: e.clientX, y: e.clientY, id: b.id } : { x: r.left + 24, y: r.bottom, id: b.id })
-        }}
-        onKeyDown={e => {
-          // The menu key and Shift+F10 open the menu (not every browser turns them into a contextmenu event).
-          if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-            e.preventDefault()
-            const r = e.currentTarget.getBoundingClientRect()
-            setMenu({ x: r.left + 24, y: r.bottom, id: b.id })
-          }
-        }}>
+        {...rowMenu(at => setMenu({ ...at, id: b.id }))}>
         <Avatar id={b.id} name={b.name} size={30} presence={p} mood={w ? busyMood(w) : undefined} />
         <span className="ri-text"><span className="ri-name">{b.name}</span>
           <span className={'ri-sub' + (w ? ' busy' : '')}>{w ? busyLabel(w)
@@ -284,12 +398,45 @@ function Main() {
       </button>
     )
   }
-  const openChatHere = (id: number) => { setChatId(id); setViaBot(false); setView('chat') }
-  const SHEETS: Partial<Record<View, string>> = { settings: 'Settings', inbox: 'Needs you', computer: 'Computer', meetings: 'Meetings', memory: 'Memory', skills: 'Skills', routines: 'Routines', activity: 'Activity' }
+  const openChatHere = (id: number) => { setChatId(id); setViaBot(false); go('chat'); touch(`c${id}`) }
+  const chatRow = (c: Chat) => {
+    const cc = CHANNEL[c.chat_id === LOCAL ? 'local' : c.channel] ?? CHANNEL.local
+    return (
+      <button key={`c${c.chat_id}`} type="button" className={'rail-item rail-chat' + (surface === 'chat' && !botChat && view !== 'bot' && c.chat_id === chat.chat_id ? ' on' : '')}
+        onClick={() => openChatHere(c.chat_id)} title={collapsed ? chatName(c) : undefined}
+        {...rowMenu(at => setMenu({ ...at, id: null, chat: c.chat_id }))}>
+        <span className="ri-glyph"><Icon name={cc.icon} size={14} /></span>
+        <span className="ri-text"><span className="ri-name">{chatName(c)}</span><span className="ri-sub">{c.family ? `${cc.name} · family` : `${cc.name}${c.guest ? ' · guest' : ''}${c.household && c.guest ? ' · household' : ''}`}</span></span>
+        <span className="ri-count" title={`${c.memories} memories`}>{c.memories || ''}</span>
+      </button>
+    )
+  }
+  const pinnedBots = pins.bots.flatMap(id => botList.filter(b => b.id === id))
+  const pinnedChats = pins.chats.flatMap(id => list.filter(c => c.chat_id === id))
+  const otherBots = botList.filter(b => !pins.bots.includes(b.id))
+  const otherChats = list.filter(c => !pins.chats.includes(c.chat_id))
+
+  const inboxOn = view === 'inbox' && focus !== 'following'
+  const SHEETS: Partial<Record<View, string>> = { settings: 'Settings', inbox: focus === 'following' ? 'Tasks' : 'Inbox', computer: 'Computer', meetings: 'Meetings', memory: 'Memory', skills: 'Skills', routines: 'Routines', activity: 'Activity', more: 'More' }
   const sheetLabel = view === 'bot' ? (botId === 0 ? 'New bot' : botOf(botId).name) : SHEETS[view]
   const talking = botOf(current)
   const tools = TABS.filter(t => t.id !== 'chat')
   const section = tools.some(t => t.id === view)
+  const sectionId = sheetChatId ?? chat.chat_id
+  const sectionChat = list.find(c => c.chat_id === sectionId)
+  const sectionName = sectionChat ? chatName(sectionChat) : `Chat ${sectionId}`
+  const inboxLabel = ['Inbox', decisions && `${decisions} waiting for you`, failures && `${failures} problems`, later && `${later} suggestions`].filter(Boolean).join(', ')
+  // The places at the top of the sidebar (a tab bar on a phone).
+  const places: { id: string; label: string; icon: ReactNode; on: boolean; run: () => void; hint?: string; aria?: string; extra?: ReactNode; cls?: string }[] = [
+    { id: 'today', label: 'Today', icon: <NavIcon name="today" />, on: view === 'today', run: () => go('today'), hint: shortcut('6') },
+    { id: 'inbox', label: 'Inbox', icon: <Icon name="inbox" size={16} />, on: inboxOn, run: () => openInbox(), hint: shortcut('0'), aria: inboxLabel, cls: ' inbox-item' + (decisions || failures ? ' waiting' : ''),
+      extra: <span className="nav-badges">
+        {decisions > 0 && <span className="badge count decisions" key={`d${decisions}`} title={`${decisions} waiting for your decision`}>{decisions}</span>}
+        {failures > 0 && <span className="badge danger failures" key={`f${failures}`} title={`${failures} not working`}><Icon name="alert" size={11} />{failures}</span>}
+      </span> },
+    { id: 'tasks', label: 'Tasks', icon: <NavIcon name="tasks" />, on: view === 'inbox' && focus === 'following', run: () => openInbox('following') },
+    ...tools.map(t => ({ id: t.id, label: t.label, icon: <Icon name={t.icon} size={16} />, on: view === t.id, run: () => go(t.id), hint: shortcut(String(TABS.indexOf(t) + 1)) })),
+  ]
   // Over the chat, floating: who you're talking to (their page, on a click) and the chat's sections.
   const top = (
     <>
@@ -330,137 +477,207 @@ function Main() {
         )}
         {tools.map(t => (
           <button key={t.id} type="button" className={'chat-tool' + (view === t.id ? ' on' : '')} aria-label={t.label} aria-pressed={view === t.id} title={t.hint}
-            onClick={() => setView(view === t.id ? 'chat' : t.id)}><Icon name={t.icon} size={16} /></button>
+            onClick={() => view === t.id ? closeSheet() : go(t.id)}><Icon name={t.icon} size={16} /></button>
         ))}
       </div>
     </>
   )
+  // Recent bots and chats first, then the rest as the sidebar has them.
+  const byRecent = (a: PaletteItem, b: PaletteItem) => {
+    const i = recent.indexOf(a.key), j = recent.indexOf(b.key)
+    return (i < 0 ? 99 : i) - (j < 0 ? 99 : j)
+  }
   const paletteItems: PaletteItem[] = [
-    ...botList.map(b => ({ key: `b${b.id}`, label: b.name, sub: titles.data?.find(t => t.bot_id === b.id)?.title ?? 'Bot', icon: <Avatar id={b.id} name={b.name} size={24} still />, run: () => talkTo(b.id) })),
-    ...list.map(c => ({ key: `c${c.chat_id}`, label: chatName(c), sub: `${(CHANNEL[c.chat_id === LOCAL ? 'local' : c.channel] ?? CHANNEL.local).name} · chat`, icon: <Icon name={(CHANNEL[c.chat_id === LOCAL ? 'local' : c.channel] ?? CHANNEL.local).icon} size={15} />, run: () => openChatHere(c.chat_id) })),
-    { key: 'inbox', label: 'Needs you', sub: needs ? `${needs} waiting for you` : 'All clear', icon: <Icon name="inbox" size={15} />, hint: shortcut('0'), run: () => setView('inbox') },
-    ...tools.map((t, i) => ({ key: t.id, label: t.label, icon: <Icon name={t.icon} size={15} />, hint: shortcut(String(i + 2)), run: () => setView(t.id) })),
+    ...[
+      ...botList.map(b => ({ key: `b${b.id}`, label: b.name, sub: titles.data?.find(t => t.bot_id === b.id)?.title ?? 'Bot', icon: <Avatar id={b.id} name={b.name} size={24} still />, run: () => talkTo(b.id) })),
+      ...list.map(c => ({ key: `c${c.chat_id}`, label: chatName(c), sub: `${(CHANNEL[c.chat_id === LOCAL ? 'local' : c.channel] ?? CHANNEL.local).name} · chat`, icon: <Icon name={(CHANNEL[c.chat_id === LOCAL ? 'local' : c.channel] ?? CHANNEL.local).icon} size={15} />, run: () => openChatHere(c.chat_id) })),
+    ].toSorted(byRecent),
+    { key: 'today', label: 'Today', sub: 'What happened and what’s next', icon: <NavIcon name="today" size={15} />, hint: shortcut('6'), run: () => go('today') },
+    { key: 'inbox', label: 'Inbox', sub: needs ? `${needs} waiting for you` : 'All clear', icon: <Icon name="inbox" size={15} />, hint: shortcut('0'), run: () => openInbox() },
+    { key: 'tasks', label: 'Tasks', sub: 'What your bots are following', icon: <NavIcon name="tasks" size={15} />, run: () => openInbox('following') },
+    ...tools.map(t => ({ key: t.id, label: t.label, icon: <Icon name={t.icon} size={15} />, hint: shortcut(String(TABS.indexOf(t) + 1)), run: () => go(t.id) })),
     { key: 'new', label: 'New bot', icon: <Icon name="plus" size={15} />, hint: shortcut('N'), run: () => openBot(0) },
-    { key: 'settings', label: 'Settings', icon: <Icon name="settings" size={15} />, hint: shortcut(','), run: () => setView('settings') },
-    ...(inDesktop ? [{ key: 'meetings', label: 'Meetings', sub: recording ? 'Transcribing…' : 'Transcribe a call', icon: <Icon name="mic" size={15} />, run: () => setView('meetings') }] : []),
-    ...(computer.data?.enabled ? [{ key: 'computer', label: 'Computer', sub: 'Watch or take over', icon: <Icon name="laptop" size={15} />, run: () => setView('computer') }] : []),
+    { key: 'settings', label: 'Settings', icon: <Icon name="settings" size={15} />, hint: shortcut(','), run: () => go('settings') },
+    ...(inDesktop ? [{ key: 'meetings', label: 'Meetings', sub: recording ? 'Transcribing…' : 'Transcribe a call', icon: <Icon name="mic" size={15} />, run: () => go('meetings') }] : []),
+    ...(computer.data?.enabled ? [{ key: 'computer', label: 'Computer', sub: 'Watch or take over', icon: <Icon name="laptop" size={15} />, run: () => go('computer') }] : []),
+    { key: 'fold', label: collapsed ? 'Show the sidebar' : 'Fold the sidebar to icons', icon: <NavIcon name="sidebar" size={15} />, hint: shortcut('\\'), run: () => setCollapsed(c => !c) },
     allPause ? { key: 'pause', label: 'Resume all bots', icon: <Icon name="play" size={15} />, run: () => setPause(null, false) }
       : { key: 'pause', label: 'Pause all bots…', icon: <Icon name="pause" size={15} />, run: () => setMenu({ x: window.innerWidth / 2 - 95, y: 140, id: null, pick: true }) },
+  ]
+  // A phone's More: everything that isn't in the tab bar.
+  const more: { key: string; label: string; sub?: string; icon: ReactNode; run: () => void }[] = [
+    ...tools.map(t => ({ key: t.id, label: t.label, sub: `For ${chat.chat_id === LOCAL ? LOCAL_NAME : chatName(chat)}`, icon: <Icon name={t.icon} size={16} />, run: () => go(t.id) })),
+    { key: 'bots', label: 'Bots', sub: `${botList.length} ${botList.length === 1 ? 'bot' : 'bots'}`, icon: <NavIcon name="bots" />, run: () => setPhoneList(true) },
+    { key: 'new', label: 'New bot', icon: <Icon name="plus" size={16} />, run: () => openBot(0) },
+    { key: 'search', label: 'Find a bot, chat or place', icon: <Icon name="search" size={16} />, run: () => setPalette(true) },
+    ...(inDesktop ? [{ key: 'meetings', label: 'Meetings', sub: recording ? 'Transcribing…' : 'Transcribe a call', icon: <Icon name="mic" size={16} />, run: () => go('meetings') }] : []),
+    ...(computer.data?.enabled ? [{ key: 'computer', label: 'Computer', sub: 'Watch or take over', icon: <Icon name="laptop" size={16} />, run: () => go('computer') }] : []),
+    { key: 'settings', label: 'Settings', icon: <Icon name="settings" size={16} />, run: () => go('settings') },
+  ]
+  const phoneTabs: { id: typeof phoneTab; label: string; icon: ReactNode; run: () => void }[] = [
+    { id: 'today', label: 'Today', icon: <NavIcon name="today" size={20} />, run: () => go('today') },
+    // The sidebar's screen; a sheet that was open closes, so a chat picked there shows.
+    { id: 'chats', label: 'Chats', icon: <Icon name="chat" size={20} />, run: () => { if (sheetOpen) go(base); setPhoneList(true) } },
+    { id: 'inbox', label: 'Inbox', icon: <Icon name="inbox" size={20} />, run: () => openInbox() },
+    { id: 'tasks', label: 'Tasks', icon: <NavIcon name="tasks" size={20} />, run: () => openInbox('following') },
+    { id: 'more', label: 'More', icon: <Icon name="more" size={20} />, run: () => go('more') },
   ]
 
   return (
     <Bots.Provider value={botOf}>
     <Paused.Provider value={pausedOf}>
-    <div className={'app' + (phoneList ? ' list' : '')}>
-      <aside className="rail" aria-label="Bots and chats"
+    <div className={'app shell' + (phoneList ? ' list' : '') + (collapsed ? ' rail-collapsed' : '')} style={{ '--rail-w': `${railWidth}px` } as React.CSSProperties}>
+      <aside className="rail" aria-label="Sidebar"
         onClick={e => { if ((e.target as Element).closest('.rail-item, .rail-tool')) setPhoneList(false) }}>
         <div className="rail-top" data-tauri-drag-region>
           <div className="brand" data-tauri-drag-region><img src="/logo.png" alt="" />Mimir{remoteServer() && <span className="where" title={remoteServer()!.url}>server</span>}</div>
           <span className="rail-tools">
+            {nav.canBack && <button type="button" className="rail-tool rail-back" onClick={nav.back} aria-label="Back" title={`Back  ${shortcut('[')}`}><NavIcon name="back" size={16} /></button>}
             <button type="button" className="rail-tool" onClick={() => setPalette(true)} aria-label="Find a bot, chat or place" title={`Find a bot, chat or place  ${shortcut('K')}`}><Icon name="search" size={15} /></button>
             <button type="button" className="rail-tool" onClick={() => openBot(0)} aria-label="New bot" title={`New bot  ${shortcut('N')}`}><Icon name="plus" size={16} /></button>
+            <button type="button" className="rail-tool rail-fold" onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? 'Show the sidebar' : 'Fold the sidebar'} aria-expanded={!collapsed}
+              title={`${collapsed ? 'Show the sidebar' : 'Fold the sidebar to icons'}  ${shortcut('\\')}`}><NavIcon name="sidebar" size={16} /></button>
           </span>
         </div>
         <div className="rail-scroll" ref={railRef}>
           <span className="rail-glide" aria-hidden="true" />
+          <nav className="rail-nav" aria-label="Places">
+            {places.map(p => (
+              <button key={p.id} type="button" className={'rail-item nav-item nav-' + p.id + (p.cls ?? '') + (p.on ? ' on' : '')} aria-current={p.on ? 'page' : undefined}
+                aria-label={collapsed || p.aria ? p.aria ?? p.label : undefined} title={p.hint ? `${p.label}  ${p.hint}` : p.label} onClick={p.run}>
+                <span className="nav-glyph">{p.icon}</span>
+                <span className="ri-text"><span className="ri-name">{p.label}</span></span>
+                {p.extra}
+              </button>
+            ))}
+          </nav>
           {allPause && (
             <button className="rail-item" onClick={() => setPause(null, false)} title="Resume all bots">
               <span className="ri-glyph"><Icon name="pause" size={15} /></span>
               <span className="ri-text"><span className="ri-name">All bots paused</span><span className="ri-sub">{allPause.until ? `Back ${ahead(allPause.until)}` : 'Click to resume'}</span></span>
             </button>
           )}
-          <div className="rail-label">Bots</div>
-          {botList.map(botRow)}
-          <div className="rail-label">Chats</div>
-          {list.map(c => {
-            const cc = CHANNEL[c.chat_id === LOCAL ? 'local' : c.channel] ?? CHANNEL.local
-            return (
-              <button key={c.chat_id} className={'rail-item rail-chat' + (!botChat && view !== 'bot' && c.chat_id === chat.chat_id ? ' on' : '')} onClick={() => openChatHere(c.chat_id)}>
-                <span className="ri-glyph"><Icon name={cc.icon} size={14} /></span>
-                <span className="ri-text"><span className="ri-name">{chatName(c)}</span><span className="ri-sub">{c.family ? `${cc.name} · family` : `${cc.name}${c.guest ? ' · guest' : ''}${c.household && c.guest ? ' · household' : ''}`}</span></span>
-                <span className="ri-count" title={`${c.memories} memories`}>{c.memories || ''}</span>
-              </button>
-            )
-          })}
+          {(pinnedBots.length > 0 || pinnedChats.length > 0) && <div className="rail-label">Pinned</div>}
+          {pinnedBots.map(botRow)}
+          {pinnedChats.map(chatRow)}
+          {otherBots.length > 0 && <div className="rail-label">Bots</div>}
+          {otherBots.map(botRow)}
+          {otherChats.length > 0 && <div className="rail-label">Chats</div>}
+          {otherChats.map(chatRow)}
           {list.length <= 1 && <p className="rail-hint">Telegram, Slack and Discord chats appear here once you pair them.</p>}
         </div>
         <div className="rail-foot">
-          <button className={'rail-item inbox-item' + (view === 'inbox' ? ' on' : '') + (needs ? ' waiting' : '')} onClick={() => setView('inbox')} title={`Needs you  ${shortcut('0')}`}>
-            <Icon name="inbox" size={16} />
-            <span className="ri-text"><span className="ri-name">Needs you</span></span>
-            {needs > 0 ? <span className="badge count" key={needs}>{needs}</span> : <span className="ri-sub">All clear</span>}
+          <button type="button" className={'rail-item settings-item' + (view === 'settings' ? ' on' : '')} onClick={() => go('settings')} aria-label={collapsed ? 'Settings' : undefined} title={`Settings  ${shortcut(',')}`}>
+            <Icon name="settings" size={16} />
+            <span className="ri-text"><span className="ri-name">Settings</span></span>
           </button>
           {inDesktop && (
-            <button type="button" className={'rail-tool' + (view === 'meetings' ? ' on' : '')} onClick={() => setView('meetings')} aria-label="Meetings" title={recording ? 'Meetings: transcribing…' : 'Meetings: transcribe a call'}>
+            <button type="button" className={'rail-tool' + (view === 'meetings' ? ' on' : '')} onClick={() => go('meetings')} aria-label="Meetings" title={recording ? 'Meetings: transcribing…' : 'Meetings: transcribe a call'}>
               <Icon name="mic" size={16} />{recording && <span className="rec-dot" aria-label="Recording" />}
             </button>
           )}
           {computer.data?.enabled && (
-            <button type="button" className={'rail-tool' + (view === 'computer' ? ' on' : '')} onClick={() => setView('computer')} aria-label="Computer" title={computer.data.running ? 'Computer: watch or take over' : 'Computer: starting…'}>
+            <button type="button" className={'rail-tool' + (view === 'computer' ? ' on' : '')} onClick={() => go('computer')} aria-label="Computer" title={computer.data.running ? 'Computer: watch or take over' : 'Computer: starting…'}>
               <Icon name="laptop" size={16} />
             </button>
           )}
-          <button type="button" className={'rail-tool' + (view === 'settings' ? ' on' : '')} onClick={() => setView('settings')} aria-label="Settings" title={`Settings  ${shortcut(',')}`}>
-            <Icon name="settings" size={16} />
-          </button>
         </div>
+        <RailResizer width={railWidth} setWidth={setRailWidth} collapsed={collapsed} setCollapsed={setCollapsed} />
       </aside>
 
       <main className="main">
-        {view !== 'inbox' && <Approvals list={approvals} chats={list} chatName={chatName} onDecided={inbox.reload} onOpen={() => setView('inbox')} />}
+        {view !== 'inbox' && surface === 'chat' && <Approvals list={approvals} chats={list} chatName={chatName} onDecided={inbox.reload} onOpen={() => openInbox()} />}
         {signIn && <SignInForm onClose={() => { setSignIn(false); inbox.reload() }} />}
 
-        {household ? (
-          // The household is memories only: nobody chats there.
-          <div className="page" key={`household-${chat.chat_id}`}>
-            <div className="col fade-in"><MemoryView chatId={chat.chat_id} onChange={chats.reload} /></div>
+        {surface === 'today' && (
+          <div className="page today-page" key="today" inert={sheetOpen}>
+            {!bots.data && bots.error ? <p role="alert" className="error">{bots.error} <button className="btn btn-sm" onClick={bots.reload}>Retry</button></p>
+              : !bots.data ? <LoadingRows label="Loading your bots" />
+              : <TodayView inbox={inbox.data} troubled={troubled} bots={botList} inboxError={inbox.error} retryInbox={inbox.reload} chatName={chatName} openBot={openBot} openChat={openChat} openInbox={openInbox} talkTo={talkTo} />}
           </div>
-        ) : (
-          <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} chat={chat} bots={botList} onTurn={chats.reload}
-            incognito={incognito && chat.chat_id === LOCAL} setIncognito={setIncognito} openBot={openBot} openSettings={openSettings} top={top}
-            botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} />
         )}
+
+        {/* The chat stays as it was (draft, scroll, incognito) under Today and the sheets. */}
+        <div className={'chat-host' + (surface === 'today' ? ' covered' : '')} inert={surface !== 'chat' || sheetOpen}>
+          {household ? (
+            // The household is memories only: nobody chats there.
+            <div className="page" key={`household-${chat.chat_id}`}>
+              <div className="col fade-in"><MemoryView chatId={chat.chat_id} onChange={chats.reload} /></div>
+            </div>
+          ) : (
+            <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} chat={chat} bots={botList} onTurn={chats.reload}
+              incognito={incognito && chat.chat_id === LOCAL} setIncognito={setIncognito} openBot={openBot} openSettings={openSettings} top={top}
+              botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} />
+          )}
+        </div>
 
         {sheetLabel && (
           // Keyed: each view starts at the top.
           // The chat's sections share one sheet, with tabs to move between them.
-          <Sheet key={`${section ? 'section' : view}-${chat.chat_id}-${botId}`} page={view} label={sheetLabel} onClose={() => setView('chat')} wide={view === 'settings' || view === 'computer'}
-            nav={section && !household ? <Segmented label="Sections" value={view as Tab} onChange={setView} options={tools} /> : undefined}
-            lead={chat.chat_id === LOCAL ? `${LOCAL_NAME}: shared by all your bots` : `${chatName(chat)} · ${ch.name}`}>
-            {view === 'memory' && <MemoryView chatId={chat.chat_id} onChange={chats.reload} />}
-            {view === 'skills' && <SkillsView chatId={chat.chat_id} />}
-            {view === 'routines' && <RoutinesView chatId={chat.chat_id} bots={botList} />}
-            {view === 'activity' && <ActivityView chatId={chat.chat_id} />}
+          <Sheet key={`${section ? 'section' : view}-${sectionId}-${botId}`} page={view} label={sheetLabel} onClose={closeSheet} wide={view === 'settings' || view === 'computer'}
+            nav={section && sectionChat?.channel !== 'household' ? <Segmented label="Sections" value={view as Tab} onChange={v => go(v, sheetChatId)} options={tools} /> : undefined}
+            lead={sectionId === LOCAL ? `${LOCAL_NAME}: shared by all your bots` : sectionName}>
+            {view === 'memory' && <MemoryView chatId={sectionId} onChange={chats.reload} />}
+            {view === 'skills' && <SkillsView chatId={sectionId} />}
+            {view === 'routines' && <RoutinesView key={`routines-${jump?.tab === 'routines' ? jump.n : 0}`} chatId={sectionId} bots={botList} initialRoutine={jump?.tab === 'routines' ? jump.ref : undefined} />}
+            {view === 'activity' && <ActivityView key={`activity-${jump?.tab === 'activity' ? jump.n : 0}`} chatId={sectionId} initialRun={jump?.tab === 'activity' ? jump.ref : undefined} />}
             {view === 'settings' && <SettingsView onComputer={computer.reload} find={find} />}
             {view === 'computer' && <ComputerView bots={botList} chats={list} chatName={chatName} />}
             {view === 'meetings' && <MeetingsView bots={botList} onSent={talkTo} />}
-            {view === 'inbox' && <InboxView data={inbox.data} troubled={troubled} reload={inbox.reload} chats={list} chatName={chatName} openBot={openBot} openChat={openChat} openSettings={() => setView('settings')} />}
+            {view === 'inbox' && <InboxView key={inboxN} focus={focus} onTab={setFocus} loadError={inbox.error} data={inbox.data} troubled={troubled} reload={inbox.reload} chats={list} chatName={chatName} openBot={openBot} openChat={openChat} openSettings={() => go('settings')} />}
+            {view === 'more' && (
+              <div className="more-page">
+                <div className="page-head"><h1 className="display">More</h1></div>
+                <div className="more-list">
+                  {more.map(m => (
+                    <button key={m.key} type="button" className="rail-item more-item" onClick={m.run}>
+                      <span className="ri-glyph">{m.icon}</span>
+                      <span className="ri-text"><span className="ri-name">{m.label}</span>{m.sub && <span className="ri-sub">{m.sub}</span>}</span>
+                      <Icon name="chevron" size={14} className="more-chev" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {view === 'bot' && (
               // Keyed on whether the bot has loaded too: right after "Create bot" the list hasn't caught up yet.
               <BotPage key={`${botId}:${botList.some(b => b.id === botId)}`} bot={botList.find(b => b.id === botId)} status={statusOf(botId)} canDelete={botList.length > 1}
                 // Only a new bot's page moves (to the bot it made): a slow save mustn't pull you back from another bot.
                 onSaved={id => { bots.reload(); statuses.reload(); if (botId === 0) setBotId(id) }}
-                onDeleted={() => { bots.reload(); if (chatBot === botId) { setChatBot(null); setViaBot(false) } setView('chat') }} onChat={() => talkTo(botId)} onImport={text => setImporting({ text })} />
+                onDeleted={() => { bots.reload(); if (chatBot === botId) { setChatBot(null); setViaBot(false) } setPins(p => ({ ...p, bots: p.bots.filter(x => x !== botId) })); go(base) }} onChat={() => talkTo(botId)} onImport={text => setImporting({ text })} />
             )}
           </Sheet>
         )}
       </main>
       <nav className="tabbar" aria-label="Sections">
-        {([['chats', 'Chats', 'chat'], ['inbox', 'Needs you', 'inbox'], ['memory', 'Memory', 'memory'], ['routines', 'Routines', 'clock']] as const).map(([id, label, icon]) => (
-          <button key={id} className={phoneTab === id ? 'on' : ''} aria-current={phoneTab === id ? 'page' : undefined}
-            onClick={() => id === 'chats' ? setPhoneList(true) : go(id)}>
-            <Icon name={icon} size={20} />{label}
-            {id === 'inbox' && needs > 0 && <span className="badge count">{needs}</span>}
+        {phoneTabs.map(t => (
+          <button key={t.id} type="button" className={'tab-' + t.id + (phoneTab === t.id ? ' on' : '')} aria-current={phoneTab === t.id ? 'page' : undefined}
+            aria-label={t.id === 'inbox' ? inboxLabel : undefined} onClick={t.run}>
+            {t.icon}{t.label}
+            {t.id === 'inbox' && (decisions > 0 ? <span className="badge count decisions">{decisions}</span>
+              : failures > 0 && <span className="badge danger failures">{failures}</span>)}
           </button>
         ))}
       </nav>
-      {menu && (menu.pick || menu.id === null
+      {menu && (menu.chat !== undefined
+        ? (() => {
+          const c = list.find(x => x.chat_id === menu.chat)
+          if (!c) return null
+          const pinned = pins.chats.includes(c.chat_id)
+          return <Menu key="chat" at={menu} name={chatName(c)} onClose={() => setMenu(null)} items={[
+            ['chat', 'Open chat', () => { setMenu(null); openChatHere(c.chat_id) }],
+            ['memory', 'Memory', () => { setMenu(null); openChat(c.chat_id, 'memory') }],
+            ['pin', pinned ? 'Unpin' : 'Pin to the top', () => { setMenu(null); pin('chats', c.chat_id) }],
+          ]} />
+        })()
+        : menu.pick || menu.id === null
         ? <Menu key="pick" at={menu} name={menu.id === null ? 'Pause all bots' : `Pause ${botOf(menu.id).name}`} items={pauseChoices(until => setPause(menu.id, true, until))} onClose={() => setMenu(null)} />
         : (() => {
           const id = menu.id, name = botOf(id).name
           return <Menu key="bot" at={menu} name={name} onClose={() => setMenu(null)} items={[
             ['chat', `Chat with ${name}`, () => talkTo(id)],
             ['settings', 'Settings', () => openBot(id)],
+            ['pin', pins.bots.includes(id) ? 'Unpin' : 'Pin to the top', () => { setMenu(null); pin('bots', id) }],
             ['copy', 'Duplicate…', () => { setMenu(null); invoke('export_bot', { id }).then(f => setImporting({ text: JSON.stringify(f), duplicateOf: id }), e => tell(String(e))) }],
             ['archive', 'Export…', () => {
               setMenu(null)

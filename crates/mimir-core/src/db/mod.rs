@@ -27,6 +27,7 @@ mod runs;
 mod settings;
 mod skills;
 mod suggestions;
+mod today;
 
 pub use approvals::*;
 pub use bots::*;

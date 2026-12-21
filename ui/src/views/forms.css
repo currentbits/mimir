@@ -1,0 +1,74 @@
+/* Forms in Routines and Settings: the routine editor's steps, its Advanced options and summary,
+   and the "More … settings" disclosures. Scoped to .rf / .set-more; uses the app's tokens only. */
+
+/* ---- routine editor ---- */
+.rf { gap: 18px; }
+.rf .rf-step { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.rf .rf-step > legend { display: flex; align-items: center; gap: 8px; padding: 0; margin-bottom: 8px; font-size: 14px; font-weight: 600; color: var(--text); }
+.rf .rf-num {
+  flex: none; width: 20px; height: 20px; display: inline-grid; place-items: center; border-radius: 99px;
+  font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; background: var(--accent-soft); color: var(--accent);
+}
+.rf .rf-step > .textarea { min-height: 72px; }
+.rf .rf-pair { display: flex; flex-wrap: wrap; gap: 10px 16px; margin-top: 2px; }
+.rf .rf-pair > .field-label { flex: 0 1 220px; min-width: 0; }
+.rf .rf-pair .select { width: 100%; }
+.rf .rf-hints:empty { display: none; }
+.rf .rf-hints { display: grid; gap: 4px; }
+.rf .rf-fit { width: fit-content; max-width: 100%; }
+.rf .rf-date { width: 180px; max-width: 100%; }
+.rf .rf-indent { padding-left: 12px; border-left: 2px solid var(--line); }
+.rf .rf-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.rf .rf-advanced { border-top: 0.5px solid var(--line); border-bottom: 0.5px solid var(--line); min-width: 0; }
+.rf .rf-advanced > summary {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; padding: 10px 2px; cursor: pointer;
+  list-style: none; border-radius: 6px; color: var(--text);
+}
+.rf .rf-advanced > summary::-webkit-details-marker { display: none; }
+.rf .rf-advanced > summary .icon { align-self: center; color: var(--text-3); flex: none; }
+.rf .rf-advanced[open] > summary .icon { transform: rotate(90deg); }
+.rf .rf-adv-title { font-size: 13px; font-weight: 600; }
+.rf .rf-adv-set { font-size: 12px; color: var(--text-3); min-width: 0; overflow-wrap: anywhere; }
+.rf .rf-advanced > summary:hover .rf-adv-title { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); }
+.rf .rf-adv-body { display: grid; gap: 14px; padding: 4px 0 16px; }
+@media (prefers-reduced-motion: no-preference) { .rf .rf-advanced > summary .icon { transition: transform .15s ease; } }
+
+.rf .rf-summary { display: grid; gap: 4px; padding: 12px 14px; border-radius: var(--radius); background: var(--hover); font-size: 13px; line-height: 1.5; color: var(--text-2); }
+.rf .rf-summary h3 { margin: 0 0 2px; font-size: 11px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); }
+.rf .rf-summary p { margin: 0; overflow-wrap: anywhere; }
+.rf .rf-summary b { color: var(--text); font-weight: 600; }
+.rf .rf-summary q { color: var(--text); }
+.rf .rf-summary .rf-missing { color: var(--pending); font-weight: 550; }
+
+.rf .rf-actions { justify-content: flex-end; align-items: center; }
+
+/* A routine brought into view from elsewhere (Today): lit for a moment. */
+.routine.rf-lit, .routine-inline.rf-lit { box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
+.routine[tabindex="-1"]:focus { outline: none; }
+.routine[tabindex="-1"]:focus-visible, .routine.rf-lit:focus { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: 10px; }
+@media (prefers-reduced-motion: no-preference) { .routine { transition: background-color .6s ease, box-shadow .6s ease; } }
+.rf-gone { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.rf-gone .linkish { font: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; color: inherit; }
+
+@media (max-width: 480px) {
+  .rf .rf-pair > .field-label { flex-basis: 100%; }
+  .rf .rf-actions > .btn { flex: 1 1 auto; }
+}
+
+/* ---- Settings: the less-used groups of a section, behind one disclosure ---- */
+.set-more { margin: -16px 0 40px; min-width: 0; }
+.set-more[hidden] { display: none !important; }
+.set-more > summary {
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: var(--radius); cursor: pointer; list-style: none;
+  color: var(--text-2); background: color-mix(in srgb, var(--text) 2%, transparent); border: 0.5px dashed var(--line-strong);
+}
+.set-more > summary::-webkit-details-marker { display: none; }
+.set-more > summary:hover { background: var(--hover); color: var(--text); }
+.set-more > summary .icon { flex: none; color: var(--text-3); }
+.set-more[open] > summary .icon { transform: rotate(90deg); }
+.set-more[open] > summary { margin-bottom: 20px; border-style: solid; }
+.set-more-title { font-size: 13px; font-weight: 600; flex: none; }
+.set-more-list { font-size: 12px; color: var(--text-3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) { .set-more > summary .icon { transition: transform .15s ease; } }
+@media (max-width: 480px) { .set-more > summary { flex-wrap: wrap; } .set-more-list { white-space: normal; } }

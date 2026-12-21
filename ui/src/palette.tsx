@@ -5,6 +5,7 @@ import { Icon } from './ui'
 export type PaletteItem = { key: string; label: string; sub?: string; icon: ReactNode; hint?: string; run: () => void }
 
 export function Palette({ items, onClose }: { items: PaletteItem[]; onClose: () => void }) {
+  const [opener] = useState(() => document.activeElement)
   const [q, setQ] = useState('')
   const [i, setI] = useState(0)
   const words = q.toLowerCase().split(/\s+/).filter(Boolean)
@@ -12,15 +13,19 @@ export function Palette({ items, onClose }: { items: PaletteItem[]; onClose: () 
   const at = Math.max(0, Math.min(i, hits.length - 1))
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => { list.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest' }) }, [at])
+  useEffect(() => () => {
+    if (document.activeElement === document.body && opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+  }, [opener])
   const pick = (it: PaletteItem) => { onClose(); it.run() }
   return (
     <div className="palette-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="palette" role="dialog" aria-label="Jump to">
+      <div className="palette" role="dialog" aria-modal="true" aria-label="Jump to">
         <label className="palette-bar"><Icon name="search" size={17} />
           <input autoFocus value={q} placeholder="Find a bot, chat or place" aria-label="Find a bot, chat or place" role="combobox"
             aria-expanded="true" aria-controls="palette-list" aria-activedescendant={hits[at] ? `pal-${hits[at].key}` : undefined}
             onChange={e => { setQ(e.target.value); setI(0) }}
             onKeyDown={e => {
+              if (e.key === 'Tab') { e.preventDefault(); return }
               if (e.key === 'ArrowDown') setI(Math.min(at + 1, hits.length - 1))
               else if (e.key === 'ArrowUp') setI(Math.max(at - 1, 0))
               else if (e.key === 'Enter') { if (hits[at]) pick(hits[at]) }

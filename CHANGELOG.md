@@ -4,6 +4,16 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Today and navigation
+- **Start on Today.** Open a request, a scheduled routine or the details of a recent reply from one page.
+  Running now shows work in progress, including tasks handed to other bots. Stop a supported reply from its row.
+- **Find what needs you.** Inbox separates decisions, problems and suggestions. Tasks opens Following, with
+  goals, quiet checks and watches. On a phone, use More for settings and the chat’s other sections.
+- **Make room for your work.** Pin a chat or bot, resize the sidebar or fold it to icons. Use the arrow keys
+  to move between tabs.
+- **Check a routine before saving.** The editor summarizes what will run, when and how you’ll hear about it.
+  Advanced options and less-used settings fold away. Search still finds them.
+
 ### Permissions
 - **Waiting approvals get checked again.** Changes to access, blocked tools and daily email limits still apply
   when a routine’s request runs later. Clearing history keeps the limit in place.

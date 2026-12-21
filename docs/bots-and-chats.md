@@ -1,5 +1,24 @@
 # Bots and chats
 
+## Today
+
+After setup, Mimir opens on **Today**. The page uses your existing schedule, inbox and run log. Opening it
+doesn’t send anything to an AI. Choose a bot near the top to start a chat.
+
+- **Needs your attention** takes you to the request, failed run or chat that needs a decision.
+- **Running now** shows each run separately, even when one bot has several jobs. Review an approval there
+  or use **Stop** on a reply that Mimir can interrupt. Stopping leaves completed actions in place.
+- **Coming up** shows the next scheduled time for each routine or reminder due before midnight on your device.
+  Select one to find it in Routines. A watch waiting for an event has no fixed start time.
+- **Since you were away** shows recent results and counts unchanged checks. Select a result for the full reply
+  and tool history in Activity. Your first visit covers a day. Later visits look back up to a week, with the
+  same starting point when you return within 30 minutes. The schedule and recap omit guest and incognito chats.
+
+On desktop, drag the edge of the sidebar or focus it and use the arrow keys. Enter folds or expands it.
+Right-click a bot or chat to pin it. Press **Ctrl+6** for Today, **Ctrl+0** for Inbox or **Ctrl+K** to find
+a bot, chat or page. On a Mac use Command in place of Ctrl. On a phone, the bottom bar has Today, Chats,
+Inbox, Tasks and More. **Tasks** opens Following, where you can check goals and watches.
+
 ## Bots
 
 You can run several bots. Each has its own **name**, **role** (persona and instructions), **AI account and model**,

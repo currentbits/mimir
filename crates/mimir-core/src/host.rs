@@ -428,7 +428,6 @@ impl Host {
         }
     }
 
-    /// One UI command. Arguments are a JSON object with snake_case keys.
     /// A reply task ended: forget its Stop handle, unless a newer reply in the same chat has replaced it.
     fn finished(&self, key: (i64, i64), task: tokio::task::Id) {
         let mut running = self.running.lock().unwrap();
@@ -437,8 +436,109 @@ impl Host {
         }
     }
 
+    /// Stop the app's reply in (bot, chat), keeping what was asked and written so far. With `only`, just if that reply
+    /// runs in that task: a Stop pressed for one run never reaches a newer reply that took its place. False when
+    /// nothing there can be stopped, or it finished by itself before the cut took effect (then it saved its own
+    /// reply, and nothing is saved or closed twice). An incognito chat's gives back what was written so far.
+    async fn stop_local(&self, bot: i64, chat: i64, only: Option<tokio::task::Id>) -> Result<Value> {
+        let (handle, asked, reply) = {
+            let mut running = self.running.lock().unwrap();
+            let Some((h, _)) = running.get(&(bot, chat)).filter(|(h, _)| only.is_none_or(|t| h.id() == t) && !h.is_finished()) else { return ok(false) };
+            // Only a reply whose end can be waited on: what it leaves unfinished is known only then.
+            let Some(reply) = crate::live::reply_of(h.id()) else { return ok(false) };
+            let (h, asked) = running.remove(&(bot, chat)).expect("just seen");
+            (h, asked, reply)
+        };
+        let partial = crate::live::get(bot, chat).unwrap_or_default();
+        let steered = crate::live::steered(bot, chat);
+        handle.abort();
+        crate::live::end(bot, chat);
+        if chat == crate::INCOGNITO_CHAT {
+            return ok(partial);
+        }
+        // Until the cut takes effect it may still finish, or start another run (a bot it asks): only then is it known
+        // whether it was stopped, and which of its runs, its helpers' included, it left unfinished.
+        let end = reply.ended().await;
+        if !end.stopped {
+            return ok(false);
+        }
+        self.db.run_stop_runs(bot, chat, &asked, &end.cut)?;
+        for t in std::iter::once(&asked).chain(&steered) {
+            self.db.log(bot, chat, "user", t, None)?;
+        }
+        let note = if partial.trim().is_empty() { "_Stopped before replying._".to_string() } else { format!("{}\n\n_Stopped._", partial.trim_end()) };
+        self.db.log(bot, chat, "assistant", &note, None)?;
+        ok(true)
+    }
+
+    /// Whether Stop reaches exactly this run: a reply (not another bot's part of one) whose own task is the one a
+    /// messaging-app chat or the app would cut off.
+    fn can_stop(&self, run: &crate::db::Running) -> bool {
+        if run.trigger != "message" || run.parent_run.is_some() {
+            return false;
+        }
+        let Some(task) = crate::live::run_task(run.id) else { return false };
+        let key = (run.bot_id, run.chat_id);
+        let channel = crate::runtime::TURNS.lock().unwrap().get(&key).is_some_and(|h| h.id() == task);
+        channel || self.running.lock().unwrap().get(&key).is_some_and(|(h, _)| h.id() == task)
+    }
+
+    /// Running now: every run in progress, oldest first, each with only what is its own. Never an incognito chat's
+    /// (they aren't logged as runs, and are filtered out besides). What a reply is doing this moment and its
+    /// checklist are kept per bot and chat, not per run, so they're shown only where no other run shares that bot
+    /// and chat (and could be the one they belong to). `now` lets a UI on another clock count elapsed time.
+    fn running_now(&self) -> Result<Value> {
+        let now = crate::db::now();
+        // Older than the longest a turn takes and tied to no task here: one a crash left open isn't work (`Db::busy`).
+        let runs: Vec<_> = self.db.running_runs(0)?.into_iter().filter(|r| r.started_at > now - 900 || crate::live::run_task(r.id).is_some()).collect();
+        let mut names = HashMap::new();
+        let mut name = |bot: i64| -> String { names.entry(bot).or_insert_with(|| self.db.bot(bot).map(|b| b.name).unwrap_or_else(|_| format!("Bot {bot}"))).clone() };
+        let first_line = |t: &str, n: usize| tools::truncate(t.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(""), n);
+        let mut out = vec![];
+        for r in &runs {
+            // Other top-level runs in this bot and chat: what's kept by bot and chat may be theirs.
+            let shared = runs.iter().any(|o| o.id != r.id && o.parent_run.is_none() && (o.bot_id, o.chat_id) == (r.bot_id, r.chat_id));
+            let own_live = r.trigger == "message" && r.parent_run.is_none() && !shared;
+            let step = own_live.then(|| crate::live::step(r.bot_id, r.chat_id)).flatten();
+            let checklist: Vec<Value> = if own_live {
+                crate::tools::progress(&self.db, r.bot_id, r.chat_id).into_iter().map(|(step, done)| json!({"step": step, "done": done})).collect()
+            } else {
+                vec![]
+            };
+            let recent: Vec<Value> = self.db.run_recent_steps(r.id)?.into_iter()
+                .map(|(id, summary, ok, decision)| json!({"id": id, "summary": tools::truncate(&summary, 140), "ok": ok, "decision": decision}))
+                .collect();
+            let waiting: Vec<Value> = self
+                .db
+                .run_waiting(r.id)?
+                .into_iter()
+                .map(|(id, tool, summary, kind)| json!({"id": id, "tool": tool, "summary": tools::truncate(&summary, 160), "kind": kind}))
+                .collect();
+            let handed: Vec<Value> = self
+                .db
+                .run_handed(r.id)?
+                .into_iter()
+                .map(|(to, task, status)| json!({"bot_id": to, "bot_name": name(to), "task": first_line(&task, 120), "status": status}))
+                .collect();
+            let context = match r.trigger.as_str() {
+                "message" if r.parent_run.is_none() => r.asked.as_deref().map(|t| first_line(t, 100)),
+                "routine" => r.routine_id.and_then(|id| self.db.routine_prompt(id).ok().flatten()).map(|t| first_line(&t, 100)),
+                _ => None,
+            }
+            .filter(|t| !t.is_empty());
+            let chat_title = self.db.chat_title(r.chat_id)?;
+            out.push(json!({
+                "id": r.id, "bot_id": r.bot_id, "bot_name": name(r.bot_id), "chat_id": r.chat_id, "chat_title": chat_title,
+                "trigger": r.trigger, "routine_id": r.routine_id, "context": context, "started_at": r.started_at,
+                "parent_run": r.parent_run, "parent_bot_id": r.parent_bot, "parent_bot_name": r.parent_bot.map(&mut name),
+                "step": step, "checklist": checklist, "steps_done": r.tool_calls, "recent": recent, "waiting": waiting,
+                "handed": handed, "can_stop": self.can_stop(r),
+            }));
+        }
+        Ok(json!({"now": now, "runs": out}))
+    }
+
     /// "" off, "limit" once the plan says no, "routines" that and its routines from the start (get without `mode`).
-    // ponytail: out of `call`, whose one stack frame holds every arm's locals and is at Windows' limit in debug tests
     fn api_credits(&self, a: &Value) -> Result<Value> {
         let key = format!("api_credits:{}", arg::<i64>(a, "bot_id")?);
         match arg::<Option<String>>(a, "mode")?.as_deref() {
@@ -451,6 +551,7 @@ impl Host {
         ok(self.db.setting(&key)?.unwrap_or_default())
     }
 
+    /// One UI command. Arguments are a JSON object with snake_case keys.
     pub async fn call(&self, cmd: &str, a: &Value) -> Result<Value> {
         let scope = |a: &Value| -> Result<String> { Ok(format!("chat:{}", arg::<i64>(a, "chat_id")?)) };
         match cmd {
@@ -1003,17 +1104,19 @@ impl Host {
             "skill_library" => {
                 let chat: i64 = arg(a, "chat_id")?;
                 let have = self.db.skills(&format!("chat:{chat}"))?;
-                let bots = self.db.bots()?;
+                // Checking connections and tool settings is expensive. Take one snapshot per bot for this
+                // request, shared by every skill in the library.
+                let usable: Vec<_> = self.db.bots()?.into_iter().map(|b| {
+                    let names: std::collections::HashSet<String> = tools::specs_for(&ToolCtx::new(self.db.clone(), b.id, chat))
+                        .into_iter().map(|t| t.0).collect();
+                    (b.id.to_string(), names)
+                }).collect();
                 ok(crate::library::all()
                     .into_iter()
                     .map(|k| {
                         let added: Vec<i64> = have.iter().filter(|s| s.status == "active" && s.name.eq_ignore_ascii_case(&k.name)).map(|s| s.bot_id).collect();
-                        let missing: serde_json::Map<String, Value> = bots
-                            .iter()
-                            .map(|b| {
-                                let usable: Vec<String> = tools::specs_for(&ToolCtx::new(self.db.clone(), b.id, chat)).into_iter().map(|t| t.0).collect();
-                                (b.id.to_string(), json!(k.needs.iter().filter(|t| !usable.iter().any(|u| u == *t)).collect::<Vec<_>>()))
-                            })
+                        let missing: serde_json::Map<String, Value> = usable.iter()
+                            .map(|(id, names)| (id.clone(), json!(k.needs.iter().copied().filter(|t| !names.contains(*t)).collect::<Vec<_>>())))
                             .collect();
                         // Routines run a skill when their prompt is its command.
                         let schedule = k.schedule.map(|(cron, label)| json!({"cron": cron, "label": label, "prompt": format!("/{}", crate::skill_slug(&k.name)), "quiet": k.quiet}));
@@ -1418,16 +1521,33 @@ impl Host {
                 let checklist: Vec<Value> = crate::tools::progress(&self.db, bot, chat).into_iter().map(|(step, done)| json!({"step": step, "done": done})).collect();
                 ok(json!({"draft": crate::live::get(bot, chat), "step": crate::live::step(bot, chat), "done": done, "checklist": checklist, "computer": self.computer_now(bot, chat)?}))
             }
-            // Stop from the Runs list: a reply in a messaging app (it records itself as stopped and says so there), or
-            // one in the app (below).
+            // Stop from the Runs list or Running now, for exactly this run: a reply in a messaging app (it records itself as
+            // stopped and says so there), or one in the app (below). False when it isn't running any more, or isn't a
+            // reply this can stop (a routine, a tidy-up, another bot's part of a reply): never some other run in its chat.
             "stop_run" => {
                 let id: i64 = arg(a, "id")?;
-                let (bot, chat) = self.db.run_where(id)?.context("no such run")?;
-                if let Some(h) = crate::runtime::TURNS.lock().unwrap().remove(&(bot, chat)) {
-                    h.abort();
-                    return ok(true);
+                let Some((bot, chat)) = self.db.run_where(id)? else { return ok(false) };
+                if self.db.run_trigger(id)?.as_deref() != Some("message") || self.db.run_parent(id)?.is_some() {
+                    return ok(false);
                 }
-                Box::pin(self.call("stop", &json!({"bot_id": bot, "chat_id": chat}))).await
+                let Some(task) = crate::live::run_task(id) else { return ok(false) };
+                // A messaging app's reply: its chat records it as stopped and says so there, once the cut takes effect.
+                // True only if it was cut off before its reply was saved.
+                let cut = {
+                    let mut turns = crate::runtime::TURNS.lock().unwrap();
+                    let ours = turns.get(&(bot, chat)).is_some_and(|h| h.id() == task && !h.is_finished());
+                    let reply = crate::live::reply_of(task).filter(|_| ours);
+                    if reply.is_some()
+                        && let Some(h) = turns.remove(&(bot, chat))
+                    {
+                        h.abort();
+                    }
+                    reply
+                };
+                if let Some(reply) = cut {
+                    return ok(Box::pin(reply.ended()).await.stopped);
+                }
+                Box::pin(self.stop_local(bot, chat, Some(task))).await
             }
             // A message sent while the app's reply is being written: true if that reply takes it in (it changes
             // course), false if nothing there takes one now (send it as a message of its own).
@@ -1436,24 +1556,10 @@ impl Host {
                 ok(chat != crate::INCOGNITO_CHAT && !text.trim().is_empty() && crate::live::steer(bot, chat, text.trim()))
             }
             // Stop the reply in progress: kill the turn, keep what was asked and written so far.
-            "stop" => {
-                let (bot, chat): (i64, i64) = (arg(a, "bot_id")?, arg(a, "chat_id")?);
-                let Some((handle, asked)) = self.running.lock().unwrap().remove(&(bot, chat)) else { return ok(false) };
-                let partial = crate::live::get(bot, chat).unwrap_or_default();
-                let steered = crate::live::steered(bot, chat);
-                handle.abort();
-                crate::live::end(bot, chat);
-                if chat == crate::INCOGNITO_CHAT {
-                    return ok(partial);
-                }
-                self.db.run_stop(bot, chat, &asked)?;
-                for t in std::iter::once(&asked).chain(&steered) {
-                    self.db.log(bot, chat, "user", t, None)?;
-                }
-                let note = if partial.trim().is_empty() { "_Stopped before replying._".to_string() } else { format!("{}\n\n_Stopped._", partial.trim_end()) };
-                self.db.log(bot, chat, "assistant", &note, None)?;
-                ok(true)
-            }
+            "stop" => Box::pin(self.stop_local(arg(a, "bot_id")?, arg(a, "chat_id")?, None)).await,
+            // Everything being worked on right now, every run of every bot (two at once by the same bot included), for
+            // Running now on Today. See `running_now`.
+            "running_now" => ok(self.running_now()?),
             "routines" => ok(self.db.routines(arg(a, "chat_id")?)?),
             "routine_stats" => ok(self.db.routine_stats(arg(a, "chat_id")?, crate::db::now())?),
             "routine_preview" => ok(crate::db::routine_preview(&arg::<String>(a, "cron")?, crate::db::now(), arg::<Option<i64>>(a, "ends")?.unwrap_or(0))?),
@@ -1795,7 +1901,8 @@ impl Host {
                 ok(hits.into_iter().filter(|h| bot.is_none_or(|b| h.bot_id == b)).take(30)
                     .map(|h| json!({"id": h.id, "ts": h.ts, "bot_id": h.bot_id, "role": h.role, "excerpt": h.excerpt})).collect::<Vec<_>>())
             }
-            "runs" => ok(self.db.runs(Some(arg(a, "chat_id")?), 200)?),
+            "today" => ok(self.db.today(arg(a, "since")?, arg(a, "until")?)?),
+            "runs" => ok(self.db.activity(arg(a, "chat_id")?, arg(a, "run_id")?)?),
             // Last 30 days for one chat.
             // What other bots did for a run (tasks it handed over): their runs with each step.
             "run_children" => {
@@ -2008,7 +2115,7 @@ impl Host {
                     self.db.incognito_reset(bot)?;
                 }
                 let db = self.db.clone();
-                let task = tokio::spawn(boxed(move || async move { crate::incognito_turn(&provider, &ToolCtx::new(db, bot, crate::INCOGNITO_CHAT), &history, &text).await }));
+                let (task, _) = crate::live::spawn_reply(boxed(move || async move { crate::incognito_turn(&provider, &ToolCtx::new(db, bot, crate::INCOGNITO_CHAT), &history, &text).await }));
                 let me = task.id();
                 self.running.lock().unwrap().insert((bot, crate::INCOGNITO_CHAT), (task.abort_handle(), String::new()));
                 let out = task.await;
@@ -2042,7 +2149,7 @@ impl Host {
                     .collect();
                 // Run as a task so Stop can cancel it (dropping it kills the CLI process too).
                 let (db, asked) = (self.db.clone(), text.clone());
-                let task = tokio::spawn(boxed(move || async move {
+                let (task, _) = crate::live::spawn_reply(boxed(move || async move {
                     let mut ctx = ToolCtx::new(db, bot, chat);
                     ctx.images = images;
                     turn(&provider, &ctx, Trigger::Message(&text)).await
@@ -2051,6 +2158,8 @@ impl Host {
                 self.running.lock().unwrap().insert((bot, chat), (task.abort_handle(), asked));
                 let out = task.await;
                 self.finished((bot, chat), me);
+                // A stopped reply was saved and its runs closed by Stop (`stop_local`); a crash's are left to the next
+                // start, as before.
                 match out {
                     Ok(reply) => ok(reply?),
                     Err(e) if e.is_cancelled() => bail!("stopped"),
@@ -2189,6 +2298,219 @@ mod tests {
         assert_eq!(live(&host), json!({"state": "signin"}));
         host.db.run_finish(run, Ok(&Default::default())).unwrap();
         assert_eq!(live(&host), Value::Null, "nothing running");
+    }
+
+    // Tests have separate databases but share the process's live run registry. Give these concurrent
+    // fixtures disjoint run ids so a reply in another test cannot take over a Stop handle.
+    fn reserve_run_range(db: &Db, start: i64) {
+        db.c().execute(
+            "INSERT INTO runs(id, bot_id, chat_id, trigger, provider, started_at, ended_at, status) VALUES (?1, 0, 0, 'message', 'test', 0, 0, 'ok')",
+            [start],
+        ).unwrap();
+    }
+
+    /// A reply running in a task of its own, as send_local (or a messaging app's chat) runs one: its run is tied to it.
+    async fn reply_in_task(db: &Db, bot: i64, chat: i64) -> (i64, tokio::task::JoinHandle<()>) {
+        let (db, (tx, rx)) = (db.clone(), tokio::sync::oneshot::channel());
+        let (task, _) = crate::live::spawn_reply(async move {
+            let run = db.run_start(bot, chat, "message", None, "test").unwrap();
+            let _t = crate::live::run_begin(run, true);
+            tx.send(run).unwrap();
+            std::future::pending::<()>().await
+        });
+        (rx.await.unwrap(), task)
+    }
+
+    #[tokio::test]
+    async fn running_now_shows_each_run_with_only_its_own_steps_and_stops_exactly_it() {
+        let home = Home::new("running-now");
+        let host = Host::new(Db::open(&home.0.join("mimir.db")).unwrap(), home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        let db = host.db.clone();
+        reserve_run_range(&db, 910_000);
+        let (bot, helper, tg) = (41, 42, 7_000_041);
+        db.pair(tg, "Home").unwrap();
+        db.pair(tg + 1, "Guest").unwrap();
+        db.chat_set_guest(tg + 1, true).unwrap();
+        db.run_start(bot, tg + 1, "message", None, "test").unwrap();
+        db.run_start(bot, tg + 2, "message", None, "test").unwrap();
+        let now = || async { host.call("running_now", &json!({})).await.unwrap() };
+        let find = |v: &Value, id: i64| v["runs"].as_array().unwrap().iter().find(|r| r["id"] == id).cloned();
+        assert_eq!(now().await["runs"], json!([]), "nothing running: an empty list, not an error");
+
+        // The same bot at once: a reply in the app and a routine in a messaging chat, and a bot it asked mid-reply.
+        let (reply, task) = reply_in_task(&db, bot, LOCAL_CHAT).await;
+        host.running.lock().unwrap().insert((bot, LOCAL_CHAT), (task.abort_handle(), "find me a court".into()));
+        db.run_asked(reply, "Find me a padel court\nfor Thursday").unwrap();
+        let routine = db.run_start(bot, tg, "routine", None, "test").unwrap();
+        let child = db.run_start(helper, LOCAL_CHAT, "delegated", None, "test").unwrap();
+        db.run_set_parent(child, reply).unwrap();
+        // An incognito chat's work never shows (it isn't logged as a run; one that were is still left out).
+        let private = db.run_start(bot, crate::INCOGNITO_CHAT, "message", None, "test").unwrap();
+        db.tool_call_log(Some(reply), LOCAL_CHAT, "web_search", "Search padel courts", "allow", true, "").unwrap();
+        db.tool_call_log(Some(reply), LOCAL_CHAT, "progress_set", "Tick", "allow", true, "").unwrap();
+        db.tool_call_log(Some(routine), tg, "email_search", "Search unread email", "allow", true, "").unwrap();
+        db.tool_call_log(Some(private), crate::INCOGNITO_CHAT, "web_fetch", "Read secret.example", "allow", true, "").unwrap();
+        let asks = db.approval_for_run(bot, LOCAL_CHAT, "email_send", "Email the club", 600, "rule", None, Some(reply)).unwrap();
+        db.approval_for_run(bot, crate::INCOGNITO_CHAT, "web_fetch", "Open secret.example", 600, "rule", None, Some(private)).unwrap();
+        db.delegation_add(&crate::db::Delegation { bot_id: bot, to_bot: helper, chat_id: LOCAL_CHAT, run_id: Some(reply), task: "Check the weather\nThursday".into(), ..Default::default() }).unwrap();
+        crate::live::set_step(bot, LOCAL_CHAT, Some("Searching the web".into()));
+        db.set_setting(&tools::progress_key(bot, LOCAL_CHAT), r#"[{"step":"Find courts","done":true},{"step":"Book","done":false}]"#).unwrap();
+
+        let v = now().await;
+        assert!(v["now"].as_i64().unwrap() > 0);
+        let ids: Vec<i64> = v["runs"].as_array().unwrap().iter().map(|r| r["id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, [reply, routine, child], "every run, oldest first; never the incognito one");
+        assert!(!v.to_string().contains("secret.example"), "nothing of an incognito chat: {v}");
+        let r = find(&v, reply).unwrap();
+        assert_eq!((r["step"].as_str(), r["context"].as_str(), r["can_stop"].as_bool()), (Some("Searching the web"), Some("Find me a padel court"), Some(true)));
+        assert_eq!(r["steps_done"], 1, "ticking the checklist isn't a step");
+        assert_eq!(r["recent"].as_array().unwrap().iter().map(|c| c["summary"].as_str().unwrap()).collect::<Vec<_>>(), ["Search padel courts"]);
+        assert_eq!(r["checklist"], json!([{"step": "Find courts", "done": true}, {"step": "Book", "done": false}]));
+        assert_eq!(r["waiting"], json!([{"id": asks, "tool": "email_send", "summary": "Email the club", "kind": "rule"}]));
+        assert_eq!(r["handed"], json!([{"bot_id": helper, "bot_name": format!("Bot {helper}"), "task": "Check the weather", "status": "pending"}]));
+        let ro = find(&v, routine).unwrap();
+        assert_eq!((ro["step"].clone(), ro["can_stop"].as_bool(), ro["checklist"].clone(), ro["waiting"].clone()), (Value::Null, Some(false), json!([]), json!([])), "the reply's live step and asks aren't the routine's");
+        assert_eq!(ro["recent"][0]["summary"], "Search unread email");
+        let ch = find(&v, child).unwrap();
+        assert_eq!((ch["parent_run"].as_i64(), ch["parent_bot_id"].as_i64(), ch["step"].clone(), ch["can_stop"].as_bool()), (Some(reply), Some(bot), Value::Null, Some(false)));
+
+        // A rehearsal in the same bot and chat: the step and checklist could be either's, so neither shows them.
+        let rehearsal = db.run_start(bot, LOCAL_CHAT, "rehearsal", None, "test").unwrap();
+        let v = now().await;
+        let (r, re) = (find(&v, reply).unwrap(), find(&v, rehearsal).unwrap());
+        assert_eq!((r["step"].clone(), r["checklist"].clone(), re["step"].clone(), re["can_stop"].as_bool()), (Value::Null, json!([]), Value::Null, Some(false)));
+
+        // Stop reaches exactly the run it's pressed for: not a rehearsal, routine or helper in its place, nor a gone one.
+        for other in [rehearsal, routine, child, private, 9_999_999] {
+            assert_eq!(host.call("stop_run", &json!({"id": other})).await.unwrap(), json!(false), "run {other}");
+        }
+        assert!(!task.is_finished(), "the reply goes on");
+        assert_eq!(host.call("stop_run", &json!({"id": reply})).await.unwrap(), json!(true));
+        assert!(task.await.unwrap_err().is_cancelled());
+        let status = |id: i64| db.runs(None, 50).unwrap().into_iter().find(|r| r.id == id).map(|r| (r.status, r.error)).unwrap();
+        assert_eq!(status(reply), ("error".into(), Some("Stopped by you".into())));
+        assert_eq!(status(rehearsal).0, "running", "another run in the same chat isn't closed with it");
+        assert_eq!(status(routine).0, "running");
+        assert_eq!(db.approval(asks).unwrap().unwrap().status, "denied", "what it waited on goes with it");
+        assert_eq!(crate::live::step(bot, LOCAL_CHAT), None);
+
+        // A stale Stop (pressed for the reply that ended) never stops the newer reply that took its place.
+        let (newer, task) = reply_in_task(&db, bot, LOCAL_CHAT).await;
+        host.running.lock().unwrap().insert((bot, LOCAL_CHAT), (task.abort_handle(), "and Friday?".into()));
+        assert_eq!(host.call("stop_run", &json!({"id": reply})).await.unwrap(), json!(false));
+        assert!(!task.is_finished() && status(newer).0 == "running");
+        // The chat's own Stop (by bot and chat) still stops whatever reply is there.
+        assert_eq!(host.call("stop", &json!({"bot_id": bot, "chat_id": LOCAL_CHAT})).await.unwrap(), json!(true));
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(status(newer).0, "error");
+        assert_eq!(status(rehearsal).0, "running");
+
+        // A messaging app's reply: a handle left there by another task isn't this run's to stop.
+        let (msg, decoy) = reply_in_task(&db, bot, tg).await;
+        let other = tokio::spawn(std::future::pending::<()>());
+        crate::runtime::TURNS.lock().unwrap().insert((bot, tg), other.abort_handle());
+        assert_eq!(find(&now().await, msg).unwrap()["can_stop"], false);
+        assert_eq!(host.call("stop_run", &json!({"id": msg})).await.unwrap(), json!(false));
+        assert!(!other.is_finished());
+        crate::runtime::TURNS.lock().unwrap().insert((bot, tg), decoy.abort_handle());
+        assert_eq!(find(&now().await, msg).unwrap()["can_stop"], true);
+        assert_eq!(host.call("stop_run", &json!({"id": msg})).await.unwrap(), json!(true));
+        assert!(decoy.await.unwrap_err().is_cancelled());
+        assert!(crate::runtime::TURNS.lock().unwrap().get(&(bot, tg)).is_none());
+        other.abort();
+    }
+
+    #[tokio::test]
+    async fn stop_saves_a_reply_once_and_closes_exactly_what_its_task_left_unfinished() {
+        let home = Home::new("stop-once");
+        let host = Host::new(Db::open(&home.0.join("mimir.db")).unwrap(), home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        let db = host.db.clone();
+        reserve_run_range(&db, 920_000);
+        let (bot, helper) = (51, 52);
+        let status = |id: i64| db.runs(None, 50).unwrap().into_iter().find(|r| r.id == id).map(|r| (r.status, r.error)).unwrap();
+        let said = || db.recent(bot, LOCAL_CHAT, 20).unwrap();
+        let stop = || async { host.call("stop", &json!({"bot_id": bot, "chat_id": LOCAL_CHAT})).await.unwrap() };
+
+        // Cut off mid-reply, while waiting on a bot it asked: both its runs close, nothing else does, and what was asked
+        // and written so far is saved exactly once.
+        let elsewhere = db.run_start(helper, LOCAL_CHAT, "routine", None, "test").unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let d = db.clone();
+        let (task, _) = crate::live::spawn_reply(async move {
+            let run = d.run_start(bot, LOCAL_CHAT, "message", None, "test").unwrap();
+            let _r = crate::live::run_begin(run, true);
+            let child = d.run_start(helper, LOCAL_CHAT, "delegated", None, "test").unwrap();
+            d.run_set_parent(child, run).unwrap();
+            let _c = crate::live::run_begin(child, false);
+            tx.send((run, child)).unwrap();
+            std::future::pending::<()>().await
+        });
+        let (run, child) = rx.await.unwrap();
+        host.running.lock().unwrap().insert((bot, LOCAL_CHAT), (task.abort_handle(), "book padel".into()));
+        crate::live::reset(bot, LOCAL_CHAT);
+        crate::live::push(bot, LOCAL_CHAT, "Checking courts");
+        assert_eq!(stop().await, json!(true));
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(status(run), ("error".into(), Some("Stopped by you".into())));
+        assert_eq!(status(child), ("error".into(), Some("Stopped by you".into())), "the bot it asked stops with it");
+        assert_eq!(status(elsewhere).0, "running", "another bot's run in the chat goes on");
+        let saved = vec![("user".to_string(), "book padel".to_string()), ("assistant".to_string(), "Checking courts\n\n_Stopped._".to_string())];
+        assert_eq!(said(), saved);
+        assert_eq!(crate::live::get(bot, LOCAL_CHAT), None);
+        // Pressed again (a second tab, a stale button): nothing more is saved or stopped.
+        assert_eq!(stop().await, json!(false));
+        assert_eq!(said(), saved);
+
+        // Already finishing: its reply is saved and its run closed, but its task hasn't returned when Stop comes. Stop
+        // says false and saves nothing twice.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let d = db.clone();
+        let (task, _) = crate::live::spawn_reply(async move {
+            let run = d.run_start(bot, LOCAL_CHAT, "message", None, "test").unwrap();
+            let r = crate::live::run_begin(run, true);
+            d.log(bot, LOCAL_CHAT, "user", "and Friday?", None).unwrap();
+            d.log(bot, LOCAL_CHAT, "assistant", "Friday's free.", Some(run)).unwrap();
+            d.run_finish(run, Ok(&Default::default())).unwrap();
+            r.finish();
+            tx.send(run).unwrap();
+            std::future::pending::<()>().await
+        });
+        let done = rx.await.unwrap();
+        let finished = status(done);
+        assert_ne!(finished.0, "running");
+        host.running.lock().unwrap().insert((bot, LOCAL_CHAT), (task.abort_handle(), "and Friday?".into()));
+        crate::live::push(bot, LOCAL_CHAT, "Friday's free.");
+        assert_eq!(stop().await, json!(false), "it had answered: nothing was stopped");
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(status(done), finished, "its run isn't closed again as stopped");
+        let mut answered = saved.clone();
+        answered.extend([("user".to_string(), "and Friday?".to_string()), ("assistant".to_string(), "Friday's free.".to_string())]);
+        assert_eq!(said(), answered, "what was asked and answered, once");
+
+        // Cut off before it started its run: what was asked is still kept.
+        let (task, _) = crate::live::spawn_reply(std::future::pending::<()>());
+        host.running.lock().unwrap().insert((bot, LOCAL_CHAT), (task.abort_handle(), "and Saturday?".into()));
+        assert_eq!(stop().await, json!(true));
+        answered.extend([("user".to_string(), "and Saturday?".to_string()), ("assistant".to_string(), "_Stopped before replying._".to_string())]);
+        assert_eq!(said(), answered);
+
+        // A handle not run as a reply (whose end can't be known) isn't cut off blind.
+        let plain = tokio::spawn(std::future::pending::<()>());
+        host.running.lock().unwrap().insert((bot, LOCAL_CHAT), (plain.abort_handle(), "x".into()));
+        assert_eq!(stop().await, json!(false));
+        assert!(!plain.is_finished());
+        plain.abort();
+        host.running.lock().unwrap().clear();
+
+        // Incognito: what was written so far comes back, and nothing is kept.
+        let (task, _) = crate::live::spawn_reply(std::future::pending::<()>());
+        host.running.lock().unwrap().insert((bot, crate::INCOGNITO_CHAT), (task.abort_handle(), String::new()));
+        crate::live::reset(bot, crate::INCOGNITO_CHAT);
+        crate::live::push(bot, crate::INCOGNITO_CHAT, "Half a secret");
+        assert_eq!(host.call("stop", &json!({"bot_id": bot, "chat_id": crate::INCOGNITO_CHAT})).await.unwrap(), json!("Half a secret"));
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(db.recent(bot, crate::INCOGNITO_CHAT, 5).unwrap().is_empty());
+        assert_eq!(said(), answered);
     }
 
     #[tokio::test]

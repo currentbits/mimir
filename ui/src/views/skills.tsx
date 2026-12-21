@@ -3,6 +3,7 @@ import { copyText, invoke } from '../api'
 import { ago } from '../format'
 import { Markdown } from '../markdown'
 import { Icon } from '../ui'
+import { LoadingRows } from '../foundation'
 import { useLeave } from './inbox'
 import { useLoad, Bots, RehearsalResult } from '../shared'
 import type { LibrarySkill, Bot, Skill, Rehearsed } from '../types'
@@ -52,7 +53,9 @@ function SkillLibrary({ chatId, onAdded }: { chatId: number; onAdded: () => void
   const [scheduled, setScheduled] = useState<string[]>([])
   const [err, setErr] = useState<string | null>(null)
   const botOf = useContext(Bots)
-  if (!lib.data) return null
+  if (!lib.data) return lib.error
+    ? <p className="error" role="alert">{lib.error} <button type="button" className="btn btn-sm" onClick={lib.reload}>Retry</button></p>
+    : <LoadingRows label="Loading the skill library" />
   // A routine belongs to one bot: the one picked, or (for all bots) the first.
   const schedule = (k: LibrarySkill) => {
     if (!k.schedule) return

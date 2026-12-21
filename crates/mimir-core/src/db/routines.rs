@@ -97,7 +97,7 @@ fn k(n: i64) -> String {
 }
 
 /// When today ends: a daily cap's hold lasts until then.
-fn midnight() -> i64 {
+pub(super) fn midnight() -> i64 {
     (Local::now().date_naive() + chrono::Duration::days(1)).and_hms_opt(0, 0, 0).and_then(|t| Local.from_local_datetime(&t).earliest()).map_or(now() + 86400, |t| t.timestamp())
 }
 

@@ -1,0 +1,61 @@
+/* Needs you: decisions first, then what stopped working, then what can wait. Scoped to .inbox. */
+
+.inbox-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* The tab's own count: small, quiet, never wider than the label. */
+.inbox-seg-count { display: inline-block; min-width: 16px; margin-left: 2px; padding: 0 5px; border-radius: 99px; background: var(--pending-soft); color: var(--pending); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* How much of each kind, at a glance; each jumps to its part. */
+.inbox-summary { display: flex; flex-wrap: wrap; gap: 6px; margin: -12px 0 22px; }
+.inbox-summary:empty { display: none; }
+.inbox-sum { display: inline-flex; align-items: center; min-height: 32px; padding: 2px; border: 0; border-radius: 99px; background: none; color: inherit; font: inherit; cursor: default; }
+.inbox-sum:hover { background: var(--hover); }
+.inbox-sum:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* A tier: a heading with its state, a line on what it means, then its groups. */
+.inbox-tier { margin: 0 0 34px; scroll-margin-top: 20px; }
+.inbox-tier-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 4px; }
+.inbox-tier-head h2 { margin: 0; font: 600 21px/1.2 var(--serif); letter-spacing: -0.01em; outline: none; }
+.inbox-tier-head h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.inbox-tier-lead { margin: 0 0 4px; max-width: 560px; font-size: 12.5px; line-height: 1.5; color: var(--text-3); text-wrap: pretty; }
+.inbox .inbox-tier .section-title { flex-wrap: wrap; margin: 18px 0 8px; row-gap: 6px; }
+.inbox .inbox-tier .section-title h3 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.01em; color: var(--text-2); }
+.inbox .decide-all { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+.inbox .decide-note { font-size: 12px; color: var(--text-3); }
+
+/* What's waiting on you leans amber; what stopped working leans red, so a failure never reads as a suggestion. */
+.inbox-tier-problems .group { box-shadow: inset 3px 0 0 var(--danger), var(--shadow-sm); }
+.inbox-tier-later .group { box-shadow: var(--shadow-sm); background: color-mix(in srgb, var(--surface) 70%, transparent); }
+.inbox-tier-later .inbox-tier-head h2 { color: var(--text-2); }
+.inbox-urgent { margin: 0 0 30px; box-shadow: inset 3px 0 0 var(--danger), 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent); background: color-mix(in srgb, var(--danger-soft) 60%, var(--surface)); scroll-margin-top: 20px; }
+.inbox-urgent .row-icon { color: var(--danger); }
+
+/* A state label leading a title sits on its line, with room before the words. */
+.inbox .inbox-title > :first-child:not(:only-child) { margin-right: 6px; vertical-align: 1px; }
+
+/* A deep-linked item: a ring and a soft wash while it has focus, so it's found at once and the eye can rest on it. */
+.inbox-anchor { border-radius: 14px; outline: none; scroll-margin: 24px; }
+.inbox .inbox-row[tabindex] { outline: none; scroll-margin: 24px; }
+.inbox-anchor.inbox-target { box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-soft); }
+.inbox .inbox-row.inbox-target { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .inbox-target { animation: inbox-found 1.6s var(--ease-out, ease-out) 1 both; }
+}
+@keyframes inbox-found { 0%, 30% { background-color: color-mix(in srgb, var(--accent) 22%, transparent); } }
+
+/* A link that found nothing, or found it expired: said plainly, with nothing to undo. */
+.inbox-stale { display: flex; align-items: flex-start; gap: 8px; margin: -12px 0 22px; padding: 10px 10px 10px 14px; border-radius: 12px; background: var(--pending-soft); color: var(--text); font-size: 13px; line-height: 1.5; }
+.inbox-stale > .icon { flex: none; margin-top: 3px; color: var(--pending); }
+.inbox-stale > span { flex: 1; min-width: 0; text-wrap: pretty; }
+.inbox-stale .btn { flex: none; margin: -3px 0; }
+
+@media (max-width: 560px) {
+  .inbox .page-head { flex-wrap: wrap; gap: 12px; }
+  .inbox .page-head > .segmented { width: 100%; }
+  .inbox .page-head > .segmented button { flex: 1 1 auto; justify-content: center; min-width: 0; padding-inline: 6px; }
+  .inbox .decide-all { margin-left: 0; width: 100%; }
+  .inbox-tier-head h2 { font-size: 19px; }
+  .inbox .inbox-tier .row { flex-wrap: wrap; }
+  .inbox .inbox-tier .row > .row-ctl { flex-basis: 100%; padding-left: 38px; }
+  .inbox-anchor .approval { min-width: 0; }
+}

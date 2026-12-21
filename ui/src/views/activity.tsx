@@ -1,4 +1,5 @@
-import { useContext, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { LoadingRows } from '../foundation'
 import { invoke } from '../api'
 import { ago, tok, usd } from '../format'
 import { Markdown } from '../markdown'
@@ -16,19 +17,30 @@ export const RUN_TITLE: Record<Run['trigger'], string> = { message: 'Reply', rou
 const runTitle = (r: Run, routine?: Routine) =>
   r.trigger !== 'routine' ? RUN_TITLE[r.trigger] : routine ? `${routine.quiet ? 'Quiet check' : routine.followup ? 'Follow-up' : routine.once ? 'One-off' : 'Routine'} · ${when(routine)}` : `Routine #${r.routine_id}`
 
-export function ActivityView({ chatId }: { chatId: number }) {
-  const runs = useLoad(() => invoke<Run[]>('runs', { chatId }), [chatId], 3000)
+export function ActivityView({ chatId, initialRun }: { chatId: number; initialRun?: number }) {
+  const runs = useLoad(() => invoke<Run[]>('runs', { chatId, runId: initialRun }), [chatId, initialRun], 3000)
   const routines = useLoad(() => invoke<Routine[]>('routines', { chatId }), [chatId], 30000)
   const totals = useLoad(() => invoke<Totals>('run_totals', { chatId }), [chatId], 10000)
-  const [open, setOpen] = useState<number | null>(null)
+  const [open, setOpen] = useState<number | null>(initialRun ?? null)
+  const target = useRef<HTMLButtonElement>(null)
+  const found = runs.data?.some(r => r.id === initialRun)
+  useEffect(() => {
+    if (!initialRun || !found) return
+    target.current?.focus({ preventScroll: true })
+    target.current?.scrollIntoView({ block: 'center' })
+  }, [initialRun, found])
   const botOf = useContext(Bots)
   const list = runs.data ?? []
   const t = totals.data
+  if (!runs.data) return runs.error
+    ? <p role="alert" className="error">{runs.error} <button className="btn btn-sm" onClick={runs.reload}>Retry</button></p>
+    : <LoadingRows label="Loading activity" />
   if (!list.length) return <Empty icon="activity" title="No activity yet">Each reply, routine and tidy-up shows up here with its model, tokens, cost and every tool it used.</Empty>
   return (
     <>
       <div className="page-head"><div><h1 className="display">Activity</h1>
-        <p className="lead">Every run in this chat, by any of your bots, in the last 30 days.</p></div></div>
+        <p className="lead">Recent runs in this chat, with totals for the last 30 days.</p></div></div>
+      {initialRun && !found && <p role="status" className="hint">That run is no longer in this chat’s history.</p>}
       {t && (
         <dl className="stats" aria-label="Last 30 days">
           <div className="stat"><dt>AI runs</dt><dd>{t.runs}{t.errors ? <small className="bad"> · {t.errors} failed</small> : null}</dd></div>
@@ -43,7 +55,7 @@ export function ActivityView({ chatId }: { chatId: number }) {
           const b = botOf(r.bot_id)
           return (
             <div key={r.id} className="run">
-              <button className="runrow" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
+              <button ref={r.id === initialRun ? target : undefined} data-run={r.id} className="runrow" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
                 <span className={'dot ' + RUN_DOT[r.status]} />
                 <span className="run-t" title={routines.data?.find(x => x.id === r.routine_id)?.prompt}><b>{(() => {
                   // A handed-over task names the bot that asked for it.

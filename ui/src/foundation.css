@@ -1,0 +1,42 @@
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --type-caption: 12px;
+  --type-body: 14px;
+  --radius-sm: 6px;
+  --radius-lg: 16px;
+  --status-running: color-mix(in srgb, var(--accent) 56%, var(--text));
+  --status-waiting: color-mix(in srgb, var(--pending) 50%, var(--text));
+  --status-blocked: color-mix(in srgb, var(--danger) 65%, var(--text));
+  --status-done: color-mix(in srgb, var(--live) 50%, var(--text));
+}
+
+.state-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  border-radius: var(--radius-sm);
+  padding: 2px var(--space-2);
+  background: var(--selected);
+  color: var(--text-2);
+  font-size: var(--type-caption);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.state-label[data-tone="running"] { color: var(--status-running); background: var(--accent-soft); }
+.state-label[data-tone="waiting"] { color: var(--status-waiting); background: var(--pending-soft); }
+.state-label[data-tone="blocked"] { color: var(--status-blocked); background: var(--danger-soft); }
+.state-label[data-tone="done"] { color: var(--status-done); background: var(--live-soft); }
+
+.loading-rows { display: grid; gap: var(--space-3); padding: var(--space-4); }
+.loading-rows > span { width: 80%; height: 12px; border-radius: var(--radius-sm); background: var(--selected); }
+.loading-rows > span:nth-child(2) { width: 65%; }
+.loading-rows > span:last-child { width: 48%; }
+@media (prefers-reduced-motion: no-preference) {
+  .loading-rows > span { animation: loading-pulse 1.2s ease-in-out infinite alternate; }
+  @keyframes loading-pulse { to { opacity: .4; } }
+}

@@ -55,6 +55,24 @@ pub struct Run {
     pub estimated: bool,
 }
 
+/// A run in progress, as Running now lists it (`Db::running_runs`).
+#[derive(Debug, Clone)]
+pub struct Running {
+    pub id: i64,
+    pub bot_id: i64,
+    pub chat_id: i64,
+    pub trigger: String,
+    pub routine_id: Option<i64>,
+    pub started_at: i64,
+    pub parent_run: Option<i64>,
+    /// The person's message it answers (replies only).
+    pub asked: Option<String>,
+    /// Steps done so far (ticking the checklist doesn't count).
+    pub tool_calls: i64,
+    /// The bot whose run handed this one over (`parent_run`'s).
+    pub parent_bot: Option<i64>,
+}
+
 /// A task handed to another bot that reports back later (ask_bot's `later`): pending → running → done → told.
 #[derive(Debug, Clone, Default)]
 pub struct Delegation {
@@ -182,6 +200,84 @@ impl Db {
         c.execute("UPDATE runs SET status='error', error='Stopped by you', ended_at=?3 WHERE bot_id=?1 AND chat_id=?2 AND status='running'", params![bot, chat, now()])?;
         c.execute("UPDATE approvals SET status='denied' WHERE bot_id=?1 AND chat_id=?2 AND status='pending' AND parked_args IS NULL", [bot, chat])?;
         Ok(())
+    }
+
+    /// Stop exactly these runs (the ones a stopped reply left unfinished, `live::ReplyEnd`), not every run in their chat: they end, and what
+    /// they were waiting on is denied. Approvals with no run noted (older tool processes) still go by chat, as before.
+    pub fn run_stop_runs(&self, bot: i64, chat: i64, asked: &str, runs: &[i64]) -> Result<()> {
+        self.signal_add(bot, chat, "stopped", asked)?;
+        let c = self.c();
+        for r in runs {
+            c.execute("UPDATE runs SET status='error', error='Stopped by you', ended_at=?2 WHERE id=?1 AND status='running'", params![r, now()])?;
+            c.execute("UPDATE approvals SET status='denied' WHERE run_id=?1 AND status='pending' AND parked_args IS NULL", [r])?;
+        }
+        c.execute("UPDATE approvals SET status='denied' WHERE bot_id=?1 AND chat_id=?2 AND run_id IS NULL AND status='pending' AND parked_args IS NULL", [bot, chat])?;
+        Ok(())
+    }
+
+    /// Runs in progress started since `since`, oldest first, for Running now. Never an incognito chat's.
+    pub fn running_runs(&self, since: i64) -> Result<Vec<Running>> {
+        let c = self.c();
+        let mut st = c.prepare(&format!(
+            "SELECT r.id, r.bot_id, r.chat_id, r.trigger, r.routine_id, r.started_at, r.parent_run, r.asked,
+                    (SELECT count(*) FROM tool_calls t WHERE t.run_id = r.id AND t.tool != 'progress_set'),
+                    (SELECT p.bot_id FROM runs p WHERE p.id = r.parent_run)
+             FROM runs r WHERE r.status='running' AND r.person IS NULL AND {} AND r.started_at > ?2 ORDER BY r.id",
+            super::today::OWN_CHATS,
+        ))?;
+        let v = st
+            .query_map(params![crate::INCOGNITO_CHAT, since], |r| {
+                Ok(Running {
+                    id: r.get(0)?,
+                    bot_id: r.get(1)?,
+                    chat_id: r.get(2)?,
+                    trigger: r.get(3)?,
+                    routine_id: r.get(4)?,
+                    started_at: r.get(5)?,
+                    parent_run: r.get(6)?,
+                    asked: r.get(7)?,
+                    tool_calls: r.get(8)?,
+                    parent_bot: r.get(9)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// The small preview on Today never needs tool outputs or the whole history.
+    pub(crate) fn run_recent_steps(&self, run: i64) -> Result<Vec<(i64, String, bool, String)>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT id, summary, ok, decision FROM tool_calls WHERE run_id=?1 AND tool != 'progress_set' ORDER BY id DESC LIMIT 3",
+        )?;
+        let mut out = st.query_map([run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<Vec<_>, _>>()?;
+        out.reverse();
+        Ok(out)
+    }
+
+    /// A run's asking run, if another bot's run handed it over.
+    pub fn run_parent(&self, run: i64) -> Result<Option<i64>> {
+        Ok(self.c().query_row("SELECT parent_run FROM runs WHERE id=?1", [run], |r| r.get(0)).optional()?.flatten())
+    }
+
+    /// What a run in progress is waiting for you to decide: (approval id, tool, summary, kind), oldest first. Not
+    /// a parked one (a routine's ask that waits in Needs you after it ends) or a sign-in being signed.
+    pub fn run_waiting(&self, run: i64) -> Result<Vec<(i64, String, String, String)>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT id, tool, summary, kind FROM approvals WHERE run_id=?1 AND status='pending' AND parked_args IS NULL
+               AND kind != 'signing' AND expires_at > ?2 ORDER BY id",
+        )?;
+        let v = st.query_map(params![run, now()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// Tasks a run handed to other bots to report back later, still to do or being done: (to bot, task, status).
+    pub fn run_handed(&self, run: i64) -> Result<Vec<(i64, String, String)>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT to_bot, task, status FROM delegations WHERE run_id=?1 AND status IN ('pending','running') ORDER BY id")?;
+        let v = st.query_map([run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        Ok(v)
     }
 
     /// A handed-over task under `parent` was cut off (its goal was paused or removed): its run ends, stopped.
@@ -405,14 +501,27 @@ impl Db {
     }
 
     fn runs_where(&self, chat: Option<i64>, parent: Option<i64>, limit: usize) -> Result<Vec<Run>> {
+        self.query_runs("(?1 IS NULL OR r.chat_id = ?1) AND (?3 IS NULL OR r.parent_run = ?3) ORDER BY r.id DESC LIMIT ?2", params![chat, limit as i64, parent])
+    }
+
+    /// Keep a link to a particular run useful even after a busy chat has pushed it off the first page.
+    pub(crate) fn activity(&self, chat: i64, target: Option<i64>) -> Result<Vec<Run>> {
+        let mut rows = self.runs(Some(chat), 200)?;
+        if let Some(id) = target && !rows.iter().any(|r| r.id == id) {
+            rows.extend(self.query_runs("r.chat_id = ?1 AND r.id = ?2", [chat, id])?);
+        }
+        Ok(rows)
+    }
+
+    pub(super) fn query_runs(&self, filter: &str, args: impl rusqlite::Params) -> Result<Vec<Run>> {
         let c = self.c();
-        let mut st = c.prepare(
+        let mut st = c.prepare(&format!(
             "SELECT r.id, r.chat_id, r.trigger, r.routine_id, r.provider, r.model, r.status, r.error, r.started_at, r.ended_at,
                     r.tokens_in, r.tokens_out, r.cost_usd, (SELECT count(*) FROM tool_calls t WHERE t.run_id = r.id), r.bot_id, r.reply, r.parent_run, r.delivered, r.cache_read, r.estimated, r.cache_write
-             FROM runs r WHERE (?1 IS NULL OR r.chat_id = ?1) AND (?3 IS NULL OR r.parent_run = ?3) ORDER BY r.id DESC LIMIT ?2",
-        )?;
+             FROM runs r WHERE {filter}",
+        ))?;
         let v = st
-            .query_map(params![chat, limit as i64, parent], |r| {
+            .query_map(args, |r| {
                 Ok(Run {
                     id: r.get(0)?,
                     chat_id: r.get(1)?,

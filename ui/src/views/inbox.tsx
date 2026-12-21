@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { invoke } from '../api'
 import { ago, ahead, fullTime, IDLE } from '../format'
@@ -9,6 +9,8 @@ import { closeGoal } from './cards'
 import { FollowingView } from './following'
 import { toolLabel } from './settings'
 import { Bots, INCOGNITO } from '../shared'
+import { LoadingRows, StateLabel, type Tone } from '../foundation'
+import './inbox.css'
 import type { Approval, Chat, Hold, Inbox, Run, Tab } from '../types'
 
 /** What an approval would do, in a few words, and whether it can become an "always allow". */
@@ -408,7 +410,15 @@ export function SignInForm({ onClose }: { onClose: () => void }) {
 /** One item per usage limit: every bot on that AI login waits for the same reset. */
 const holdGroups = (hs: Hold[]) => Object.values(hs.reduce<Record<string, Hold[]>>((g, h) => { const k = h.cap || h.routine_id ? h.key : `limit:${h.until}`; (g[k] ??= []).push(h); return g }, {}))
 
-export const inboxCount = (i: Inbox | null) => i ? (i.server_update ? 1 : 0) + (i.damage ? 1 : 0) + (i.away ? 1 : 0) + i.approvals.length + i.missed.length + i.failed.length + holdGroups(i.holds ?? []).length + (i.goals ?? []).length + (i.mail ?? []).length + i.suggestions.reduce((n, s) => n + s.count, 0) + (i.unconfirmed ?? []).reduce((n, s) => n + s.count, 0) + (i.rule_hints ?? []).length : 0
+export function inboxCounts(i: Inbox | null, troubled: number): Record<TierId, number> {
+  if (!i) return { decide: 0, problems: troubled, later: 0 }
+  return {
+    decide: i.approvals.length + (i.goals ?? []).length + (i.mail ?? []).length,
+    problems: Number(!!i.damage) + troubled + i.failed.length + holdGroups(i.holds ?? []).length + Number(!!i.away) + i.missed.length,
+    later: (i.rule_hints ?? []).length + i.suggestions.reduce((n, s) => n + s.count, 0)
+      + (i.unconfirmed ?? []).reduce((n, s) => n + s.count, 0) + Number(!!i.server_update),
+  }
+}
 
 /** A failed run in plain words, with the fix that most likely helps. */
 export function failure(error: string | null, status?: Run['status'], delivered?: string | null): { title: string; fix: 'bot' | 'chat' | 'routines' | null; fixLabel?: string } {
@@ -424,8 +434,61 @@ export function failure(error: string | null, status?: Run['status'], delivered?
   return { title: 'Something went wrong', fix: 'chat', fixLabel: 'Open the chat' }
 }
 
-export function InboxView({ data, troubled, reload, chats, chatName, openBot, openChat, openSettings }: {
+type TierId = 'decide' | 'problems' | 'later'
+type InboxTab = 'needs' | 'following' | 'finished'
+
+/** A count with what it counts said to a screen reader, not only the number. */
+function Count({ n, of }: { n: number; of: [string, string] }) {
+  return <span className="count">{n}<span className="inbox-sr"> {n === 1 ? of[0] : of[1]}</span></span>
+}
+
+/** One group of rows inside a tier: its heading, a count and anything acting on the whole group. */
+function Sub({ title, count, of, children }: { title: ReactNode; count?: number; of?: [string, string]; children?: ReactNode }) {
+  return <div className="section-title"><h3>{title}</h3>{count != null && of && <Count n={count} of={of} />}{children}</div>
+}
+
+/** How urgent a part of Needs you is: decisions first, then what stopped working, then what can wait. Each says how
+ *  many and is reachable from the summary at the top. */
+function Tier({ id, tone, title, state, lead, children }: { id: TierId; tone: Tone; title: string; state: string; lead?: ReactNode; children: ReactNode }) {
+  return (
+    <section className={'inbox-tier inbox-tier-' + id} id={'inbox-tier-' + id} aria-labelledby={'inbox-tier-' + id + '-title'}>
+      <div className="inbox-tier-head">
+        <h2 id={'inbox-tier-' + id + '-title'} tabIndex={-1}>{title}</h2>
+        <StateLabel tone={tone}>{state}</StateLabel>
+      </div>
+      {lead && <p className="inbox-tier-lead">{lead}</p>}
+      {children}
+    </section>
+  )
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+const capital = (s: string) => s ? s[0].toUpperCase() + s.slice(1) : s
+const reduceMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/** Which tab a deep link opens, and the item in Needs you it points at (approval-<id>, run-<id>), if any. */
+function parseFocus(f?: string): { tab: InboxTab; item: string | null } {
+  if (f === 'following' || f === 'finished') return { tab: f, item: null }
+  return { tab: 'needs', item: f && /^(approval|run)-\d+$/.test(f) ? f : null }
+}
+
+/** How long a deep-linked item may take to arrive (the inbox polls) before it's said to be gone. */
+const FIND_FOR_MS = 5000
+
+/** What a deep link that found nothing (or found it expired) says. */
+function staleWords(item: string, expired: boolean): string {
+  if (item.startsWith('approval-')) return expired
+    ? 'That request ran out before anyone answered, so it wasn’t done. The bot can ask again.'
+    : 'That request isn’t waiting any more: it was answered, here or in a chat app, or it ran out.'
+  return 'That run isn’t listed any more: it was dismissed, or it worked when it was tried again. Activity has every run.'
+}
+
+/** Needs you, ordered by what's most urgent: decisions (approvals, goals, replies), then what stopped working, then
+ *  suggestions that can wait. `focus` opens a tab (needs, following, finished) or scrolls to and focuses one
+ *  item: approval-<id> or run-<id> (a failed run). A new value opens it again. */
+export function InboxView({ data, troubled, reload, chats, chatName, openBot, openChat, openSettings, focus, onTab, loadError }: {
   data: Inbox | null; troubled: { id: number; text: string }[]; reload: () => unknown; chats: Chat[]; chatName: (c: Chat) => string; openBot: (id: number) => void; openChat: (chat: number, view: Tab) => void; openSettings: () => void
+  focus?: string; onTab: (tab: InboxTab) => void; loadError: string | null
 }) {
   const botOf = useContext(Bots)
   const { err, leaving, decide } = useDecide(reload)
@@ -434,257 +497,338 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
   const dismiss = (kind: 'run' | 'approval' | 'mail', id: number) => gone.leave(id, () => invoke('inbox_dismiss', { kind, id }).then(reload, e => { reload(); return tell(`Couldn't dismiss it: ${e}`) }))
   // Needs you is what's waiting on you (the sidebar counts only that); Following and Finished are what every bot is
   // on, and what it finished, for coming back after a while.
-  const [tab, setTab] = useState<'needs' | 'following' | 'finished'>('needs')
-  if (!data) return null
-  const lead = { needs: 'What your bots are waiting on, and anything that stopped working.', following: 'Every goal and watch your bots are on: who is waiting, what changed, what happens next.', finished: 'What your bots finished in the last two weeks, and what it was closed on.' }[tab]
+  const { tab, item } = parseFocus(focus)
+  const [target, setTarget] = useState<string | null>(null)
+  const [stale, setStale] = useState<string | null>(null)
+  // Recheck the DOM on each inbox refresh, but never move focus back after the item was found.
+  const resolved = useRef<string | null>(null)
+  useEffect(() => {
+    if (!item || !data || resolved.current === item) return
+    const frame = requestAnimationFrame(() => {
+      const el = document.getElementById('inbox-' + item)
+      if (!el) return
+      resolved.current = item
+      setTarget(item)
+      if (el.dataset.expired) setStale(staleWords(item, true))
+      el.scrollIntoView({ block: 'center', behavior: reduceMotion() ? 'auto' : 'smooth' })
+      el.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [item, data])
+  useEffect(() => {
+    if (!item) return
+    const timer = setTimeout(() => {
+      if (resolved.current !== item) { resolved.current = item; setStale(staleWords(item, false)) }
+    }, FIND_FOR_MS)
+    return () => clearTimeout(timer)
+  }, [item])
+  const jump = (id: TierId) => {
+    // Only the damage notice is a problem when its tier has nothing else to show.
+    const box = document.getElementById('inbox-tier-' + id) ?? document.getElementById('inbox-damage')
+    box?.scrollIntoView({ block: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' })
+    document.getElementById('inbox-tier-' + id + '-title')?.focus({ preventScroll: true })
+  }
+  // The highlight stays while focus is on the item or inside it, and goes when you move on.
+  const anchor = (item: string) => ({ id: 'inbox-' + item, tabIndex: -1, onBlur: (e: FocusEvent<HTMLElement>) => {
+    if (target === item && !e.currentTarget.contains(e.relatedTarget as Node | null)) setTarget(null)
+  } })
+  const marked = (item: string) => target === item ? ' inbox-target' : ''
+
+  const counts = inboxCounts(data, troubled.length)
+  const total = counts.decide + counts.problems + counts.later
+  const lead = { needs: 'Decisions first, then anything that stopped working, then suggestions that can wait.', following: 'Every goal and watch your bots are on: who is waiting, what changed, what happens next.', finished: 'What your bots finished in the last two weeks, and what it was closed on.' }[tab]
   const head = (
     <div className="page-head"><div><h1 className="display">{tab === 'needs' ? 'Needs you' : tab === 'following' ? 'Following' : 'Finished'}</h1>
       <p className="lead">{lead}</p></div>
-      <Segmented size="sm" label="Show" value={tab} onChange={setTab} options={[{ id: 'needs', label: 'Needs you' }, { id: 'following', label: 'Following' }, { id: 'finished', label: 'Finished' }]} />
+      <Segmented size="sm" label="Show" value={tab} onChange={t => { if (t !== tab) { onTab(t); setStale(null) } }} options={[
+        { id: 'needs', label: total ? <>Needs you <span className="inbox-seg-count" aria-hidden="true">{total}</span><span className="inbox-sr">, {total} waiting</span></> : 'Needs you' },
+        { id: 'following', label: 'Following' }, { id: 'finished', label: 'Finished' },
+      ]} />
     </div>
   )
   if (tab !== 'needs') return <div className="inbox">{head}<FollowingView tab={tab} openChat={openChat} /></div>
-  if (!inboxCount(data) && !troubled.length) return (
-    <div className="inbox">{head}
+  if (!data && loadError) return <div className="inbox">{head}<p role="alert" className="error">{loadError} <button className="btn btn-sm" onClick={reload}>Retry</button></p></div>
+  if (!data) return <div className="inbox">{head}<LoadingRows label="Loading what needs you" /></div>
+  const notice = stale && (
+    <div className="inbox-stale" role="status">
+      <Icon name="clock" size={14} />
+      <span>{stale}</span>
+      <button type="button" className="btn btn-sm btn-ghost" onClick={() => setStale(null)}>OK</button>
+    </div>
+  )
+  if (!total) return (
+    <div className="inbox">{head}{notice}
       <Empty icon="check" title="All clear">Nothing needs you right now. Approvals, runs that didn't work, bots that can't connect, memory suggestions and memories to confirm show up here. What your bots are working on is under Following.</Empty>
     </div>
   )
+
+  // Live requests run out (and count as denied): the soonest first, then routine asks, which wait longer.
+  const approvals = [...data.approvals].sort((a, b) => Number(!!a.parked) - Number(!!b.parked) || a.expires_at - b.expires_at)
+  const live = approvals.filter(a => !a.parked).length
+  const goals = data.goals ?? [], mail = data.mail ?? [], holds = holdGroups(data.holds ?? [])
+  const hints = data.rule_hints ?? [], unconfirmed = data.unconfirmed ?? []
+  const SUMMARY: { id: TierId; tone: Tone; words: (n: number) => string }[] = [
+    { id: 'decide', tone: 'waiting', words: n => plural(n, 'decision', 'decisions') },
+    { id: 'problems', tone: 'blocked', words: n => plural(n, 'problem', 'problems') },
+    { id: 'later', tone: 'neutral', words: n => plural(n, 'suggestion', 'suggestions') },
+  ]
+
   return (
     <div className="inbox">
       {head}
-      {data.damage && <>
-        <div className="section-title" style={{ marginTop: 0 }}><h2>Your data</h2></div>
-        <div className="group">
-          <div className="inbox-row">
-            <span className="row-icon"><Icon name="alert" size={15} /></span>
-            <div className="inbox-main">
-              <div className="inbox-title">The database reports damage</div>
-              <div className="inbox-desc selectable">Today's check found: {data.damage}. No backup was taken over the good ones; restore the latest from Settings.</div>
-            </div>
-            <div className="row-ctl"><button className="btn btn-sm" onClick={openSettings}>Restore a backup…</button></div>
+      {notice}
+      <nav className="inbox-summary" aria-label="What needs you, by urgency">
+        {SUMMARY.filter(s => counts[s.id] > 0).map(s => (
+          <button key={s.id} type="button" className={'inbox-sum inbox-sum-' + s.id} onClick={() => jump(s.id)} aria-label={`${s.words(counts[s.id])}: go to them`}>
+            <StateLabel tone={s.tone}>{s.words(counts[s.id])}</StateLabel>
+          </button>
+        ))}
+      </nav>
+      {data.damage && <div className="group inbox-urgent" id="inbox-damage" role="alert">
+        <div className="inbox-row">
+          <span className="row-icon"><Icon name="alert" size={15} /></span>
+          <div className="inbox-main">
+            <div className="inbox-title">The database reports damage</div>
+            <div className="inbox-desc selectable">Today's check found: {data.damage}. No backup was taken over the good ones; restore the latest from Settings.</div>
           </div>
+          <div className="row-ctl"><button className="btn btn-sm" onClick={openSettings}>Restore a backup…</button></div>
         </div>
-      </>}
-      {data.away && <>
-        <div className="section-title" style={{ marginTop: 0 }}><h2>Routines</h2></div>
-        <div className="group">
-          <div className="inbox-row">
-            <span className="row-icon"><Icon name="pause" size={15} /></span>
-            <div className="inbox-main">
-              <div className="inbox-title">Your routines are paused while you were away</div>
-              <div className="inbox-desc">Since {new Date(data.away * 1000).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}, so they don't use up your AI plan on results nobody reads. Your next message to any bot starts them again too. Change after how many days in Settings → Daily digest.</div>
+      </div>}
+
+      {counts.decide > 0 && <Tier id="decide" tone="waiting" title="Decide" state={`${counts.decide} waiting on you`}
+        lead={live > 0 ? `A live request counts as denied when its bar runs out, so the soonest is first.${approvals.length > live ? ' Routine asks wait longer, after them.' : ''}` : undefined}>
+        {approvals.length > 0 && <>
+          <Sub title="Waiting for your OK" count={approvals.length} of={['request', 'requests']}><DecideAll list={approvals} decide={decide} /></Sub>
+          <div className="inbox-list">{approvals.map(a => (
+            <div key={a.id} {...anchor('approval-' + a.id)} className={'inbox-anchor' + marked('approval-' + a.id)} role="group" aria-label={`${botOf(a.bot_id).name} asks: ${a.summary.length > 120 ? a.summary.slice(0, 120) + '…' : a.summary}`}>
+              <ApprovalCard inline a={a} where={where(a.chat_id)} leaving={leaving.has(a.id)} decide={decide} />
             </div>
-            <div className="row-ctl"><button className="btn btn-sm" onClick={() => invoke('away_resume').then(reload, e => tell(String(e)))}>Resume</button></div>
+          ))}</div>
+          {err && <p className="error" role="alert">{err}</p>}
+        </>}
+        {goals.length > 0 && <>
+          <Sub title="Goals" count={goals.length} of={['goal', 'goals']} />
+          <div className="group">{goals.map(g => {
+            const b = botOf(g.bot_id)
+            const [tone, state]: [Tone, string] = g.status === 'blocked' ? ['blocked', 'Stuck on you'] : g.status === 'review' ? ['waiting', 'Ready to review'] : ['neutral', 'Paused']
+            return (
+              <div key={g.id} className="inbox-row">
+                <Avatar id={b.id} name={b.name} size={28} still />
+                <div className="inbox-main">
+                  <div className="inbox-title"><StateLabel tone={tone}>{state}</StateLabel> “{g.text}” {g.status === 'blocked' ? 'needs you' : g.status === 'review' ? 'is ready for your review' : 'is paused'}</div>
+                  <div className="inbox-desc">{g.why ? `${g.status === 'review' ? `${b.name} says it’s done, but ` : ''}${g.status === 'review' ? g.why : capital(g.why)}.` : ''} In {where(g.chat_id)}.{g.status === 'paused' ? ' Go on, and it gets the same budget again.' : ''}{g.status === 'review' ? ' Its follow-ups keep checking until you close it.' : ''}</div>
+                  {g.status === 'review' && g.evidence && <ul className="inbox-desc evidence">{g.evidence.split('\n').map(l => <li key={l}>{l}</li>)}</ul>}
+                </div>
+                <div className="row-ctl">
+                  {g.status === 'review' && <>
+                    <button className="btn btn-sm" onClick={() => invoke('goal_status', { chatId: g.chat_id, status: 'active' }).then(reload, e => tell(`Couldn't send it back: ${e}`))}>Not yet</button>
+                    <button className="btn btn-sm btn-primary" onClick={() => closeGoal(g.chat_id, g).then(reload, e => tell(`Couldn't mark it done: ${e}`))}>It’s done</button>
+                  </>}
+                  {g.status === 'paused' && <button className="btn btn-sm" onClick={() => invoke('goal_status', { chatId: g.chat_id, status: 'active' }).then(reload, e => tell(`Couldn't let it go on: ${e}`))}>Go on</button>}
+                  <button className="btn btn-sm btn-ghost" aria-label={`Open the chat for “${g.text}”`} onClick={() => openChat(g.chat_id, 'chat')}>Open the chat</button>
+                </div>
+              </div>
+            )
+          })}</div>
+        </>}
+        {mail.length > 0 && <>
+          <Sub title="Replies for you" count={mail.length} of={['reply', 'replies']} />
+          <div className="group">{mail.map(m => {
+            const b = botOf(m.bot_id)
+            return (
+              <div key={m.id} className={'inbox-row' + (gone.leaving.has(m.id) ? ' leaving' : '')}>
+                <Avatar id={b.id} name={b.name} size={28} still />
+                <div className="inbox-main">
+                  <div className="inbox-title selectable">{m.from}: “{m.subject}”</div>
+                  <div className="inbox-desc selectable">{m.summary}</div>
+                  <div className="inbox-desc">{b.name} didn’t answer it: it’s yours. In {m.account} · {ago(m.at)}</div>
+                </div>
+                <div className="row-ctl">
+                  <button className="btn btn-sm btn-ghost" onClick={() => openChat(m.chat_id, 'chat')}>Open the chat</button>
+                  <button className="btn btn-sm btn-ghost" aria-label={`Done with ${m.from}’s reply`} onClick={() => dismiss('mail', m.id)}>Done</button>
+                </div>
+              </div>
+            )
+          })}</div>
+        </>}
+      </Tier>}
+
+      {counts.problems - (data.damage ? 1 : 0) > 0 && <Tier id="problems" tone="blocked" title="Stopped working" state={plural(counts.problems - (data.damage ? 1 : 0), 'problem', 'problems')}
+        lead="Nothing here is done until it’s fixed, run again or dismissed.">
+        {troubled.length > 0 && <>
+          <Sub title="Can’t connect" count={troubled.length} of={['bot', 'bots']} />
+          <div className="group">{troubled.map(t => {
+            const b = botOf(t.id)
+            return (
+              <div key={t.id} className="inbox-row">
+                <Avatar id={b.id} name={b.name} size={28} mood="sad" />
+                <div className="inbox-main"><div className="inbox-title">{b.name} can't connect</div><div className="inbox-desc">{t.text}</div></div>
+                <div className="row-ctl"><button className="btn btn-sm" aria-label={`${b.name}’s settings`} onClick={() => openBot(t.id)}>Settings</button></div>
+              </div>
+            )
+          })}</div>
+        </>}
+        {data.failed.length > 0 && <>
+          <Sub title="Didn’t work" count={data.failed.length} of={['run', 'runs']} />
+          <div className="group">{data.failed.map(r => {
+            const f = failure(r.error, r.status, r.delivered)
+            const b = botOf(r.bot_id)
+            const retry = r.status === 'error' ? r.error?.match(/(Trying again at [^.]+\.|This bot's routines wait until [^;]+)/)?.[1] : undefined
+            return (
+              <div key={r.id} {...anchor('run-' + r.id)} className={'inbox-row' + (gone.leaving.has(r.id) ? ' leaving' : '') + marked('run-' + r.id)}>
+                <Avatar id={b.id} name={b.name} size={28} mood="sad" />
+                <div className="inbox-main">
+                  <div className="inbox-title">{f.title}</div>
+                  <div className="inbox-desc">{b.name} · {RUN_TITLE[r.trigger]} in {where(r.chat_id)} · {ago(r.started_at)}{(r.repeats ?? 1) > 1 ? ` · ${r.repeats} times` : ''}</div>
+                  {retry && <div className="inbox-desc">{retry}</div>}
+                  {r.delivered?.startsWith('not sent') && <details className="inbox-raw"><summary>Details</summary><code className="selectable">{r.delivered}</code></details>}
+                  {r.error && r.status !== 'missed' && <details className="inbox-raw"><summary>Details</summary><code className="selectable">{r.error}</code></details>}
+                </div>
+                <div className="row-ctl">
+                  {f.fix && <button className="btn btn-sm" onClick={() => f.fix === 'bot' ? openBot(r.bot_id) : openChat(r.chat_id, f.fix === 'routines' ? 'routines' : 'chat')}>{f.fixLabel}</button>}
+                  <button className="btn btn-sm btn-ghost" aria-label={`Dismiss: ${f.title}`} onClick={() => dismiss('run', r.id)}>Dismiss</button>
+                </div>
+              </div>
+            )
+          })}</div>
+        </>}
+        {(holds.length > 0 || data.away) && <>
+          <Sub title="Paused" count={holds.length + (data.away ? 1 : 0)} of={['hold', 'holds']} />
+          <div className="group">
+            {data.away && <div className="inbox-row">
+              <span className="row-icon"><Icon name="pause" size={15} /></span>
+              <div className="inbox-main">
+                <div className="inbox-title">Your routines are paused while you were away</div>
+                <div className="inbox-desc">Since {new Date(data.away * 1000).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}, so they don't use up your AI plan on results nobody reads. Your next message to any bot starts them again too. Change after how many days in Settings → Daily digest.</div>
+              </div>
+              <div className="row-ctl"><button className="btn btn-sm" aria-label="Resume your routines" onClick={() => invoke('away_resume').then(reload, e => tell(String(e)))}>Resume</button></div>
+            </div>}
+            {holds.map(hs => {
+              const h = hs[0], b = botOf(h.bot_id)
+              const names = hs.map(x => botOf(x.bot_id).name)
+              const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]
+              const what = h.routine ? `“${h.routine}”` : h.routine_id ? 'A routine' : `${who}’s routines`
+              // Someone over their daily allowance (#171): their messages get a short note until midnight.
+              if (h.person != null) return (
+                <div key={h.key} className="inbox-row">
+                  <Avatar id={b.id} name={b.name} size={28} still />
+                  <div className="inbox-main">
+                    <div className="inbox-title">{h.person || 'Someone'} has used today’s share</div>
+                    <div className="inbox-desc">{capital(h.why)}. Until {fullTime(h.until)} their messages get a short note instead of an answer.</div>
+                  </div>
+                  <div className="row-ctl">
+                    <button className="btn btn-sm" title="Let them go over their allowance for the rest of today" onClick={() => invoke('hold_clear', { key: h.key }).then(reload, e => tell(`Couldn't allow more: ${e}`))}>Allow more today</button>
+                  </div>
+                </div>
+              )
+              // A one-off cut off mid-run, or failed: it waits for you (db::IDLE), not for a time.
+              if (h.until >= IDLE) return (
+                <div key={h.key} className="inbox-row">
+                  <Avatar id={b.id} name={b.name} size={28} still />
+                  <div className="inbox-main">
+                    <div className="inbox-title">{what} waits for you</div>
+                    <div className="inbox-desc">{capital(h.why)}. Run it again?</div>
+                  </div>
+                  <div className="row-ctl">
+                    <button className="btn btn-sm" onClick={() => invoke('hold_clear', { key: h.key }).then(reload, e => tell(`Couldn't run it again: ${e}`))}>Run again</button>
+                  </div>
+                </div>
+              )
+              return (
+                <div key={h.key} className="inbox-row">
+                  <Avatar id={b.id} name={b.name} size={28} still />
+                  <div className="inbox-main">
+                    <div className="inbox-title">{what} {h.routine_id ? 'waits' : 'wait'} until {fullTime(h.until)}</div>
+                    <div className="inbox-desc">{h.cap ? `${capital(h.why)}.` : 'The AI plan reached its usage limit.'} {h.routine_id ? 'It runs' : 'They run'} then, once, and the run log says which times {h.routine_id ? 'it' : 'they'} skipped.</div>
+                  </div>
+                  <div className="row-ctl">
+                    <button className="btn btn-sm" title={h.cap ? 'Let it go over the cap for the rest of today' : 'If you raised the limit or switched account'} onClick={() => Promise.all(hs.map(x => invoke('hold_clear', { key: x.key }))).then(reload, e => tell(`Couldn't let it go on: ${e}`))}>{h.cap ? 'Let it go on today' : 'Run now'}</button>
+                    {!h.cap && <button className="btn btn-sm btn-ghost" onClick={() => openBot(h.bot_id)}>Use another account</button>}
+                  </div>
+                </div>
+              )
+            })}
           </div>
-        </div>
-      </>}
-      {data.server_update && <>
-        <div className="section-title" style={{ marginTop: 0 }}><h2>Update your server</h2></div>
-        <div className="group">
-          <div className="inbox-row">
-            <span className="row-icon"><Icon name="server" size={16} /></span>
-            <div className="inbox-main">
-              <div className="inbox-title">Mimir {data.server_update.latest} is out (your server runs {data.server_update.current})</div>
-              <div className="inbox-desc selectable"><Markdown text={data.server_update.how} /></div>
+        </>}
+        {data.missed.length > 0 && <>
+          <Sub title="Missed" count={data.missed.length} of={['request', 'requests']} />
+          <div className="group">{data.missed.map(a => {
+            const b = botOf(a.bot_id)
+            return (
+              <div key={a.id} {...anchor('approval-' + a.id)} data-expired="1" className={'inbox-row' + (gone.leaving.has(a.id) ? ' leaving' : '') + marked('approval-' + a.id)}>
+                <Avatar id={b.id} name={b.name} size={28} mood="sad" still />
+                <div className="inbox-main">
+                  <div className="inbox-title">{a.summary}</div>
+                  <div className="inbox-desc">{b.name} asked in {where(a.chat_id)} {ago(a.created_at)}. Nobody answered in time, so it wasn’t done.</div>
+                </div>
+                <div className="row-ctl"><button className="btn btn-sm btn-ghost" aria-label={`Dismiss the missed request: ${a.summary.slice(0, 80)}`} onClick={() => dismiss('approval', a.id)}>Dismiss</button></div>
+              </div>
+            )
+          })}</div>
+        </>}
+      </Tier>}
+
+      {counts.later > 0 && <Tier id="later" tone="neutral" title="When you have a moment" state={plural(counts.later, 'suggestion', 'suggestions')}
+        lead="Nothing is waiting on these: no bot is stuck, and nothing changes until you say so.">
+        {unconfirmed.length > 0 && <>
+          <Sub title="Memories to confirm" />
+          <div className="group">{unconfirmed.map(s => (
+            <Row key={s.chat_id} icon={<Icon name="shield" size={15} />} title={`${s.count} ${s.count === 1 ? 'memory' : 'memories'} to check`}
+              desc={`For ${where(s.chat_id)}. Saved after a bot read outside content, so your bots don't use ${s.count === 1 ? 'it' : 'them'} until you say ${s.count === 1 ? 'it’s' : 'they’re'} right.`}>
+              <button className="btn btn-sm" aria-label={`Review memories to confirm for ${where(s.chat_id)}`} onClick={() => openChat(s.chat_id, 'memory')}>Review</button>
+            </Row>
+          ))}</div>
+        </>}
+        {data.suggestions.length > 0 && <>
+          <Sub title="Memory suggestions" />
+          <div className="group">{data.suggestions.map(s => (
+            <Row key={s.chat_id} icon={<Icon name="wand" size={15} />} title={`${s.count} suggested ${s.count === 1 ? 'change' : 'changes'}`} desc={`For ${where(s.chat_id)}. Nothing changes until you accept.`}>
+              <button className="btn btn-sm" aria-label={`Review suggested memory changes for ${where(s.chat_id)}`} onClick={() => openChat(s.chat_id, 'memory')}>Review</button>
+            </Row>
+          ))}</div>
+        </>}
+        {hints.length > 0 && <>
+          <Sub title="Ask less?" />
+          <div className="group">{hints.map(h => {
+            const b = botOf(h.bot_id), key = `${h.tool}:${h.site ?? ''}`
+            const what = `“${toolLabel(h.tool)}”${h.site ? ` on ${h.site}` : ''}`
+            // A plain Allow, not Always: it stops the everyday ask, and still asks after a bot reads outside content.
+            // It's a rule for every bot, so that's said first.
+            const accept = async () => {
+              if (!await ask(`Allow ${what} without asking?\n\nThis is a rule for every bot in every chat, not only ${b.name}. After a bot reads a web page, a file or a message, it still asks, and your Ask first rules still apply. Undo it in Settings → Permissions.`, 'Allow without asking')) return
+              await (h.site ? invoke('set_site_rule', { tool: h.tool, host: h.site, action: 'allow' }) : invoke('set_rule', { tool: h.tool, action: 'allow' }))
+              reload()
+            }
+            const dismissHint = () => invoke('rule_hint_dismiss', { tool: h.tool, site: h.site })
+            return (
+              <div key={key} className="inbox-row">
+                <Avatar id={b.id} name={b.name} size={28} still />
+                <div className="inbox-main">
+                  <div className="inbox-title">You allowed {what} {h.times} times in 30 days</div>
+                  <div className="inbox-desc">Last asked by {b.name}, never denied. Allowing it would apply to every bot; after outside content it would still ask. For one bot or one task, use Allow for… on its next card instead.</div>
+                </div>
+                <div className="row-ctl">
+                  <button className="btn btn-sm" onClick={() => accept().catch(e => tell(`Couldn't change the rule: ${e}`))}>Allow…</button>
+                  <button className="btn btn-sm btn-ghost" onClick={() => dismissHint().then(reload, e => tell(`Couldn't dismiss it: ${e}`))}>Keep asking</button>
+                </div>
+              </div>
+            )
+          })}</div>
+        </>}
+        {data.server_update && <>
+          <Sub title="Update your server" />
+          <div className="group">
+            <div className="inbox-row">
+              <span className="row-icon"><Icon name="server" size={16} /></span>
+              <div className="inbox-main">
+                <div className="inbox-title">Mimir {data.server_update.latest} is out (your server runs {data.server_update.current})</div>
+                <div className="inbox-desc selectable"><Markdown text={data.server_update.how} /></div>
+              </div>
+              <div className="row-ctl"><a className="btn btn-sm" href={`https://github.com/currentbits/mimir/releases/tag/v${data.server_update.latest}`} onClick={openLink}>What’s new</a></div>
             </div>
-            <div className="row-ctl"><a className="btn btn-sm" href={`https://github.com/currentbits/mimir/releases/tag/v${data.server_update.latest}`} onClick={openLink}>What’s new</a></div>
           </div>
-        </div>
-      </>}
-      {troubled.length > 0 && <>
-        <div className="section-title" style={{ marginTop: 0 }}><h2>Not working</h2><span className="count">{troubled.length}</span></div>
-        <div className="group">{troubled.map(t => {
-          const b = botOf(t.id)
-          return (
-            <div key={t.id} className="inbox-row">
-              <Avatar id={b.id} name={b.name} size={28} mood="sad" />
-              <div className="inbox-main"><div className="inbox-title">{b.name} can't connect</div><div className="inbox-desc">{t.text}</div></div>
-              <div className="row-ctl"><button className="btn btn-sm" onClick={() => openBot(t.id)}>Settings</button></div>
-            </div>
-          )
-        })}</div>
-      </>}
-      {data.approvals.length > 0 && <>
-        <div className="section-title" style={troubled.length ? undefined : { marginTop: 0 }}><h2>Waiting for your OK</h2><span className="count">{data.approvals.length}</span><DecideAll list={data.approvals} decide={decide} /></div>
-        <div className="inbox-list">{data.approvals.map(a => <ApprovalCard key={a.id} inline a={a} where={where(a.chat_id)} leaving={leaving.has(a.id)} decide={decide} />)}</div>
-        {err && <p className="error">{err}</p>}
-      </>}
-      {data.suggestions.length > 0 && <>
-        <div className="section-title"><h2>Memory suggestions</h2></div>
-        <div className="group">{data.suggestions.map(s => (
-          <Row key={s.chat_id} icon={<Icon name="wand" size={15} />} title={`${s.count} suggested ${s.count === 1 ? 'change' : 'changes'}`} desc={`For ${where(s.chat_id)}. Nothing changes until you accept.`}>
-            <button className="btn btn-sm" onClick={() => openChat(s.chat_id, 'memory')}>Review</button>
-          </Row>
-        ))}</div>
-      </>}
-      {(data.rule_hints ?? []).length > 0 && <>
-        <div className="section-title"><h2>Ask less?</h2></div>
-        <div className="group">{data.rule_hints!.map(h => {
-          const b = botOf(h.bot_id), key = `${h.tool}:${h.site ?? ''}`
-          const what = `“${toolLabel(h.tool)}”${h.site ? ` on ${h.site}` : ''}`
-          // A plain Allow, not Always: it stops the everyday ask, and still asks after a bot reads outside content.
-          // It's a rule for every bot, so that's said first.
-          const accept = async () => {
-            if (!await ask(`Allow ${what} without asking?\n\nThis is a rule for every bot in every chat, not only ${b.name}. After a bot reads a web page, a file or a message, it still asks, and your Ask first rules still apply. Undo it in Settings → Permissions.`, 'Allow without asking')) return
-            await (h.site ? invoke('set_site_rule', { tool: h.tool, host: h.site, action: 'allow' }) : invoke('set_rule', { tool: h.tool, action: 'allow' }))
-            reload()
-          }
-          const dismiss = () => invoke('rule_hint_dismiss', { tool: h.tool, site: h.site })
-          return (
-            <div key={key} className="inbox-row">
-              <Avatar id={b.id} name={b.name} size={28} still />
-              <div className="inbox-main">
-                <div className="inbox-title">You allowed {what} {h.times} times in 30 days</div>
-                <div className="inbox-desc">Last asked by {b.name}, never denied. Allowing it would apply to every bot; after outside content it would still ask. For one bot or one task, use Allow for… on its next card instead.</div>
-              </div>
-              <div className="row-ctl">
-                <button className="btn btn-sm" onClick={() => accept().catch(e => tell(`Couldn't change the rule: ${e}`))}>Allow…</button>
-                <button className="btn btn-sm btn-ghost" onClick={() => dismiss().then(reload, e => tell(`Couldn't dismiss it: ${e}`))}>Keep asking</button>
-              </div>
-            </div>
-          )
-        })}</div>
-      </>}
-      {(data.unconfirmed ?? []).length > 0 && <>
-        <div className="section-title"><h2>Memories to confirm</h2></div>
-        <div className="group">{data.unconfirmed!.map(s => (
-          <Row key={s.chat_id} icon={<Icon name="shield" size={15} />} title={`${s.count} ${s.count === 1 ? 'memory' : 'memories'} to check`}
-            desc={`For ${where(s.chat_id)}. Saved after a bot read outside content, so your bots don't use ${s.count === 1 ? 'it' : 'them'} until you say ${s.count === 1 ? 'it’s' : 'they’re'} right.`}>
-            <button className="btn btn-sm" onClick={() => openChat(s.chat_id, 'memory')}>Review</button>
-          </Row>
-        ))}</div>
-      </>}
-      {(data.holds ?? []).length > 0 && <>
-        <div className="section-title"><h2>Paused</h2><span className="count">{holdGroups(data.holds!).length}</span></div>
-        <div className="group">{holdGroups(data.holds!).map(hs => {
-          const h = hs[0], b = botOf(h.bot_id)
-          const names = hs.map(x => botOf(x.bot_id).name)
-          const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]
-          const what = h.routine ? `“${h.routine}”` : h.routine_id ? 'A routine' : `${who}’s routines`
-          // Someone over their daily allowance (#171): their messages get a short note until midnight.
-          if (h.person != null) return (
-            <div key={h.key} className="inbox-row">
-              <Avatar id={b.id} name={b.name} size={28} still />
-              <div className="inbox-main">
-                <div className="inbox-title">{h.person || 'Someone'} has used today’s share</div>
-                <div className="inbox-desc">{h.why[0].toUpperCase()}{h.why.slice(1)}. Until {fullTime(h.until)} their messages get a short note instead of an answer.</div>
-              </div>
-              <div className="row-ctl">
-                <button className="btn btn-sm" title="Let them go over their allowance for the rest of today" onClick={() => invoke('hold_clear', { key: h.key }).then(reload, e => tell(`Couldn't allow more: ${e}`))}>Allow more today</button>
-              </div>
-            </div>
-          )
-          // A one-off cut off mid-run, or failed: it waits for you (db::IDLE), not for a time.
-          if (h.until >= IDLE) return (
-            <div key={h.key} className="inbox-row">
-              <Avatar id={b.id} name={b.name} size={28} still />
-              <div className="inbox-main">
-                <div className="inbox-title">{what} waits for you</div>
-                <div className="inbox-desc">{h.why[0].toUpperCase()}{h.why.slice(1)}. Run it again?</div>
-              </div>
-              <div className="row-ctl">
-                <button className="btn btn-sm" onClick={() => invoke('hold_clear', { key: h.key }).then(reload, e => tell(`Couldn't run it again: ${e}`))}>Run again</button>
-              </div>
-            </div>
-          )
-          return (
-            <div key={h.key} className="inbox-row">
-              <Avatar id={b.id} name={b.name} size={28} still />
-              <div className="inbox-main">
-                <div className="inbox-title">{what} {h.routine_id ? 'waits' : 'wait'} until {fullTime(h.until)}</div>
-                <div className="inbox-desc">{h.cap ? `${h.why[0].toUpperCase()}${h.why.slice(1)}.` : 'The AI plan reached its usage limit.'} {h.routine_id ? 'It runs' : 'They run'} then, once, and the run log says which times {h.routine_id ? 'it' : 'they'} skipped.</div>
-              </div>
-              <div className="row-ctl">
-                <button className="btn btn-sm" title={h.cap ? 'Let it go over the cap for the rest of today' : 'If you raised the limit or switched account'} onClick={() => Promise.all(hs.map(x => invoke('hold_clear', { key: x.key }))).then(reload, e => tell(`Couldn't let it go on: ${e}`))}>{h.cap ? 'Let it go on today' : 'Run now'}</button>
-                {!h.cap && <button className="btn btn-sm btn-ghost" onClick={() => openBot(h.bot_id)}>Use another account</button>}
-              </div>
-            </div>
-          )
-        })}</div>
-      </>}
-      {(data.mail ?? []).length > 0 && <>
-        <div className="section-title"><h2>Replies for you</h2><span className="count">{data.mail!.length}</span></div>
-        <div className="group">{data.mail!.map(m => {
-          const b = botOf(m.bot_id)
-          return (
-            <div key={m.id} className={'inbox-row' + (gone.leaving.has(m.id) ? ' leaving' : '')}>
-              <Avatar id={b.id} name={b.name} size={28} still />
-              <div className="inbox-main">
-                <div className="inbox-title selectable">{m.from}: “{m.subject}”</div>
-                <div className="inbox-desc selectable">{m.summary}</div>
-                <div className="inbox-desc">{b.name} didn’t answer it: it’s yours. In {m.account} · {ago(m.at)}</div>
-              </div>
-              <div className="row-ctl">
-                <button className="btn btn-sm btn-ghost" onClick={() => openChat(m.chat_id, 'chat')}>Open the chat</button>
-                <button className="btn btn-sm btn-ghost" onClick={() => dismiss('mail', m.id)}>Done</button>
-              </div>
-            </div>
-          )
-        })}</div>
-      </>}
-      {(data.goals ?? []).length > 0 && <>
-        <div className="section-title"><h2>Goals</h2><span className="count">{data.goals!.length}</span></div>
-        <div className="group">{data.goals!.map(g => {
-          const b = botOf(g.bot_id)
-          return (
-            <div key={g.id} className="inbox-row">
-              <Avatar id={b.id} name={b.name} size={28} still />
-              <div className="inbox-main">
-                <div className="inbox-title">“{g.text}” {g.status === 'blocked' ? 'needs you' : g.status === 'review' ? 'is ready for your review' : 'is paused'}</div>
-                <div className="inbox-desc">{g.why ? `${g.status === 'review' ? `${b.name} says it’s done, but ` : ''}${g.status === 'review' ? g.why : g.why[0].toUpperCase() + g.why.slice(1)}.` : ''} In {where(g.chat_id)}.{g.status === 'paused' ? ' Go on, and it gets the same budget again.' : ''}{g.status === 'review' ? ' Its follow-ups keep checking until you close it.' : ''}</div>
-                {g.status === 'review' && g.evidence && <ul className="inbox-desc evidence">{g.evidence.split('\n').map(l => <li key={l}>{l}</li>)}</ul>}
-              </div>
-              <div className="row-ctl">
-                {g.status === 'review' && <>
-                  <button className="btn btn-sm" onClick={() => invoke('goal_status', { chatId: g.chat_id, status: 'active' }).then(reload, e => tell(`Couldn't send it back: ${e}`))}>Not yet</button>
-                  <button className="btn btn-sm btn-primary" onClick={() => closeGoal(g.chat_id, g).then(reload, e => tell(`Couldn't mark it done: ${e}`))}>It’s done</button>
-                </>}
-                {g.status === 'paused' && <button className="btn btn-sm" onClick={() => invoke('goal_status', { chatId: g.chat_id, status: 'active' }).then(reload, e => tell(`Couldn't let it go on: ${e}`))}>Go on</button>}
-                <button className="btn btn-sm btn-ghost" onClick={() => openChat(g.chat_id, 'chat')}>Open the chat</button>
-              </div>
-            </div>
-          )
-        })}</div>
-      </>}
-      {data.failed.length > 0 && <>
-        <div className="section-title"><h2>Didn’t work</h2><span className="count">{data.failed.length}</span></div>
-        <div className="group">{data.failed.map(r => {
-          const f = failure(r.error, r.status, r.delivered)
-          const b = botOf(r.bot_id)
-          return (
-            <div key={r.id} className={'inbox-row' + (gone.leaving.has(r.id) ? ' leaving' : '')}>
-              <Avatar id={b.id} name={b.name} size={28} mood="sad" />
-              <div className="inbox-main">
-                <div className="inbox-title">{f.title}</div>
-                <div className="inbox-desc">{b.name} · {RUN_TITLE[r.trigger]} in {where(r.chat_id)} · {ago(r.started_at)}{(r.repeats ?? 1) > 1 ? ` · ${r.repeats} times` : ''}</div>
-                {r.status === 'error' && r.error?.match(/(Trying again at [^.]+\.|This bot's routines wait until [^;]+)/) && <div className="inbox-desc">{r.error.match(/(Trying again at [^.]+\.|This bot's routines wait until [^;]+)/)![1]}</div>}
-                {r.delivered?.startsWith('not sent') && <details className="inbox-raw"><summary>Details</summary><code className="selectable">{r.delivered}</code></details>}
-                {r.error && r.status !== 'missed' && <details className="inbox-raw"><summary>Details</summary><code className="selectable">{r.error}</code></details>}
-              </div>
-              <div className="row-ctl">
-                {f.fix && <button className="btn btn-sm" onClick={() => f.fix === 'bot' ? openBot(r.bot_id) : openChat(r.chat_id, f.fix === 'routines' ? 'routines' : 'chat')}>{f.fixLabel}</button>}
-                <button className="btn btn-sm btn-ghost" onClick={() => dismiss('run', r.id)}>Dismiss</button>
-              </div>
-            </div>
-          )
-        })}</div>
-      </>}
-      {data.missed.length > 0 && <>
-        <div className="section-title"><h2>Missed</h2><span className="count">{data.missed.length}</span></div>
-        <div className="group">{data.missed.map(a => {
-          const b = botOf(a.bot_id)
-          return (
-            <div key={a.id} className={'inbox-row' + (gone.leaving.has(a.id) ? ' leaving' : '')}>
-              <Avatar id={b.id} name={b.name} size={28} mood="sad" still />
-              <div className="inbox-main">
-                <div className="inbox-title">{a.summary}</div>
-                <div className="inbox-desc">{b.name} asked in {where(a.chat_id)} {ago(a.created_at)}. Nobody answered in time, so it wasn’t done.</div>
-              </div>
-              <div className="row-ctl"><button className="btn btn-sm btn-ghost" onClick={() => dismiss('approval', a.id)}>Dismiss</button></div>
-            </div>
-          )
-        })}</div>
-      </>}
+        </>}
+      </Tier>}
     </div>
   )
 }
