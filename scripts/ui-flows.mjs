@@ -343,6 +343,8 @@ await askOnToday.click()
 check('Today focuses exactly the approval it showed', await until(() => p.locator(`#inbox-${decision}:focus`).isVisible()))
 check('the Inbox has a decision count', await p.locator('.inbox-item .decisions').isVisible())
 await p.locator('.inbox-item').click()
+// Inbox can poll between the separate seed inserts. "Allow 2…" appears before all five other cards arrive.
+await p.locator(`#inbox-approval-${cards.guarded}`).waitFor()
 const allowSome = p.getByRole('button', { name: 'Allow 2…' })
 check('Allow all counts only the plain asks', await until(async () => await allowSome.count() === 1))
 check('the others are said to need their own answer', (await main()).includes('5 to answer one by one'))
