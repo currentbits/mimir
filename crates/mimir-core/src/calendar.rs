@@ -183,7 +183,13 @@ impl Trigger {
 
     /// The event a run at `fire` is for.
     pub fn event_at(&self, events: &[Event], fire: i64) -> Option<Event> {
-        events.iter().find(|e| e.start == fire + self.before && self.matches(e)).cloned()
+        self.event_starting(events, fire + self.before)
+    }
+
+    /// The matching event that starts at `start` (a run's slot): kept while a run is tried again, so a retry is still
+    /// for the meeting it was timed off, not one a lead time after the retry.
+    pub fn event_starting(&self, events: &[Event], start: i64) -> Option<Event> {
+        events.iter().find(|e| e.start == start && self.matches(e)).cloned()
     }
 
     /// In words, for a run's prompt and the bots' routine list.
@@ -243,7 +249,15 @@ fn unescape(s: &str) -> String {
 /// The calendar's text, fetched at most every 10 minutes.
 static CACHE: Mutex<Option<(String, Instant, String)>> = Mutex::new(None);
 
+/// A calendar for tests, in place of a link.
+#[cfg(test)]
+pub(crate) static TEST_ICS: Mutex<Option<String>> = Mutex::new(None);
+
 async fn ics() -> Result<String> {
+    #[cfg(test)]
+    if let Some(body) = TEST_ICS.lock().unwrap().clone() {
+        return Ok(body);
+    }
     let url = crate::host::secret_get(SECRET).context("no calendar linked")?;
     if let Some((u, at, body)) = CACHE.lock().unwrap().as_ref()
         && *u == url
@@ -294,6 +308,18 @@ pub async fn events(from: i64, to: i64) -> Result<Vec<Event>> {
     let mut v = events_between(&ics().await?, from, to);
     v.sort_by_key(|e| e.start);
     Ok(v)
+}
+
+/// The event a calendar routine's run is for, by its slot (`Db::routine_slot`): None when it's gone or moved since.
+/// Err when the calendar can't be read (worth trying again, unlike an event that's gone).
+pub async fn event_for(t: &Trigger, start: i64) -> Result<Option<Event>> {
+    Ok(t.event_starting(&events(start - 1, start + 1).await?, start))
+}
+
+/// What a calendar routine's run is told of its event, added to its prompt. The invite is someone else's words, so the
+/// run counts as having read outside content.
+pub fn run_note(ev: &Event) -> String {
+    format!("\n\nThe calendar event this run is for:\n{}", crate::tools::calendar_lines(std::slice::from_ref(ev)))
 }
 
 /// Meetings starting in [from, to): for "about to start" offers.

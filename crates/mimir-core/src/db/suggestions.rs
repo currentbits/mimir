@@ -169,11 +169,6 @@ impl Db {
         Ok(v)
     }
 
-    /// How many times a tool ran successfully in a chat in the last 24 hours (a daily cap on sending).
-    pub fn sent_today(&self, chat: i64, tool: &str) -> Result<i64> {
-        Ok(self.c().query_row("SELECT count(*) FROM tool_calls WHERE chat_id=?1 AND tool=?2 AND ok=1 AND ts > ?3", params![chat, tool, now() - 86400], |r| r.get(0))?)
-    }
-
     pub fn suggestion_set_tainted(&self, scope: &str, id: i64, tainted: bool) -> Result<()> {
         self.c().execute("UPDATE suggestions SET tainted=?3 WHERE id=?1 AND scope=?2", params![id, scope, tainted])?;
         Ok(())

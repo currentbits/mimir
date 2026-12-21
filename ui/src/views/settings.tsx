@@ -492,7 +492,7 @@ function LimitsSettings() {
       </Row>
       {models.map(m => (
         <Row key={m.kind} icon={<Icon name="wand" size={15} />} title={models.length > 1 ? `Model for routines (${KIND_NAME[m.kind] ?? m.kind})` : 'Model for routines'}
-          desc="A lighter model of the same account (e.g. haiku, gpt-5-mini) makes every routine cheaper, and your plan's windows last longer. Use a routine's Test run to see if it's good enough. Blank: the bot's own model.">
+          desc="A lighter model of the same account (e.g. haiku, gpt-5-mini) makes every routine cheaper, and your plan's windows last longer. Rehearse a routine to see if it's good enough. Blank: the bot's own model.">
           <input className="input" style={{ width: 170 }} placeholder="Same as the bot" aria-label={`Model for routines (${m.kind})`} defaultValue={m.model}
             onBlur={e => e.target.value.trim() !== m.model && invoke<{ kind: string; model: string }[]>('routine_model', { kind: m.kind, model: e.target.value }).then(v => { setModels(v); setMsg(null) }, er => setMsg(String(er)))} />
         </Row>

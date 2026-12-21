@@ -642,6 +642,9 @@ pub(crate) const CATCH_UP_SECS: i64 = 86_400;
 /// Replies this long after the message say sorry for the wait.
 const LATE_SECS: i64 = 10 * 60;
 
+/// How far into its meeting a calendar brief may still go (the scheduler's pass, a lead time of 0): later, it's missed.
+const BRIEF_GRACE: i64 = 2 * 60;
+
 /// "Sorry for the slow reply…" when a message is answered long after it was sent (the bots' computer was asleep).
 pub(crate) fn late_note(sent: Option<i64>, now: i64) -> Option<String> {
     let d = now - sent?;
@@ -1247,7 +1250,7 @@ impl Core {
                 // The plan's usage limit: when it resets, and buttons to answer then (or now, on the fallback account).
                 Ok(Err(e)) if crate::cause(&format!("{e:#}")) == crate::Cause::Quota => {
                     let e = format!("{e:#}");
-                    let (reply, r) = core.at_limit(chat, conv, kind, own, &text, &e);
+                    let (reply, r) = core.at_limit(chat, conv, kind, own, &text, &e, crate::db::now());
                     rows = r;
                     reply
                 }
@@ -1284,8 +1287,8 @@ impl Core {
 
     /// A reply that hit the plan's usage limit: the usual message, when the plan resets, and buttons to answer `asked`
     /// then, or now on the bot's fallback account (not when that's the one at its limit).
-    fn at_limit(&self, chat: i64, conv: i64, kind: &str, own: bool, asked: &str, e: &str) -> (String, Vec<Row>) {
-        let now = crate::db::now();
+    #[allow(clippy::too_many_arguments)]
+    fn at_limit(&self, chat: i64, conv: i64, kind: &str, own: bool, asked: &str, e: &str, now: i64) -> (String, Vec<Row>) {
         let known = crate::provider::quota_reset(&self.db, kind, e, now);
         // ponytail: an hour when the AI didn't say, like routines; a run then finds out again (and waits, as a routine)
         let at = known.unwrap_or(now + 3600).min(now + 8 * 86400) + 60;
@@ -1354,7 +1357,7 @@ impl Core {
                 if self.sender_ok(chat, from)? != Some(true) || self.db.chat_owner(chat)? != from.id {
                     anyhow::bail!(tr("Only the person who paired me here can answer this."));
                 }
-                let mirror = self.db.approval_mirror(id)? == Some(chat) && decisions_ok(&self.db, chat);
+                let mirror = self.db.approval_mirror(id)? == Some(chat) && decisions_chat(&self.db) == Some(chat);
                 let scope = (!mirror).then_some(chat);
                 let a = crate::tools::answer(&self.db, id, approve, d.scope(), Surface::ChatApp, scope)?;
                 if let Some(a) = &a {
@@ -1390,8 +1393,11 @@ impl Core {
         }
         // "yes", "ok", "go ahead" on their own: people answer a question with yes. It's Allow once, as its button is.
         // The approvals loop edits the card, as for a denial.
+        let mirror = self.db.approval_mirror(id)? == Some(chat);
+        if mirror && decisions_chat(&self.db) != Some(chat) {
+            return Ok(true); // Consume a reply to an old mirror without sending it to the bot.
+        }
         if says_yes(said) {
-            let mirror = self.db.approval_mirror(id)? == Some(chat) && decisions_ok(&self.db, chat);
             return Ok(crate::tools::answer(&self.db, id, true, None, Surface::ChatApp, (!mirror).then_some(chat))?.is_some());
         }
         self.db.approval_set_reason(id, &crate::tools::truncate(said.trim(), 500))?;
@@ -1780,7 +1786,32 @@ impl Core {
         }
     }
 
-    async fn run_routine(&self, chans: &[Chan], mut r: crate::db::Routine, fallback: Option<&(Arc<Provider>, i64)>) -> Result<()> {
+    #[cfg(test)]
+    async fn run_routine(&self, chans: &[Chan], r: crate::db::Routine, fallback: Option<&(Arc<Provider>, i64)>) -> Result<()> {
+        self.run_routine_late(chans, r, fallback, crate::db::ASLEEP).await
+    }
+
+    /// A calendar brief that can't happen any more: a `missed` row in the run log (history and Needs you), and said
+    /// where the routine speaks, instead of nothing. It's over: the scheduler finds its next event.
+    async fn missed_brief(&self, chans: &[Chan], r: &crate::db::Routine, what: &str) -> Result<()> {
+        self.db.routine_advance(r)?;
+        self.db.routine_missed_brief(r, crate::db::now(), what)?;
+        self.db.routine_done(r, false)?;
+        let text = format!("Routine #{}: {what}", r.id);
+        match (r.delivery.as_str(), Self::chan_for(chans, r.chat_id, &self.db)) {
+            ("now", Some((c, ext))) => self.say(&c, &ext, r.chat_id, None, &text, &[], &[], None).await,
+            ("digest", _) => self.db.digest_add(self.bot, r.chat_id, r.id, &text, false)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// `why`: what held it up if it's late (Mimir wasn't running, the computer slept, a usage limit).
+    async fn run_routine_late(&self, chans: &[Chan], mut r: crate::db::Routine, fallback: Option<&(Arc<Provider>, i64)>, why: &str) -> Result<()> {
+        if let Err(e) = self.db.check_trigger_chat(r.chat_id, &r.cron) {
+            eprintln!("routine #{} paused: {e:#}", r.id);
+            return self.db.pause_private_trigger(&r);
+        }
         let provider = fallback.map_or_else(|| self.provider.clone(), |(p, _)| p.clone());
         // Quiet hours: what would message right away goes into the next digest instead.
         if r.delivery == "now" && quiet_now(&self.db, chrono::Local::now()) {
@@ -1805,16 +1836,40 @@ impl Core {
             }
             return Ok(());
         }
-        // Timed off the calendar: the run is told which event it's for (the invite is someone else's words). An event
-        // gone or moved since is skipped (the scheduler finds its new time), and so is one that's over by now.
+        // Timed off the calendar: the run is told which event it's for (the invite is someone else's words). A try again
+        // is for the event its first try was for. An event gone or moved since is skipped (the scheduler finds its new
+        // time); one that has started by now is too late for a brief, and that's said, not dropped.
         if let Ok(Some(t)) = crate::calendar::trigger(&r.cron) {
-            let start = r.next_fire + t.before;
-            match crate::calendar::events(start - 1, start + 1).await.ok().and_then(|evs| t.event_at(&evs, r.next_fire)).filter(|e| e.end > crate::db::now()) {
-                Some(ev) => {
-                    r.tainted = true;
-                    r.prompt.push_str(&format!("\n\nThe calendar event this run is for:\n{}", crate::tools::calendar_lines(&[ev])));
+            let now = crate::db::now();
+            let start = self.db.routine_slot(&r, t.before)?;
+            self.db.routine_set_slot(r.id, start)?;
+            let why = if r.retries > 0 { "the run before it failed, and it couldn't be tried again in time" } else { why };
+            match crate::calendar::event_for(&t, start).await {
+                Ok(None) => {
+                    self.db.routine_advance(&r)?;
+                    return self.db.routine_done(&r, false);
                 }
-                None => return self.db.routine_advance(&r),
+                Ok(Some(ev)) if now > ev.start + BRIEF_GRACE => {
+                    let what = format!("Couldn't brief you before {} at {}: {why}.", ev.title, crate::calendar::clock(ev.start));
+                    return self.missed_brief(chans, &r, &what).await;
+                }
+                Ok(Some(ev)) => {
+                    if let Err(e) = self.db.routine_missed(&r, now, why) {
+                        eprintln!("routine #{} missed: {e:#}", r.id);
+                    }
+                    r.tainted = true;
+                    r.prompt.push_str(&crate::calendar::run_note(&ev));
+                }
+                // The calendar couldn't be read: tried again, like the network, while there's time before the event.
+                Err(e) if r.retries < 3 && now + [5, 15, 30][r.retries as usize] * 60 < start => {
+                    eprintln!("routine #{}: couldn't read the calendar: {e:#}", r.id);
+                    self.db.routine_advance(&r)?;
+                    return self.db.routine_retry(&r, now + [5, 15, 30][r.retries as usize] * 60);
+                }
+                Err(e) => {
+                    let what = format!("Couldn't brief you before the event at {}: your calendar couldn't be read ({}).", crate::calendar::clock(start), crate::friendly_error(&format!("{e:#}")));
+                    return self.missed_brief(chans, &r, &what).await;
+                }
             }
         }
         self.db.routine_advance(&r)?;
@@ -1844,6 +1899,8 @@ impl Core {
             }
             None => None,
         };
+        // From here a run may do things (send an email): one cut off now isn't run again on its own (Db::due).
+        self.db.routine_running(&r, seen_upto.unwrap_or(0))?;
         // Nothing is spent on an AI account that isn't there: that's a failure (tried again, like the network) instead.
         let ready = provider.ready().await;
         let _g = self.chat_lock(r.chat_id).lock_owned().await;
@@ -1932,7 +1989,8 @@ impl Core {
                 if again.is_some() {
                     return Ok(());
                 }
-                if let Some(upto) = seen_upto {
+                // A first-match event routine keeps what came: it waits in Needs you with it, for Run again.
+                if let Some(upto) = seen_upto.filter(|_| !r.once) {
                     self.db.routine_events_clear(r.id, upto)?;
                 }
                 self.db.routine_done(&r, false)?;
@@ -2185,11 +2243,14 @@ impl Core {
                             _ if r.next_fire < started => crate::db::AWAY,
                             _ => crate::db::ASLEEP,
                         };
-                        if let Err(e) = self.db.routine_missed(&r, crate::db::now(), why) {
+                        // A calendar brief says itself whether it ran late or was missed (its meeting may have started).
+                        if !r.cron.trim_start().starts_with("calendar:")
+                            && let Err(e) = self.db.routine_missed(&r, crate::db::now(), why)
+                        {
                             eprintln!("routine #{} missed: {e:#}", r.id);
                         }
                         let id = r.id;
-                        if let Err(e) = self.run_routine(&chans, r, fallback.as_ref()).await {
+                        if let Err(e) = self.run_routine_late(&chans, r, fallback.as_ref(), why).await {
                             eprintln!("routine #{id}: {e:#}");
                         }
                         // It hit the usage limit or the bot's cap: the rest wait too (or switch to the fallback, next pass).
@@ -2691,6 +2752,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn private_events_wait_if_the_chat_changes_hands() {
+        let p = std::env::temp_dir().join(format!("mimir-event-privacy-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        db.pair(42, "You").unwrap();
+        let (base, asked) = recording_ai().await;
+        let core = core_on(&db, &base);
+        for cron in ["mail:from:acme.com", "slack:#deploys failed", "calendar:60:outside"] {
+            db.chat_set_guest(42, false).unwrap();
+            let mut r = db.routine_create(1, 42, cron, "summarize", false).unwrap();
+            if !cron.starts_with("calendar:") {
+                db.routine_event_add(r.id, "private event").unwrap();
+            }
+            db.chat_set_guest(42, true).unwrap();
+            assert!(db.routine_create(1, 42, cron, "summarize", false).is_err());
+            assert!(db.routines_on(1, "mail:%").unwrap().is_empty());
+            let preview = crate::rehearsal_input(&db, &mut r).await;
+            assert!(preview.used.is_empty() && !preview.missing.is_empty() && !r.prompt.contains("private event"));
+            core.run_routine(&[], r.clone(), None).await.unwrap();
+            assert!(db.routine(r.id).unwrap().unwrap().paused);
+            assert!(asked.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn event_routines_run_on_what_came() {
         let p = std::env::temp_dir().join(format!("mimir-events-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&p);
@@ -2717,6 +2803,74 @@ mod tests {
         db.routine_event_add(r.id, "{\"build\":\"green\"}").unwrap();
         core.run_routine(&[], fresh(&db).unwrap(), None).await.unwrap();
         assert!(fresh(&db).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_first_match_keeps_what_came() {
+        let p = std::env::temp_dir().join(format!("mimir-first-match-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        // "Tell me when the invoice from Acme arrives", and its run fails for good.
+        let r = db.routine_create(1, 0, "webhook", "tell me what the invoice says", false).unwrap();
+        db.routine_set_once(r.id).unwrap();
+        db.routine_event_add(r.id, "Invoice #42 from Acme").unwrap();
+        let bad = core_on(&db, &fake_ai("400 Bad Request", r#"{"error":{"message":"bad request"}}"#).await);
+        bad.run_routine(&[], db.routine(r.id).unwrap().unwrap(), None).await.unwrap();
+        // Kept, with the invoice, waiting in Needs you; not run again on its own.
+        assert!(db.routine(r.id).unwrap().is_some());
+        assert_eq!(db.routine_events(r.id).unwrap().len(), 1);
+        let key = format!("hold:routine:{}", r.id);
+        assert!(db.holds(crate::db::now()).unwrap().iter().any(|h| h.0 == key));
+        // Run again: it runs on the invoice, and then it's done.
+        db.hold_clear(&key, true).unwrap();
+        let again = db.due(1, crate::db::now()).unwrap().into_iter().find(|x| x.id == r.id).expect("due");
+        let (base, asked) = recording_ai().await;
+        core_on(&db, &base).run_routine(&[], again, None).await.unwrap();
+        assert!(asked.lock().unwrap().pop().unwrap().contains("Invoice #42"));
+        assert!(db.routine(r.id).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_retried_meeting_brief_keeps_its_meeting() {
+        let p = std::env::temp_dir().join(format!("mimir-cal-retry-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let now = crate::db::now();
+        let z = |t: i64| chrono::DateTime::from_timestamp(t, 0).unwrap().format("%Y%m%dT%H%M%SZ").to_string();
+        // A pitch in three hours, and a call that started ten minutes ago.
+        let (pitch, call) = (now + 3 * 3600, now - 600);
+        *crate::calendar::TEST_ICS.lock().unwrap() = Some(format!(
+            "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Pitch\nDTSTART:{}\nDURATION:PT1H\nEND:VEVENT\nBEGIN:VEVENT\nSUMMARY:Supplier call\nDTSTART:{}\nDURATION:PT1H\nEND:VEVENT\nEND:VCALENDAR\n",
+            z(pitch),
+            z(call)
+        ));
+        let r = db.routine_create(1, 0, "calendar:60", "brief me", false).unwrap();
+        db.routine_set_next(r.id, pitch - 3600).unwrap();
+        // The AI can't be reached an hour before: tried again in 5 minutes.
+        core_on(&db, "http://127.0.0.1:9/v1").run_routine(&[], db.routine(r.id).unwrap().unwrap(), None).await.unwrap();
+        let after = db.routine(r.id).unwrap().unwrap();
+        assert!(after.retries == 1 && after.next_fire < now + 400, "{after:?}");
+        assert!(db.calendar_routines(1, now).unwrap().iter().all(|x| x.id != r.id), "the scheduler leaves a try again's time");
+        // The try again is still for the pitch, not for whatever is on an hour after the retry.
+        let (base, asked) = recording_ai().await;
+        core_on(&db, &base).run_routine(&[], after, None).await.unwrap();
+        let req = asked.lock().unwrap().pop().expect("ran");
+        assert!(req.contains("The calendar event this run is for") && req.contains("Pitch"), "{req}");
+        assert_eq!(db.routine(r.id).unwrap().unwrap().retries, 0);
+
+        // A try again whose meeting has started by then: said, not dropped.
+        let late = db.routine(r.id).unwrap().unwrap();
+        db.routine_set_slot(r.id, call).unwrap();
+        db.routine_retry(&late, now).unwrap();
+        core_on(&db, &base).run_routine(&[], db.routine(r.id).unwrap().unwrap(), None).await.unwrap();
+        assert!(asked.lock().unwrap().is_empty(), "no brief once it has started");
+        let run = &db.runs(Some(0), 1).unwrap()[0];
+        assert_eq!(run.status, "missed");
+        assert!(run.error.as_deref().unwrap().starts_with("Couldn't brief you before Supplier call at"), "{run:?}");
+        assert!(db.runs_failed(0).unwrap().iter().any(|f| f.id == run.id), "in Needs you");
+        let after = db.routine(r.id).unwrap().unwrap();
+        assert!(after.retries == 0 && after.next_fire == crate::db::IDLE, "the scheduler finds the next one: {after:?}");
+        *crate::calendar::TEST_ICS.lock().unwrap() = None;
     }
 
     #[tokio::test]
@@ -2873,6 +3027,11 @@ mod tests {
         let r = db.routine_create(1, 0, "mail:from:sam@example.com invoice", "tell me the amount", false).unwrap();
         let other = db.routine_create(1, 0, "mail:subject:\"account notice\" invoices", "tell me", false).unwrap();
         let never = db.routine_create(1, 0, "mail:from:nobody.example", "tell me", false).unwrap();
+        // A rehearsal before the first look finds the latest matching message without advancing the cursor.
+        let mut preview = r.clone();
+        let input = crate::rehearsal_input(&db, &mut preview).await;
+        assert!(preview.tainted && preview.prompt.contains("EUR 1,250") && input.used[0].contains("Invoice 4411"), "{input:?}");
+        assert!(db.routine_seen(r.id).unwrap().is_none() && db.routine_events(r.id).unwrap().is_empty());
         // The first look only notes where the inbox ends.
         crate::events::look_mail(&db, 1).await;
         assert!(db.routine_events(r.id).unwrap().is_empty());
@@ -3229,6 +3388,20 @@ mod tests {
         assert!(core.decide(&tg, "5", me, other, Decision::Once).unwrap().is_some());
         assert_eq!(db.mirrors_to_close(1).unwrap().into_iter().map(|(a, c, r)| (a.id, c, r)).collect::<Vec<_>>(), vec![(other, 42, "m2".to_string())]);
         assert!(db.approvals_to_close(1).unwrap().is_empty(), "the button edited its own card");
+        // Changing the decisions chat invalidates old copies, including text replies and their reasons.
+        let stale = ask(5, true);
+        db.approval_mark_mirrored(stale, 42, Some("m3")).unwrap();
+        db.set_setting("decisions_chat", "5").unwrap();
+        assert!(core.decide(&tg, "42", me, stale, Decision::Once).unwrap().is_none());
+        for reply in ["yes", "not today"] {
+            assert!(core.deny_by_reply(&tg, "42", me, "m3", reply).unwrap());
+            let a = db.approval(stale).unwrap().unwrap();
+            assert_eq!(a.status, "pending");
+            assert!(a.reason.is_none());
+        }
+        db.set_setting("decisions_chat", "42").unwrap();
+        assert!(core.deny_by_reply(&tg, "42", me, "m3", "no").unwrap());
+        assert_eq!(db.approval_status(stale).unwrap(), "denied");
         // The decisions chat can't answer asks that weren't sent to it.
         assert!(core.decide(&tg, "42", me, live, Decision::Once).unwrap().is_none());
         // A text reply to a card: no, and why. Only that card, in its own chat, from the person who pairs it.
@@ -3352,12 +3525,12 @@ mod tests {
 
         // A reply at the usage limit: when the plan resets, Answer at then (and Answer now on a fallback, if set) (#151).
         let reset = now + 7200;
-        let (said, rows) = core.at_limit(chat, chat, "api", true, "what's on today?", &format!("usage limit|{reset}"));
+        let (said, rows) = core.at_limit(chat, chat, "api", true, "what's on today?", &format!("usage limit|{reset}"), now);
         assert!(said.contains("usage limit") && said.contains(&format!("resets at {}", when(reset + 60, now))), "{said}");
         assert_eq!(labels(&rows), [format!("Answer at {}", clock(reset + 60))]);
         db.set_fallback(1, "local", "m").unwrap();
-        assert_eq!(labels(&core.at_limit(chat, chat, "api", true, "x", "usage limit").1), [format!("Answer at {}|Answer now with m", clock(now + 3660))]);
-        assert_eq!(labels(&core.at_limit(chat, chat, "local", false, "x", "usage limit").1).concat().matches('|').count(), 0, "not when the fallback is the one at its limit");
+        assert_eq!(labels(&core.at_limit(chat, chat, "api", true, "x", "usage limit", now).1), [format!("Answer at {}|Answer now with m", clock(now + 3660))]);
+        assert_eq!(labels(&core.at_limit(chat, chat, "local", false, "x", "usage limit", now).1).concat().matches('|').count(), 0, "not when the fallback is the one at its limit");
         db.set_fallback(1, "", "").unwrap();
         let out = core.tap(&chan, "C1", me, &rows[0][0].1).await.unwrap().unwrap();
         assert!(out.contains("I'll answer at"), "{out}");
@@ -3366,6 +3539,7 @@ mod tests {
         db.routine_delete(chat, later.id).unwrap();
 
         // A reminder: Snooze makes it again in an hour; the message's other buttons are then used up.
+        let now = crate::db::now();
         let once = db.routine_once(1, chat, now + 60, "call mum", false).unwrap();
         let rows = core.result_rows(&once, "Call mum!");
         assert_eq!(labels(&rows), ["Done|Snooze 1h|Tomorrow"]);
@@ -3447,10 +3621,10 @@ mod tests {
         assert_ne!(db.rule("web_fetch").unwrap().as_deref(), Some("allow"), "not the whole tool");
         // Asked for more than its rule (after outside content, an email, a new bot, a loop…): Always means never ask
         // again, not even after outside content. A chat app's button can't set it where the app would confirm first
-        // (outside content, a sensitive source, a request it didn't match); the app still can.
+        // (including plans, loops and reminders for others). The app still can.
         for kind in ["guarded", "sensitive", "unasked", "send", "bot", "remind", "loop", "plan"] {
             let g = ask("routine_create", kind, None);
-            let confirm = ["guarded", "sensitive", "unasked"].contains(&kind);
+            let confirm = ["guarded", "sensitive", "unasked", "remind", "loop", "plan"].contains(&kind);
             assert_eq!(card_buttons(&g).iter().flatten().any(|(_, d)| d.ends_with(":w")), !confirm, "{kind}");
             assert!(g.answers(Surface::App).contains(&"always"), "{kind}");
             crate::tools::always_allow(&db, &g).unwrap();

@@ -472,9 +472,13 @@ pub(crate) fn delegation_own_key(id: i64) -> String {
     format!("own-delegation:{id}")
 }
 
+fn site_scoped(name: &str) -> bool {
+    matches!(name, "web_fetch" | "browser__browser_navigate" | "computer_open")
+}
+
 /// The website a call acts on, for per-site rules ("always allow opening github.com").
 pub(super) fn site_of(name: &str, args: &Value) -> Option<String> {
-    if name != "web_fetch" && name != "browser__browser_navigate" && name != "computer_open" {
+    if !site_scoped(name) {
         return None;
     }
     // Parsed like the browser will, so "github.com:x@evil.example" is evil.example; one with a user name or password
@@ -834,6 +838,9 @@ pub(super) async fn propose_plan(ctx: &ToolCtx, args: &Value) -> Result<String> 
             continue;
         }
         let site = a["site"].as_str().map(|s| s.trim().trim_start_matches("www.").to_lowercase()).filter(|s| !s.is_empty());
+        if site.as_ref().is_some_and(|s| s.contains(char::is_whitespace) || s.contains(char::is_control)) {
+            bail!("a plan's site must be a single host name");
+        }
         if !actions.contains(&(tool.to_string(), site.clone())) {
             actions.push((tool.to_string(), site));
         }
@@ -841,7 +848,14 @@ pub(super) async fn propose_plan(ctx: &ToolCtx, args: &Value) -> Result<String> 
     if steps.is_empty() || actions.is_empty() {
         bail!("a plan needs its steps and at least one of your tools in actions (by name, e.g. memory_forget or browser__browser_navigate)");
     }
-    let uses: Vec<String> = actions.iter().map(|(t, s)| format!("{}{}", describe_tool(t), s.as_ref().map(|s| format!(" on {s}")).unwrap_or_default())).collect();
+    let uses: Vec<String> = actions.iter().map(|(tool, site)| {
+        let label = describe_tool(tool);
+        match site {
+            Some(host) => format!("{label} on {host}"),
+            None if site_scoped(tool) => format!("{label} on any site"),
+            None => label,
+        }
+    }).collect();
     // What it pre-approves comes first: long steps can't push it off the card.
     let summary = format!(
         "Uses: {}\nPlan:\n{}",
@@ -858,8 +872,7 @@ pub(super) async fn propose_plan(ctx: &ToolCtx, args: &Value) -> Result<String> 
     Ok("The user approved the plan. Go ahead: those actions won't ask again during this reply.".into())
 }
 
-/// Making a bot and sending an email ask every time, even with an "allow" rule set by hand, as their own kinds (so never
-/// "always" or "all like this"); after outside content they're marked as such. Other tools keep their decision.
+/// Making a bot and sending an email need more than a plain Allow. Only explicit trust can skip these asks.
 pub(super) fn always_ask(name: &str, decision: String, why: &'static str, tainted: bool) -> (String, &'static str) {
     if !matches!(name, "bot_create" | "email_send") || decision == "deny" {
         return (decision, why);
@@ -880,7 +893,7 @@ pub(super) fn precheck(ctx: &ToolCtx, name: &str, args: &Value) -> Result<()> {
             if len("subject") > 200 || describe(ctx, name, args).chars().count() > CARD_FITS {
                 bail!("too long to show whole on the approval card (about 1100 characters with who it's to): shorten it, or save it as a file and send that");
             }
-            if ctx.db.sent_today(ctx.chat_id, "mail_send")? >= 20 {
+            if ctx.db.sent_today(ctx.chat_id, "mail_send")? >= SENDS_A_DAY {
                 bail!("20 emails were sent from Mail in this chat in the last day; that's the limit");
             }
         }
@@ -927,7 +940,14 @@ pub(super) fn precheck(ctx: &ToolCtx, name: &str, args: &Value) -> Result<()> {
                 calendar_linked(ctx, cron)?;
             }
             if let Some(w) = args["watch"].as_str() {
-                crate::watch::valid(w)?;
+                // Nor what it watches: a run that read a page could point its own check at another one, or at the inbox.
+                // (The same watch again changes nothing.)
+                let id = args["id"].as_i64().unwrap_or(0);
+                let current = ctx.db.routine(id)?.filter(|r| r.chat_id == ctx.chat_id).map(|r| r.watch);
+                if ctx.unattended && current.as_deref() != Some(w.trim()) {
+                    bail!("a routine can't change what it watches on its own; say what you'd change in your report and the person can");
+                }
+                crate::watch::allowed(&ctx.db, ctx.chat_id, w)?;
             }
             if let Some(u) = args["until"].as_str().filter(|u| !u.trim().is_empty()) {
                 until_time(u)?;
@@ -968,7 +988,8 @@ pub(super) fn precheck(ctx: &ToolCtx, name: &str, args: &Value) -> Result<()> {
                 None => calendar_linked(ctx, s(args, "cron")?)?,
             }
             if let Some(w) = args["watch"].as_str().filter(|w| !w.trim().is_empty()) {
-                crate::watch::valid(w)?;
+                // In the chat it's made in: someone else's (`for`) is never yours alone, so it can't watch your inbox.
+                crate::watch::allowed(&ctx.db, chat, w)?;
                 if !args["quiet"].as_bool().unwrap_or(false) {
                     bail!("watch is for quiet checks: set quiet=true too");
                 }
@@ -1003,7 +1024,7 @@ pub(super) fn precheck(ctx: &ToolCtx, name: &str, args: &Value) -> Result<()> {
             }
             crate::email::addresses(args["cc"].as_str().unwrap_or(""))?;
             email_fits(name, args)?;
-            if ctx.db.sent_today(ctx.chat_id, "email_send")? >= 20 {
+            if ctx.db.sent_today(ctx.chat_id, "email_send")? >= SENDS_A_DAY {
                 bail!("20 emails were sent from this chat in the last day; draft this one instead");
             }
         }
@@ -1254,23 +1275,30 @@ pub(super) const LOOP_CARD: &str = "The bot keeps repeating this step. Let it go
 
 /// Whether this call would repeat the run's last one, two or three calls over and over (since the last loop ask).
 /// A call is its tool and its card text: the same arguments as far as the person can see.
-pub(super) fn looping(ctx: &ToolCtx, name: &str, summary: &str) -> bool {
-    let Some(run) = ctx.run_id else { return false };
-    let calls = ctx.db.tool_calls(run).unwrap_or_default();
+pub(super) fn looping(ctx: &ToolCtx, name: &str, summary: &str) -> Result<bool> {
+    // Looking again is often fine (a screenshot while a page loads, scrolling down a long one).
+    let times = if is_read_only(&ctx.db, name) || name == "computer_scroll" { LOOP_READS } else { LOOP_ACTIONS };
+    let summary = truncate(summary, 300);
+    if let Some(key) = &ctx.card_key {
+        // Compare clicks without keeping another copy of their text or arguments.
+        use sha2::{Digest, Sha256};
+        let step = format!("{:x}", Sha256::digest(serde_json::to_vec(&(key, name, &summary))?));
+        let past = ctx.db.tool_card_step(key, &step, 3 * LOOP_READS - 1)?;
+        return Ok(loops(&past, step, times));
+    }
+    let Some(run) = ctx.run_id else { return Ok(false) };
+    let calls = ctx.db.tool_calls(run)?;
     let from = calls.iter().rposition(|c| c.decision == "loop").map_or(0, |i| i + 1);
     let past: Vec<(&str, &str)> = calls[from..].iter().map(|c| (c.tool.as_str(), c.summary.as_str())).collect();
-    // Looking again is often fine (a screenshot while a page loads, scrolling down a long one); doing the same thing
-    // again rarely is.
-    let times = if is_read_only(&ctx.db, name) || name == "computer_scroll" { LOOP_READS } else { LOOP_ACTIONS };
-    loops(&past, (name, &truncate(summary, 300)), times)
+    Ok(loops(&past, (name, summary.as_str()), times))
 }
 
 /// Rounds of the same steps before a run is stopped and asked: actions, and calls that only read.
 const LOOP_ACTIONS: usize = 3;
-pub(super) const LOOP_READS: usize = 5;
+pub(crate) const LOOP_READS: usize = 5;
 
 /// True when `next` completes `times` rounds in a row of the same cycle of one to three calls.
-pub(super) fn loops(past: &[(&str, &str)], next: (&str, &str), times: usize) -> bool {
+pub(super) fn loops<T: Clone + Eq>(past: &[T], next: T, times: usize) -> bool {
     let mut seq = past.to_vec();
     seq.push(next);
     (1..=3).any(|n| seq.len() >= n * times && {
@@ -1301,18 +1329,22 @@ fn approval_kind<'a>(ctx: &ToolCtx, kind: &'a str) -> &'a str {
 /// An unattended run can't wait for a person. Park the exact call in the inbox and carry on.
 pub(super) fn park(ctx: &ToolCtx, name: &str, args: &Value, summary: &str, why: &str, site: Option<&str>) -> Result<String> {
     let summary = for_helper(ctx, card_text(summary));
-    let id = ctx.db.approval_for_run(ctx.via_bot.unwrap_or(ctx.bot_id), ctx.ask_chat, name, &summary, PARKED_TTL_SECS, approval_kind(ctx, why), site, ctx.run_id)?;
-    ctx.db.approval_park(id, &args.to_string(), ctx.is_tainted())?;
-    if let Some(d) = draft_of(name, args) {
-        ctx.db.approval_set_draft(id, &d)?;
-    }
+    let parked = parked_call(ctx, args, draft_of(name, args))?;
+    ctx.db.approval_insert(ctx.via_bot.unwrap_or(ctx.bot_id), ctx.ask_chat, name, &summary, PARKED_TTL_SECS, approval_kind(ctx, why), site, ctx.run_id, Some(parked))?;
     Ok(format!("Not done yet: this needs the user's OK, so it is waiting in their Mimir inbox and will run as soon as they approve ({summary}). Mention briefly that it's waiting."))
 }
 
 /// After a parked approval is approved: run the stored call and say so in the chat.
 pub async fn run_parked(db: Db, a: crate::db::Approval) {
-    let Ok(Some((raw, tainted))) = db.approval_args(a.id) else { return };
-    let args: Value = serde_json::from_str(&raw).unwrap_or(json!({}));
+    let Ok(Some((raw, tainted, actor))) = db.approval_args(a.id) else { return };
+    let Ok(args) = serde_json::from_str::<Value>(&raw) else { return };
+    let ctx = match parked_ctx(&db, &a, actor.as_deref(), tainted) {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            let _ = db.log_parked_result(&a, false, &format!("not run: invalid approval context ({e})"));
+            return;
+        }
+    };
     // A routine asked the person to take over its computer, and they're done: the routine runs again from the start.
     if a.tool == "computer_handoff" {
         let routine = args["routine"].as_i64().filter(|id| db.routine(*id).ok().flatten().is_some());
@@ -1329,17 +1361,22 @@ pub async fn run_parked(db: Db, a: crate::db::Approval) {
         let _ = db.log(a.bot_id, a.chat_id, "assistant", &note, None);
         return;
     }
-    // It runs as the routine that asked would have: unattended, and still marked if that run had read outside
-    // content (so a memory it saves stays unconfirmed, a routine it makes stays marked).
-    let mut ctx = ToolCtx::new(db.clone(), a.bot_id, a.chat_id);
-    ctx.unattended = true;
-    if tainted {
-        ctx.pre_taint();
-    }
-    let out = match with_draft(&ctx, &a.tool, &args, a.draft.as_ref()) {
-        Ok(args) => exec(&ctx, &a.tool, &args).await,
-        Err(e) => Err(e),
+    // It runs as the routine that asked would have: the bot doing it (a helper, for a task handed over), in its chat,
+    // unattended, and still marked if that run had read outside content (so a memory it saves stays unconfirmed, a
+    // routine it makes stays marked).
+    // What runs is exactly what was approved, with any text edited on the card; and only if it may still run now.
+    let ready = with_draft(&ctx, &a.tool, &args, a.draft.as_ref()).and_then(|args| still_allowed(&ctx, &a, &args).map(|_| args));
+    let args = match ready {
+        Ok(args) => args,
+        Err(e) => {
+            let why = truncate(&format!("{e:#}"), 400);
+            let _ = db.log_parked_result(&a, false, &format!("not run: {why}"));
+            let note = format!("I didn't do what you approved ({}): {why}", a.summary);
+            let _ = db.log(a.bot_id, a.chat_id, "assistant", &note, None);
+            return;
+        }
     };
+    let out = exec(&ctx, &a.tool, &args).await;
     // A screenshot taken for a model that isn't there to look at it: not kept.
     if let Ok(r) = &out
         && let (Some(img), _) = crate::computer::tool_image(&a.tool, r, &db.dir())
@@ -1358,6 +1395,103 @@ pub async fn run_parked(db: Db, a: crate::db::Approval) {
     }
     let note = if out.is_ok() { format!("Done, as you approved: {}", a.summary) } else { format!("I tried what you approved ({}), but it failed: {result}", a.summary) };
     let _ = db.log(a.bot_id, a.chat_id, "assistant", &note, None);
+}
+
+/// Who a parked call runs as, kept with it (`run_parked`): a task handed over runs as the helper, in its own chat, for
+/// the bot that asked, with the same limits as when it asked.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ParkedActor {
+    bot: i64,
+    chat: i64,
+    conv: i64,
+    via_bot: Option<i64>,
+    depth: u8,
+    own_chat: bool,
+    read_only: bool,
+    person: Option<i64>,
+    private: Option<String>,
+}
+
+pub(super) fn parked_call(ctx: &ToolCtx, args: &Value, draft: Option<Value>) -> Result<crate::db::ParkedCall> {
+    let actor = ParkedActor {
+        bot: ctx.bot_id, chat: ctx.chat_id, conv: ctx.conv, via_bot: ctx.via_bot, depth: ctx.depth,
+        own_chat: ctx.own_chat, read_only: ctx.read_only, person: ctx.person,
+        private: ctx.saw_private().then(|| ctx.private_value()),
+    };
+    Ok(crate::db::ParkedCall {
+        args: args.to_string(), tainted: ctx.is_tainted(), actor: serde_json::to_string(&actor)?, draft: draft.map(|d| d.to_string()),
+    })
+}
+
+/// A missing actor identifies a legacy card. Corrupt context must never fall back to another bot's permissions.
+fn parked_ctx(db: &Db, a: &crate::db::Approval, who: Option<&str>, tainted: bool) -> Result<ToolCtx> {
+    let mut ctx = if let Some(raw) = who {
+        let actor: ParkedActor = serde_json::from_str(raw)?;
+        let mut ctx = ToolCtx::new(db.clone(), actor.bot, actor.chat);
+        ctx.conv = actor.conv;
+        ctx.via_bot = actor.via_bot;
+        ctx.depth = actor.depth;
+        ctx.own_chat = actor.own_chat;
+        ctx.read_only = actor.read_only;
+        ctx.person = actor.person;
+        if let Some(kept) = actor.private {
+            ctx.restore_private(&kept);
+        }
+        ctx
+    } else {
+        ToolCtx::new(db.clone(), a.bot_id, a.chat_id)
+    };
+    ctx.ask_chat = a.chat_id;
+    ctx.unattended = true;
+    if tainted {
+        ctx.pre_taint();
+    }
+    Ok(ctx)
+}
+
+/// Checked again when a parked call is approved, since the person may have changed things while it waited (#360): its
+/// goal paused or done, a Deny or Ask first rule set, the tool taken from the bot or no longer usable in that chat, the
+/// bot that handed the task over gone or no longer allowed to hand tasks over, and the call's own limits (the 20 emails
+/// a day among them). An ask is fine: it was just answered. Err says why it won't run.
+pub(super) fn still_allowed(ctx: &ToolCtx, a: &crate::db::Approval, args: &Value) -> Result<()> {
+    if let Some(why) = ctx.db.approval_goal_halted(a.id)? {
+        bail!("{why}, so its work waits; resume the goal and I'll ask again");
+    }
+    if let Some(via) = ctx.via_bot {
+        let asker = ctx.db.bot(via).map_err(|_| anyhow::anyhow!("the bot that handed this task over is gone"))?;
+        if !asker.allows("ask_bot") {
+            bail!("{} may no longer hand tasks to other bots", asker.name);
+        }
+    }
+    precheck(ctx, &a.tool, args)?;
+    let v = evaluate(ctx, &a.tool, args)?;
+    if !v.enabled {
+        bail!("{} isn't enabled for this bot here any more", describe_tool(&a.tool));
+    }
+    if v.decision == "deny" {
+        match &v.target {
+            Some(r) if v.why == "target" => bail!("your rule “{}” blocks it now", r.label()),
+            _ => bail!("it's set to deny now, by {}", rule_source(&ctx.db, &a.tool, v.site.as_deref())),
+        }
+    }
+    Ok(())
+}
+
+/// Sends a day from one chat, each kind (email_send, mail_send): a loop, or a page talking a bot into it, can't spam
+/// from your account.
+pub(super) const SENDS_A_DAY: i64 = 20;
+
+/// Send within the day's cap: a place is taken before sending and given back if the send fails. Taken in one write, so
+/// asks approved together (Allow all) can't all pass the count first; the count lives apart from the run log.
+pub(super) async fn capped_send(ctx: &ToolCtx, tool: &str, send: impl std::future::Future<Output = Result<String>>) -> Result<String> {
+    let Some(slot) = ctx.db.send_reserve(ctx.chat_id, tool, SENDS_A_DAY)? else {
+        bail!("{SENDS_A_DAY} emails were sent from this chat in the last day; that's the limit, so this one wasn't sent")
+    };
+    let out = send.await;
+    if out.is_err() {
+        let _ = ctx.db.send_release(slot);
+    }
+    out
 }
 
 /// Call after any approval decision (app or messaging button): an approved parked call runs now.
@@ -1572,4 +1706,202 @@ pub fn after_decision(db: &Db, a: &crate::db::Approval) {
 /// What a no with a reason to a routine's ask says in the chat: what it was about, then the person's words.
 pub fn denied_note(summary: &str, why: &str) -> String {
     format!("About what a routine asked to do ({}): Denied: {why}", truncate(summary, 300))
+}
+
+#[cfg(test)]
+mod parked_tests {
+    //! #360: an ask that waited is checked again when it's approved later.
+    use super::*;
+
+    fn fresh(name: &str) -> Db {
+        let p = std::env::temp_dir().join(format!("mimir-parked-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        Db::open(&p).unwrap()
+    }
+
+    fn unattended(db: &Db, bot: i64, chat: i64, run: Option<i64>) -> ToolCtx {
+        let mut ctx = ToolCtx::new(db.clone(), bot, chat).with_run(run);
+        ctx.unattended = true;
+        ctx
+    }
+
+    fn approve(db: &Db) -> crate::db::Approval {
+        let a = db.approvals_pending().unwrap().pop().expect("an ask waiting");
+        db.approval_decide(a.id, true, None).unwrap().unwrap()
+    }
+
+    fn last_line(db: &Db, chat: i64) -> String {
+        db.messages(chat, 1).unwrap().pop().map(|m| m.content).unwrap_or_default()
+    }
+
+    fn active(db: &Db) -> usize {
+        db.entries("chat:0").unwrap().iter().filter(|e| e.status == "active").count()
+    }
+
+    #[tokio::test]
+    async fn a_deny_or_a_tool_taken_away_since_the_ask_wins() {
+        let db = fresh("deny");
+        let id = db.store("chat:0", "knowledge", "Gym", "Mondays", "test", None).unwrap();
+        let ctx = unattended(&db, 1, 0, None);
+        // Deny set after the ask.
+        assert!(call(&ctx, "memory_forget", &json!({"id": id})).await.unwrap().starts_with("Not done yet"));
+        db.set_rule("memory_forget", "deny").unwrap();
+        run_parked(db.clone(), approve(&db)).await;
+        assert_eq!(active(&db), 1, "denied since: not run");
+        assert!(last_line(&db, 0).starts_with("I didn't do what you approved") && last_line(&db, 0).contains("deny"), "{}", last_line(&db, 0));
+        // The tool taken from the bot after the ask.
+        db.set_rule("memory_forget", "default").unwrap();
+        assert!(call(&ctx, "memory_forget", &json!({"id": id})).await.unwrap().starts_with("Not done yet"));
+        let mut b = db.bot(1).unwrap();
+        b.tools = "memory_search".into();
+        db.bot_save(&b).unwrap();
+        run_parked(db.clone(), approve(&db)).await;
+        assert_eq!(active(&db), 1, "no longer the bot's tool: not run");
+        assert!(last_line(&db, 0).contains("isn't enabled"), "{}", last_line(&db, 0));
+        let calls = db.tool_calls_since(0, 0).unwrap();
+        assert!(calls.iter().filter(|c| c.decision == "approved later").all(|c| !c.ok && c.result.starts_with("not run")), "logged as not run");
+        // Nothing changed: it runs, as approved.
+        b.tools = String::new();
+        db.bot_save(&b).unwrap();
+        assert!(call(&ctx, "memory_forget", &json!({"id": id})).await.unwrap().starts_with("Not done yet"));
+        run_parked(db.clone(), approve(&db)).await;
+        assert_eq!(active(&db), 0);
+        assert!(last_line(&db, 0).starts_with("Done, as you approved"));
+    }
+
+    #[tokio::test]
+    async fn a_deleted_routines_asks_go_but_a_finished_one_offs_stay() {
+        let db = fresh("routine");
+        let id = db.store("chat:0", "knowledge", "Gym", "Mondays", "test", None).unwrap();
+        // Deleted: its ask is gone from the inbox (not listed as missed either) and can't be approved.
+        let r = db.routine_create(1, 0, "0 8 * * *", "tidy memories", false).unwrap();
+        let run = db.run_start(1, 0, "routine", Some(r.id), "test").unwrap();
+        call(&unattended(&db, 1, 0, Some(run)), "memory_forget", &json!({"id": id})).await.unwrap();
+        let ask = db.approvals_pending().unwrap().pop().unwrap();
+        // A take-over card a routine left (kept without a run) goes too: approved, it would book the routine again.
+        let takeover = db.approval_create(1, 0, "computer_handoff", "Sign in", PARKED_TTL_SECS, "takeover", None).unwrap();
+        db.approval_park(takeover, &json!({"routine": r.id, "prompt": "tidy memories"}).to_string(), false).unwrap();
+        assert!(db.routine_delete(0, r.id).unwrap());
+        assert!(db.approvals_pending().unwrap().is_empty(), "a deleted routine's asks are gone");
+        assert!(db.approval_decide(ask.id, true, None).unwrap().is_none() && db.approval_decide(takeover, true, None).unwrap().is_none());
+        assert!(db.approvals_missed(0).unwrap().is_empty(), "not shown as missed");
+        // A one-off that finished its run: what it asked still waits, and runs once approved.
+        let o = db.routine_once(1, 0, crate::db::now() + 600, "forget the gym", false).unwrap();
+        let run = db.run_start(1, 0, "routine", Some(o.id), "test").unwrap();
+        call(&unattended(&db, 1, 0, Some(run)), "memory_forget", &json!({"id": id})).await.unwrap();
+        db.routine_done(&o, true).unwrap();
+        run_parked(db.clone(), approve(&db)).await;
+        assert_eq!(active(&db), 0, "a finished one-off's ask still runs");
+    }
+
+    #[tokio::test]
+    async fn a_paused_goals_asks_close_and_dont_run() {
+        let db = fresh("goal");
+        let id = db.store("chat:0", "knowledge", "Gym", "Mondays", "test", None).unwrap();
+        db.goal_set(1, 0, "Tidy my memories", "none left", 0, false).unwrap();
+        let run = db.run_start(1, 0, "message", None, "test").unwrap();
+        let ctx = unattended(&db, 1, 0, Some(run));
+        call(&ctx, "memory_forget", &json!({"id": id})).await.unwrap();
+        db.goal_status(0, "paused", "").unwrap();
+        assert!(db.approvals_pending().unwrap().is_empty(), "pausing closes the goal's waiting asks");
+        // Approved just before the pause: still doesn't run while it's paused.
+        db.goal_status(0, "active", "").unwrap();
+        call(&ctx, "memory_forget", &json!({"id": id})).await.unwrap();
+        let a = approve(&db);
+        db.goal_status(0, "paused", "").unwrap();
+        run_parked(db.clone(), a).await;
+        assert_eq!(active(&db), 1);
+        assert!(last_line(&db, 0).contains("goal is paused"), "{}", last_line(&db, 0));
+        // Removing the goal closes them too.
+        db.goal_status(0, "active", "").unwrap();
+        call(&ctx, "memory_forget", &json!({"id": id})).await.unwrap();
+        db.goal_delete(0).unwrap();
+        assert!(db.approvals_pending().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_helpers_ask_runs_as_the_helper_in_its_chat_while_it_may() {
+        let db = fresh("helper");
+        let scout = crate::db::Bot { id: 0, name: "Scout".into(), persona: String::new(), provider: "openai".into(), model: "m".into(), base_url: String::new(), tools: String::new(), look: String::new(), workdir: String::new(), file_write: String::new() };
+        let scout = db.bot_save(&scout).unwrap();
+        // Scout works in its own chat (77) on a task from bot 1, asked on Telegram (chat 300).
+        let helper = |db: &Db| {
+            let mut ctx = unattended(db, scout, 77, None);
+            (ctx.ask_chat, ctx.via_bot, ctx.depth, ctx.own_chat) = (300, Some(1), 1, true);
+            ctx
+        };
+        let r = db.routine_create(scout, 77, "0 8 * * *", "check prices", false).unwrap();
+        let ctx = helper(&db);
+        ctx.pre_sensitive("bank");
+        call(&ctx, "routine_delete", &json!({"id": r.id})).await.unwrap();
+        let a = approve(&db);
+        let (_, tainted, who) = db.approval_args(a.id).unwrap().unwrap();
+        let restored = parked_ctx(&db, &a, who.as_deref(), tainted).unwrap();
+        assert_eq!(restored.sensitive().as_deref(), Some("bank"));
+        assert!(parked_ctx(&db, &a, Some("{}"), tainted).is_err());
+        assert_eq!((a.bot_id, a.chat_id), (1, 300), "the card is the asking bot's, where the person is");
+        run_parked(db.clone(), a).await;
+        assert!(db.routine(r.id).unwrap().is_none(), "ran in the helper's chat, as the helper");
+        assert!(last_line(&db, 300).starts_with("Done, as you approved"), "said where it was approved");
+        // The asking bot may no longer hand tasks over: what its helper asked doesn't run.
+        let r = db.routine_create(scout, 77, "0 9 * * *", "check stock", false).unwrap();
+        call(&helper(&db), "routine_delete", &json!({"id": r.id})).await.unwrap();
+        let mut asker = db.bot(1).unwrap();
+        asker.tools = "memory_search".into();
+        db.bot_save(&asker).unwrap();
+        run_parked(db.clone(), approve(&db)).await;
+        assert!(db.routine(r.id).unwrap().is_some());
+        assert!(last_line(&db, 300).contains("may no longer hand tasks"), "{}", last_line(&db, 300));
+    }
+
+    #[tokio::test]
+    async fn waiting_emails_send_only_the_days_cap_and_erasing_history_keeps_the_count() {
+        let db = fresh("cap");
+        db.set_setting("email_accounts", r#"[{"host":"127.0.0.1","port":1143,"user":"me@example.com"}]"#).unwrap();
+        let ctx = unattended(&db, 1, 9, None);
+        let mail = json!({"to": "sam@example.com", "subject": "Invoice", "body": "Paid."});
+        // 25 asks waiting, all approved at once (Allow all): only the cap's worth go.
+        for _ in 0..25 {
+            park(&ctx, "email_send", &mail, &describe(&ctx, "email_send", &mail), "send", None).unwrap();
+        }
+        let tasks: Vec<_> = (0..25)
+            .map(|_| {
+                let ctx = ctx.clone();
+                tokio::spawn(async move { capped_send(&ctx, "email_send", async { Ok("Sent".to_string()) }).await })
+            })
+            .collect();
+        let mut sent = 0;
+        for t in tasks {
+            sent += usize::from(t.await.unwrap().is_ok());
+        }
+        assert_eq!(sent, SENDS_A_DAY as usize);
+        // From then on an approved one is refused before anything is sent, saying why.
+        for a in db.approvals_pending().unwrap() {
+            run_parked(db.clone(), db.approval_decide(a.id, true, None).unwrap().unwrap()).await;
+            assert!(last_line(&db, 9).starts_with("I didn't do what you approved") && last_line(&db, 9).contains("20 emails"), "{}", last_line(&db, 9));
+        }
+        // Erasing the chat's history doesn't reset it.
+        db.chat_history_clear(9).unwrap();
+        assert_eq!(db.sent_today(9, "email_send").unwrap(), SENDS_A_DAY);
+        assert!(precheck(&ctx, "email_send", &mail).is_err());
+        // A send that fails gives its place back.
+        let other = unattended(&db, 1, 10, None);
+        assert!(capped_send(&other, "email_send", async { Err(anyhow::anyhow!("smtp down")) }).await.is_err());
+        assert_eq!(db.sent_today(10, "email_send").unwrap(), 0);
+    }
+
+    #[test]
+    fn sends_in_the_run_log_carry_over_on_upgrade() {
+        let p = std::env::temp_dir().join(format!("mimir-parked-upgrade-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        for _ in 0..3 {
+            db.tool_call_log(None, 9, "email_send", "Send an email", "ask", true, "Sent").unwrap();
+        }
+        db.tool_call_log(None, 9, "email_send", "Send an email", "ask", false, "failed").unwrap();
+        drop(db);
+        rusqlite::Connection::open(&p).unwrap().execute_batch("DROP TABLE sends; ALTER TABLE approvals DROP COLUMN parked_as; PRAGMA user_version = 19").unwrap();
+        let db = Db::open(&p).unwrap();
+        assert_eq!(db.sent_today(9, "email_send").unwrap(), 3);
+    }
 }

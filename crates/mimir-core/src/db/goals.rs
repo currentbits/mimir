@@ -169,6 +169,7 @@ impl Db {
             tx.execute("UPDATE goals SET status=?2, why=?3, updated_at=?4 WHERE id=?1", params![g.id, status, why, t])?;
             if matches!(status, "paused" | "done") {
                 tx.execute("UPDATE grants SET revoked=1 WHERE goal_id=?1", [g.id])?;
+                Self::approvals_drop_for_goal(&tx, g.id)?;
             }
             tx.commit()?;
         }
@@ -226,6 +227,7 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction()?;
         tx.execute("UPDATE grants SET revoked=1 WHERE goal_id=?1", [g.id])?;
+        Self::approvals_drop_for_goal(&tx, g.id)?;
         // Keep the history, but detach it before the id can be reused by this or another chat.
         for table in ["runs", "delegations", "approvals", "tool_calls"] {
             tx.execute(&format!("UPDATE {table} SET goal_id=NULL WHERE goal_id=?1"), [g.id])?;
@@ -282,6 +284,24 @@ impl Db {
             Some(c) => self.goal(c),
             None => Ok(None),
         }
+    }
+
+    /// Why an approved ask of a goal's work mustn't run now: its goal (the card's, or its run's) is paused or done.
+    /// None when it has no goal, or the goal is still on.
+    pub fn approval_goal_halted(&self, approval: i64) -> Result<Option<String>> {
+        let status: Option<String> = self
+            .c()
+            .query_row(
+                "SELECT g.status FROM approvals a JOIN goals g ON g.id = coalesce(a.goal_id, (SELECT goal_id FROM runs WHERE id = a.run_id)) WHERE a.id=?1",
+                [approval],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(match status.as_deref() {
+            Some("paused") => Some("its goal is paused".into()),
+            Some("done") => Some("its goal is done".into()),
+            _ => None,
+        })
     }
 
     /// A goal over its own budget pauses, and Needs you asks whether to go on. True when it just did.

@@ -56,7 +56,7 @@ impl Approval {
     ///   The app offers both; a chat app only `task` (and only with a goal).
     /// - `always`: every bot, every chat, no end. Not for what needs you every time (signing in, taking over, a
     ///   command, your files, your own Ask first rules, a routine's drift), and never in a guest's chat. In a chat app
-    ///   not on a card that asked because of outside content, a sensitive source or a request it didn't match: there
+    ///   not for outside content, sensitive sources, mismatches, reminders to others, loops or plans. For those
     ///   the app asks you to confirm first, and a button can't.
     pub fn answers(&self, at: Surface) -> Vec<&'static str> {
         let mut v = vec!["once", "deny"];
@@ -74,7 +74,7 @@ impl Approval {
             v.push("day");
         }
         let never = self.chat_id == crate::INCOGNITO_CHAT || matches!(self.kind.as_str(), "drift" | "userfile" | "target" | "shell") || self.guest;
-        let confirm = matches!(self.kind.as_str(), "guarded" | "sensitive" | "unasked");
+        let confirm = matches!(self.kind.as_str(), "guarded" | "sensitive" | "unasked" | "remind" | "loop" | "plan");
         // A guest's card answered in your app: a plain allow for that tool (still guarded), not never-ask.
         let guest_kind = self.kind == "guest" && at == Surface::ChatApp;
         if !never && !guest_kind && !(confirm && at == Surface::ChatApp) {
@@ -82,6 +82,14 @@ impl Approval {
         }
         v
     }
+}
+
+/// Committed together with the card, so even an immediate answer runs with the intended permissions.
+pub(crate) struct ParkedCall {
+    pub args: String,
+    pub tainted: bool,
+    pub actor: String,
+    pub draft: Option<String>,
 }
 
 /// (tool, site, times allowed, the bot that asked last).
@@ -189,7 +197,12 @@ impl Db {
     /// before approving, so the plan is in place when the waiting tool goes on. Only for a pending plain ask from a
     /// run that's still going, in `chat` if given; returns false otherwise (and nothing changes).
     pub fn approval_allow_rest_of_run(&self, id: i64, chat: Option<i64>) -> Result<bool> {
-        Self::allow_rest_of_run(&self.c(), id, chat)
+        let mut c = self.c();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::expire_stale(&tx)?;
+        let allowed = Self::allow_rest_of_run(&tx, id, chat)?;
+        tx.commit()?;
+        Ok(allowed)
     }
 
     fn allow_rest_of_run(c: &Connection, id: i64, chat: Option<i64>) -> Result<bool> {
@@ -220,15 +233,22 @@ impl Db {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn approval_for_run(&self, bot: i64, chat: i64, tool: &str, summary: &str, ttl_secs: i64, kind: &str, site: Option<&str>, run: Option<i64>) -> Result<i64> {
+        self.approval_insert(bot, chat, tool, summary, ttl_secs, kind, site, run, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn approval_insert(&self, bot: i64, chat: i64, tool: &str, summary: &str, ttl_secs: i64, kind: &str, site: Option<&str>, run: Option<i64>, parked: Option<ParkedCall>) -> Result<i64> {
+        let parked = parked.as_ref();
         let id = {
             let c = self.c();
             let t = now();
             c.execute(
-                "INSERT INTO approvals(bot_id, chat_id, tool, summary, created_at, expires_at, kind, site, run_id, goal_id)
+                "INSERT INTO approvals(bot_id, chat_id, tool, summary, created_at, expires_at, kind, site, run_id, goal_id, parked_args, tainted, parked_as, draft)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,CASE WHEN ?9 IS NULL THEN
                    (SELECT id FROM goals WHERE chat_id=?2 AND status IN ('active','blocked','review'))
-                   ELSE (SELECT goal_id FROM runs WHERE id=?9) END)",
-                params![bot, chat, tool, summary, t, t + ttl_secs, kind, site, run],
+                   ELSE (SELECT goal_id FROM runs WHERE id=?9) END, ?10,?11,?12,?13)",
+                params![bot, chat, tool, summary, t, t + ttl_secs, kind, site, run,
+                    parked.map(|p| &p.args), parked.is_some_and(|p| p.tainted), parked.map(|p| &p.actor), parked.and_then(|p| p.draft.as_ref())],
             )?;
             c.last_insert_rowid()
         };
@@ -415,13 +435,36 @@ impl Db {
         Ok(())
     }
 
-    /// A parked call's arguments, and whether the run that asked had read outside content.
-    pub fn approval_args(&self, id: i64) -> Result<Option<(String, bool)>> {
-        Ok(self
-            .c()
-            .query_row("SELECT parked_args, tainted FROM approvals WHERE id=?1", [id], |r| Ok(r.get::<_, Option<String>>(0)?.map(|a| (a, r.get::<_, bool>(1).unwrap_or(true)))))
-            .optional()?
-            .flatten())
+    /// The routine was deleted: the asks its runs (and tasks they handed over) left waiting go with it, so approving one
+    /// later can't do what the routine no longer should, nor book it again. Closed as run out, kept out of the inbox's
+    /// missed list. Not a one-off that finished: its asks stay answerable (that's routine_done, not a delete).
+    pub(super) fn approvals_drop_for_routine(tx: &rusqlite::Transaction<'_>, routine: i64) -> Result<usize> {
+        Self::drop_waiting(
+            tx,
+            "run_id IN (SELECT id FROM runs WHERE routine_id=?1)
+             OR run_id IN (SELECT h.id FROM runs h JOIN runs p ON p.id = h.parent_run WHERE p.routine_id=?1)
+             OR (tool='computer_handoff' AND parked_args IS NOT NULL AND json_valid(parked_args) AND json_extract(parked_args, '$.routine')=?1)",
+            routine,
+        )
+    }
+
+    /// The goal was paused, finished or removed: what its runs and handed-over tasks left waiting in the inbox goes, so
+    /// it can't go on through an old card. (A plain ask in a conversation with you isn't the goal's work: it stays.)
+    pub(super) fn approvals_drop_for_goal(tx: &rusqlite::Transaction<'_>, goal: i64) -> Result<usize> {
+        Self::drop_waiting(tx, "parked_args IS NOT NULL AND (goal_id=?1 OR run_id IN (SELECT id FROM runs WHERE goal_id=?1))", goal)
+    }
+
+    fn drop_waiting(tx: &rusqlite::Transaction<'_>, cond: &str, p: i64) -> Result<usize> {
+        tx.execute(&format!("INSERT OR IGNORE INTO inbox_dismissed(kind, ref) SELECT 'approval', id FROM approvals WHERE status='pending' AND ({cond})"), [p])?;
+        Ok(tx.execute(&format!("UPDATE approvals SET status='expired' WHERE status='pending' AND ({cond})"), [p])?)
+    }
+
+    /// Older cards have no recorded actor and use the original card's bot and chat.
+    pub(crate) fn approval_args(&self, id: i64) -> Result<Option<(String, bool, Option<String>)>> {
+        Ok(self.c().query_row(
+            "SELECT parked_args, tainted, parked_as FROM approvals WHERE id=?1 AND parked_args IS NOT NULL",
+            [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?)
     }
 
     /// Approvals that ran out unanswered since `since` (not yet dismissed from the inbox).

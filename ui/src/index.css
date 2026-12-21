@@ -1223,8 +1223,25 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .confirm-all { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin: 0 0 16px; border-radius: 12px; background: var(--pending-soft); font-size: 12.5px; }
 .confirm-all .icon { color: var(--pending); flex: none; }
 .confirm-all span { flex: 1; }
-.decide-all { margin-left: auto; display: flex; gap: 6px; }
+.decide-all { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.decide-all .decide-note { font-size: 11.5px; color: var(--text-3); }
+.section-title:has(.decide-all) { flex-wrap: wrap; row-gap: 6px; }
 .approvals > .decide-all { justify-content: flex-end; margin-bottom: 6px; }
+/* Allow all, Deny all and Always: a list read before it's decided. Every action whole, scrolling between the title and
+   the buttons, on a phone as on a desktop. */
+.confirm-box { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); grid-template-rows: auto minmax(0, 1fr) auto; }
+.confirm-title { margin: 0; font: 600 17px/1.3 var(--serif); overflow-wrap: anywhere; }
+.confirm-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; align-content: start; gap: 14px; }
+.ask-box .confirm-body p { max-height: none; overflow: visible; }
+.confirm-group h3 { margin: 0 0 6px; font-size: 11.5px; font-weight: 600; color: var(--text-3); }
+.confirm-group ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.confirm-item { display: grid; gap: 3px; min-width: 0; padding: 8px 10px; border-radius: 10px; border: 0.5px solid var(--line); }
+.confirm-who { font-size: 11.5px; font-weight: 600; color: var(--pending); }
+.confirm-action { font-size: 13px; line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere; }
+.confirm-note { font-size: 11.5px; line-height: 1.4; color: var(--text-3); overflow-wrap: anywhere; }
+.confirm-why { font-size: 11.5px; line-height: 1.4; color: var(--text-2); font-weight: 500; }
+.confirm-line { position: relative; padding-left: 14px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.confirm-line::before { content: '•'; position: absolute; left: 2px; color: var(--text-3); }
 .approval-notice {
   display: flex; align-items: center; gap: 8px; justify-self: center; padding: 7px 14px; border: 0; border-radius: 999px;
   background: color-mix(in srgb, var(--surface) 96%, transparent); box-shadow: var(--shadow-lg); color: var(--pending);
@@ -1381,6 +1398,9 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 /* Approval cards: the ask keeps a readable width; the choices wrap under each other before squeezing it. */
 .approval { grid-template-columns: auto minmax(260px, 1fr) auto; }
 .approval .choices { flex-wrap: wrap; max-width: 300px; }
+.approval .what, .approval .scope span, .approval .risk { overflow-wrap: anywhere; }
+/* A phone: the choices go under the ask, at full width, so neither is squeezed off the screen. */
+@media (max-width: 560px) { .approval { grid-template-columns: auto minmax(0, 1fr); } .approval .choices { grid-column: 1 / -1; max-width: none; } }
 /* Needs you: every section after the first gets the usual gap above its heading. */
 .inbox > * + .section-title { margin-top: 32px !important; }
 /* ---------------- sheets: everything that isn't the chat opens over it ---------------- */

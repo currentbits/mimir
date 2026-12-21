@@ -673,21 +673,41 @@ async fn new_mail_now(a: &Account, folder: &str, after: Option<Cursor>, want: im
     let mut uids: Vec<u32> = s.uid_search(format!("UID {}:*", last + 1)).await?.into_iter().filter(|u| *u > last).collect();
     uids.sort_unstable();
     uids.truncate(20);
-    let mut out = vec![];
-    if let Some(&end) = uids.last() {
-        let set = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-        let heads: Vec<_> = s.uid_fetch(&set, "(UID RFC822.SIZE BODY.PEEK[HEADER])").await?.try_collect().await?;
-        let mut picked: Vec<u32> = heads.iter().filter(|f| f.size.is_none_or(|n| n <= 10_000_000) && f.header().is_some_and(&want)).filter_map(|f| f.uid).collect();
-        picked.sort_unstable();
-        for uid in picked {
-            let fetched: Vec<_> = s.uid_fetch(uid.to_string(), "(UID BODY.PEEK[])").await?.try_collect().await?;
-            out.extend(fetched.iter().find_map(|f| f.body()).map(<[u8]>::to_vec));
-        }
-        let _ = s.logout().await;
-        return Ok(((validity, end), out));
-    }
+    let end = uids.last().copied().unwrap_or(last);
+    let out = matching_mail(&mut s, &uids, want).await?;
     let _ = s.logout().await;
-    Ok(((validity, last), out))
+    Ok(((validity, end), out))
+}
+
+/// Sample the last twenty messages without changing the routine's cursor. Search by position, since UIDs can
+/// have gaps after deletions. The headers and bodies use the same read-only fetches as a real trigger.
+pub(crate) async fn recent_mail(a: &Account, want: impl Fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
+    bounded(async {
+        let mut s = session(a).await?;
+        let mb = s.examine("INBOX").await?;
+        let first = mb.exists.saturating_sub(19).max(1);
+        let mut uids: Vec<_> = s.uid_search(format!("{first}:*")).await?.into_iter().collect();
+        uids.sort_unstable();
+        let out = matching_mail(&mut s, &uids[uids.len().saturating_sub(20)..], want).await?;
+        let _ = s.logout().await;
+        Ok(out)
+    }).await
+}
+
+async fn matching_mail(s: &mut Session<Stream>, uids: &[u32], want: impl Fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>> {
+    let mut out = vec![];
+    if uids.is_empty() {
+        return Ok(out);
+    }
+    let set = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let heads: Vec<_> = s.uid_fetch(&set, "(UID RFC822.SIZE BODY.PEEK[HEADER])").await?.try_collect().await?;
+    let mut picked: Vec<u32> = heads.iter().filter(|f| f.size.is_none_or(|n| n <= 10_000_000) && f.header().is_some_and(&want)).filter_map(|f| f.uid).collect();
+    picked.sort_unstable();
+    for uid in picked {
+        let fetched: Vec<_> = s.uid_fetch(uid.to_string(), "(UID BODY.PEEK[])").await?.try_collect().await?;
+        out.extend(fetched.iter().find_map(|f| f.body()).map(<[u8]>::to_vec));
+    }
+    Ok(out)
 }
 
 /// What a message in a task folder is.

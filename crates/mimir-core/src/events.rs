@@ -124,13 +124,13 @@ fn has(text: &str, part: &str) -> bool {
 
 impl Rule {
     /// What the headers can tell: the sender and the subject.
-    fn heads(&self, from: &str, subject: &str) -> bool {
+    pub(crate) fn heads(&self, from: &str, subject: &str) -> bool {
         let (from, subject) = (from.to_lowercase(), subject.to_lowercase());
         self.from.iter().all(|f| has(&from, f)) && self.subject.iter().all(|s| has(&subject, s))
     }
 
     /// The email as the run sees it, if it matches.
-    fn matched(&self, raw: &[u8]) -> Option<String> {
+    pub(crate) fn matched(&self, raw: &[u8]) -> Option<String> {
         let m = mail_parser::MessageParser::default().parse(raw)?;
         let (from, subject) = (crate::email::who(m.from()), m.subject().unwrap_or("").to_string());
         let text = m.body_text(0).map(|t| t.to_string()).unwrap_or_default();

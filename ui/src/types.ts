@@ -13,7 +13,9 @@ export type Bot = {
   file_write?: string
 }
 
-export type Rehearsed = { reply: string; would: string[]; looked: string[] }
+/** What a rehearsal did. `run`: its own run in Activity; `input`: what a real run would have been handed that it ran on
+ * (the meeting, the email, what changed on the watched page); `missing`: why it had none of something. */
+export type Rehearsed = { reply: string; would: string[]; looked: string[]; run?: number | null; input?: string[]; missing?: string[] }
 
 export type Chat = { chat_id: number; title: string; memories: number; channel: string; guest?: boolean; household?: boolean; family?: boolean; private?: boolean }
 
@@ -34,7 +36,7 @@ export type Run = {
   delivered?: string | null; repeats?: number; cache_read?: number; cache_write?: number; estimated?: boolean
 }
 
-export type Approval = { id: number; bot_id: number; chat_id: number; tool: string; summary: string; created_at: number; expires_at: number; kind?: 'rule' | 'guarded' | 'guest' | 'login' | 'plan' | 'bot' | 'send' | 'takeover' | 'signin' | 'remind' | 'unasked' | 'loop' | 'sensitive' | 'drift' | 'userfile' | 'target' | 'shell'; site?: string | null; parked?: boolean; allowed_before?: number
+export type Approval = { id: number; bot_id: number; chat_id: number; tool: string; summary: string; created_at: number; expires_at: number; guest?: boolean; kind?: 'rule' | 'guarded' | 'guest' | 'login' | 'plan' | 'bot' | 'send' | 'takeover' | 'signin' | 'remind' | 'unasked' | 'loop' | 'sensitive' | 'drift' | 'userfile' | 'target' | 'shell'; site?: string | null; parked?: boolean; allowed_before?: number
   /** A card whose text you can edit before it goes: its fields (subject and body editable; to, cc and account shown). */
   draft?: Record<string, string> | null
   /** shown:<where> once a card or the app showed it; failed:<error> (or shown:app; card failed:…) if its chat-app card couldn't be sent. */

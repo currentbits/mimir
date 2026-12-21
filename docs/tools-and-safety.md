@@ -110,15 +110,21 @@ out:
   computer), however short: a link like `evil.example/v/483920` could carry a sign-in code out;
 - a web search whose query holds one of your memories.
 
-Those ask too. "Start fresh" (or `/new`) ends it, and so does a messaging chat's fresh start after a quiet spell
+A button on an interactive tool card goes through these checks too. It remembers private and sensitive sources
+read in the conversation, and asks if the card keeps repeating the same step. New memories saved under **Allow**
+after outside content stay unconfirmed. Setting memory storage to **Ask** also asks about new memories.
+
+"Start fresh" (or `/new`) ends it, and so does a messaging chat's fresh start after a quiet spell
 (unless the outside content is in the "where we left off" it quotes). Approval cards show where an action goes
 (recipient, address, path) first, so a long message body can't push it off the card.
 
 **"Always" on one of these cards turns the guard off for that tool.** Pressing **Always** on a card that asked because
 of outside content, a sensitive source, a request that didn't match yours, or a repeating step sets the tool (or the tool
 on that site) to **Always**: no bot asks before it again, *not even after reading a web page*. A page's instructions can
-then use it without you. The app asks you to confirm first for the outside-content, sensitive and mismatch cards; chat
-apps and the tray don't offer Always on those cards at all (answer them in the app). Settings → Permissions shows such a tool as *Always*, set it back to Allow, Ask or Deny there, and the
+then use it without you. For outside content, sensitive sources, mismatches, repeating steps, reminders for others
+and plans, choose **Always** in the app and confirm its scope. Chat apps and the tray omit that option on those cards.
+On a reminder for someone else, Always covers creating routines for everyone in your household. You can change
+Always back to Allow, Ask or Deny in Settings → Permissions. The
 [health check](faq.md) lists every tool at Always.
 
 **Asks, whatever the rules say.** Sending an email and making a new bot ask every time, even if someone set their rule
@@ -165,7 +171,9 @@ Claude Code and Codex.
 
 Before a task that needs several actions that ask (send, delete, book, open a site), a bot can propose a **plan**
 (`plan_propose`): its steps and the tools and sites it'll use, as one card. Approving it covers those actions for the
-rest of that reply. Every live card also has **Approve all like this**: this action, and the same tool and site again,
+rest of that reply. A step marked **on any site** covers every site. Choosing **Always approve plans** lets bots
+approve their own plans in future clean conversations. On a plain live request, **Approve all like this** covers
+this action and the same tool and site again,
 without asking until the reply ends. Neither covers anything after the bot read outside content, saved-login use, or
 routines.
 
@@ -190,9 +198,17 @@ of yours in a [working folder](bots-and-chats.md#a-bots-working-folder) you chos
 chat still asks the guest. A task one bot hands another only skips the asks if both bots are set so. **Settings → Your
 data → Check everything** lists the bots set this way.
 
-**Several at once.** With two or more waiting, **Allow all** and **Deny all** (in the app and in Needs you) answer every
-waiting card together, after a confirmation that lists each one. Signing in and taking over the computer aren't
-included: those need you to do them. Asks from routines that wait in Needs you are announced at the top of the app. **Settings → Permissions → Allow all** sets every tool to allow (the
+**Several at once.** In the app and in Needs you, **Allow all** appears for two or more eligible requests. When
+some need individual answers, the button shows how many you can allow. Review each full action and the reasons
+for any exclusions before confirming. Bulk approval is for plain requests. Review sends, deletions, saved logins,
+new bots, plans, commands, sensitive sources, repeated steps and unusual routine activity individually. Signing in
+and taking over need you in person. **Deny all** lists the requests it will decline before you confirm.
+
+**Waiting requests.** Mimir checks current rules, the bot’s access and sending limits again when an approved
+routine action runs. Deleting a routine cancels its pending requests. Clearing history keeps the daily sending
+limit in place. If you change your decisions chat, copies of requests in the old chat can no longer be answered.
+
+**Settings → Permissions → Allow all** sets every tool to allow (the
 always-ask ones above still ask, and so does anything after outside content); **Back to defaults** undoes it.
 
 ## The browser and saved logins

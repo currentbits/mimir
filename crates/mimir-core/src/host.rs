@@ -280,6 +280,9 @@ impl Host {
     /// do, and nothing lands in the chat. With `try_skill`, that proposal's steps stand in for its skill's.
     async fn rehearse(&self, chat: i64, mut r: crate::db::Routine, try_skill: Option<i64>) -> Result<Value> {
         r.delivery = "log".into();
+        // What a real run would be handed first (its meeting, the email that started it, what changed on the watched
+        // page), marked as outside content the same way; nothing is used up or moved.
+        let input = crate::rehearsal_input(&self.db, &mut r).await;
         r.prompt.push_str(
             "\n\n[Rehearsal run: do this exactly as in a real run, calling your tools as you normally would. It's safe: Mimir \
              catches every tool call that would change or send something and answers with what would have happened instead. \
@@ -289,13 +292,10 @@ impl Host {
         let mut ctx = ToolCtx::new(self.db.clone(), r.bot_id, chat);
         ctx.rehearsal = true;
         ctx.try_skill = try_skill;
-        let reply = boxed(|| turn(&provider, &ctx, Trigger::Routine(&r))).await?;
-        let run = self.db.runs(Some(chat), 20)?.into_iter().find(|x| x.trigger == "rehearsal" && x.bot_id == r.bot_id).map(|x| x.id);
-        let (would, looked) = match run {
-            Some(run) => self.db.rehearsal_steps(run)?,
-            None => (vec![], vec![]),
-        };
-        Ok(json!({"reply": reply, "would": would, "looked": looked}))
+        // Its own run's steps, by id: another rehearsal running at the same time has its own.
+        let (run, reply) = boxed(|| crate::turn_run(&provider, &ctx, Trigger::Routine(&r))).await?;
+        let (would, looked) = self.db.rehearsal_steps(run)?;
+        Ok(json!({"reply": reply, "would": would, "looked": looked, "run": run, "input": input.used, "missing": input.missing}))
     }
     pub fn new(db: Db, home: PathBuf, secrets: Arc<dyn SecretStore>, rt: tokio::runtime::Handle, mode: &'static str) -> Self {
         let _ = MODE.set(mode);

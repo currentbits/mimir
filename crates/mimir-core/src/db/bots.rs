@@ -149,6 +149,37 @@ impl Db {
         if on { self.set_setting(&key, "1") } else { self.setting_take(&key).map(|_| ()) }
     }
 
+    /// How many times `tool` sent from this chat in the last 24 hours (the daily cap on sending). Counted in its own
+    /// table, not the run log, so erasing a chat's history doesn't start the count over.
+    pub fn sent_today(&self, chat: i64, tool: &str) -> Result<i64> {
+        Ok(self.c().query_row("SELECT count(*) FROM sends WHERE chat_id=?1 AND tool=?2 AND ts > ?3", params![chat, tool, now() - 86400], |r| r.get(0))?)
+    }
+
+    /// Take one of this chat's `cap` sends a day for `tool` just before sending: None when they're used up. Counted and
+    /// taken in one write transaction, so asks approved together (Allow all in the inbox, or two processes) can't all
+    /// pass the count before any of them is sent.
+    pub fn send_reserve(&self, chat: i64, tool: &str, cap: i64) -> Result<Option<i64>> {
+        let mut c = self.c();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let t = now();
+        tx.execute("DELETE FROM sends WHERE ts <= ?1", [t - 2 * 86400])?;
+        let n: i64 = tx.query_row("SELECT count(*) FROM sends WHERE chat_id=?1 AND tool=?2 AND ts > ?3", params![chat, tool, t - 86400], |r| r.get(0))?;
+        if n >= cap {
+            tx.commit()?;
+            return Ok(None);
+        }
+        tx.execute("INSERT INTO sends(chat_id, tool, ts) VALUES (?1,?2,?3)", params![chat, tool, t])?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    /// A send that failed gives its place back.
+    pub fn send_release(&self, id: i64) -> Result<()> {
+        self.c().execute("DELETE FROM sends WHERE id=?1", [id])?;
+        Ok(())
+    }
+
     /// The account a bot's routines run on while its own is at a usage limit: (account kind, model). None: off.
     pub fn fallback(&self, bot: i64) -> Result<Option<(String, String)>> {
         Ok(self.setting(&format!("fallback:{bot}"))?.and_then(|v| serde_json::from_str(&v).ok()))
