@@ -1762,7 +1762,7 @@ for line in sys.stdin:
             let r = card_call(&db, &cards[0].key, "show", &json!({})).await.unwrap();
             assert_eq!(r["structuredContent"], json!({"n": 3}), "{r}");
         }
-        for (kind, kept) in [("loop", None), ("guarded", Some("1")), ("sensitive", Some("bank"))] {
+        for (kind, kept, approve) in [("loop", None, true), ("loop", None, false), ("guarded", Some("1"), false), ("sensitive", Some("bank"), false)] {
             if let Some(value) = kept {
                 db.set_setting(&crate::tools::private_key(1, ctx.conv), value).unwrap();
             }
@@ -1778,8 +1778,19 @@ for line in sys.stdin:
                 }
             }).await.unwrap();
             assert_eq!(pending.kind, kind);
-            db.approval_decide(pending.id, false, None).unwrap();
-            assert_eq!(click.await.unwrap()["isError"], true);
+            db.approval_decide(pending.id, approve, None).unwrap();
+            let result = click.await.unwrap();
+            if approve {
+                assert_eq!(result["structuredContent"], json!({"n": 3}), "{result}");
+                // Allow once starts a fresh batch. The next iteration must still stop at its fifth read.
+                for _ in 1..crate::tools::LOOP_READS {
+                    let r = tokio::time::timeout(std::time::Duration::from_secs(5), card_call(&db, &cards[0].key, "show", &json!({})))
+                        .await.expect("a new batch should not prompt immediately").unwrap();
+                    assert_eq!(r["structuredContent"], json!({"n": 3}), "{r}");
+                }
+            } else {
+                assert_eq!(result["isError"], true);
+            }
         }
         assert_eq!(db.tool_cards(7).unwrap().len(), 1);
         db.set_rule("demo__save", "deny").unwrap();

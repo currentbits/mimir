@@ -48,6 +48,14 @@ impl Db {
         }).optional()?)
     }
 
+    /// Only an approved loop starts a new batch. While approval is pending, repeated clicks still have to ask.
+    pub(crate) fn tool_card_reset_steps(&self, key: &str) -> Result<()> {
+        if self.c().execute("UPDATE tool_cards SET recent='[]' WHERE key=?1", [key])? == 0 {
+            bail!("that card is gone");
+        }
+        Ok(())
+    }
+
     /// Keep a bounded history for the loop guard. Count simultaneous clicks together, without reopening the
     /// original run, inheriting its grants or adding the card's actions to the bot's work.
     pub(crate) fn tool_card_step(&self, key: &str, step: &str, limit: usize) -> Result<Vec<String>> {

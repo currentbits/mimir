@@ -498,7 +498,12 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
         // With its site: Always on it is for that site, not the tool everywhere.
         "loop" if ctx.unattended => park(ctx, name, args, &format!("{LOOP_CARD}{summary}"), "loop", site.as_deref()),
         "loop" => match wait_for_approval_with(ctx, name, &Value::Null, &format!("{LOOP_CARD}{summary}"), "loop", site.as_deref()).await {
-            Ok(_) => exec(ctx, name, args).await,
+            Ok(_) => {
+                if let Some(key) = &ctx.card_key {
+                    ctx.db.tool_card_reset_steps(key)?;
+                }
+                exec(ctx, name, args).await
+            }
             Err(_) => Err(anyhow::anyhow!("stopped: you are repeating the same step ({summary}) and the user didn't let it go on. Don't call it again; stop and tell the user what you found and where you got stuck.")),
         },
         _ => exec(ctx, name, args).await,
