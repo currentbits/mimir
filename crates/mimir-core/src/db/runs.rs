@@ -202,16 +202,36 @@ impl Db {
         Ok(())
     }
 
-    /// Stop exactly these runs (the ones a stopped reply left unfinished, `live::ReplyEnd`), not every run in their chat: they end, and what
-    /// they were waiting on is denied. Approvals with no run noted (older tool processes) still go by chat, as before.
+    /// Close the runs a stopped reply left unfinished and deny their pending requests.
+    /// Approvals with no run noted (older tool processes) still go by chat.
     pub fn run_stop_runs(&self, bot: i64, chat: i64, asked: &str, runs: &[i64]) -> Result<()> {
         self.signal_add(bot, chat, "stopped", asked)?;
-        let c = self.c();
-        for r in runs {
-            c.execute("UPDATE runs SET status='error', error='Stopped by you', ended_at=?2 WHERE id=?1 AND status='running'", params![r, now()])?;
+        let mut conn = self.c();
+        let c = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // A CLI's MCP subprocess can't record its helpers in the host's ReplyEnd. Follow their parent
+        // links across chats. The reply task has already exited, so any still-live host task is an
+        // independent hand-off (ask_bot with later=true), and its entire branch should keep going.
+        let mut stopped = runs.to_vec();
+        {
+            let mut helpers = c.prepare("SELECT id FROM runs WHERE parent_run=?1 AND trigger='delegated' AND status='running'")?;
+            let mut next = 0;
+            while next < stopped.len() {
+                for id in helpers.query_map([stopped[next]], |row| row.get::<_, i64>(0))? {
+                    let id = id?;
+                    if !stopped.contains(&id) && crate::live::run_task(id).is_none() {
+                        stopped.push(id);
+                    }
+                }
+                next += 1;
+            }
+        }
+        let at = now();
+        for r in stopped {
+            c.execute("UPDATE runs SET status='error', error='Stopped by you', ended_at=?2 WHERE id=?1 AND status='running'", params![r, at])?;
             c.execute("UPDATE approvals SET status='denied' WHERE run_id=?1 AND status='pending' AND parked_args IS NULL", [r])?;
         }
         c.execute("UPDATE approvals SET status='denied' WHERE bot_id=?1 AND chat_id=?2 AND run_id IS NULL AND status='pending' AND parked_args IS NULL", [bot, chat])?;
+        c.commit()?;
         Ok(())
     }
 
@@ -422,12 +442,13 @@ impl Db {
 
     pub fn run_finish(&self, id: i64, outcome: Result<&Usage, &str>) -> Result<()> {
         let c = self.c();
+        // A subprocess waking up on a denied request mustn't overwrite the host's Stop.
         match outcome {
             Ok(u) => c.execute(
-                "UPDATE runs SET status='ok', ended_at=?2, model=?3, tokens_in=?4, tokens_out=?5, cost_usd=?6, cache_read=?7, estimated=?8, cache_write=?9 WHERE id=?1",
+                "UPDATE runs SET status='ok', ended_at=?2, model=?3, tokens_in=?4, tokens_out=?5, cost_usd=?6, cache_read=?7, estimated=?8, cache_write=?9 WHERE id=?1 AND status='running'",
                 params![id, now(), u.model, u.tokens_in, u.tokens_out, u.cost_usd, u.cache_read, u.estimated, u.cache_write],
             )?,
-            Err(e) => c.execute("UPDATE runs SET status='error', ended_at=?2, error=?3 WHERE id=?1", params![id, now(), e])?,
+            Err(e) => c.execute("UPDATE runs SET status='error', ended_at=?2, error=?3 WHERE id=?1 AND status='running'", params![id, now(), e])?,
         };
         // An approved plan only lasts for its run, and so does its hold on the computer and its files to send.
         c.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [format!("plan:{id}"), format!("outbox:{id}")])?;
