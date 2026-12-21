@@ -6,6 +6,7 @@ import { ask, tell, Empty, Icon, Segmented } from '../ui'
 import { useLeave } from './inbox'
 import { useLoad, HOUSEHOLD, Bots } from '../shared'
 import type { Bot, Kind, Skill } from '../types'
+import { dueOf, SaveTask } from './capture'
 
 type EntryRow = {
   id: number; kind: Kind; title: string; body: string; source: string; created_at: number
@@ -446,6 +447,10 @@ function MemoryCard({ r, versions, act, chatId, showKind }: { r: EntryRow; versi
             title={r.background ? 'Bring back: your bots keep this in mind again' : 'Move to background: out of mind, but found when a message needs it'}
             aria-label={`${r.background ? 'Bring back' : 'Move to background'} ${r.title}`}
             onClick={() => act(invoke('background', { chatId, id: r.id, on: !r.background }))}><Icon name="archive" size={14} /></button>
+          {r.kind === 'task' && <SaveTask compact className="btn btn-ghost btn-sm icon-btn" chatId={chatId} task={{
+            title: r.title, notes: r.body, ...(r.valid_until ? { due: dueOf(r.valid_until) } : {}),
+            source: { kind: 'memory', key: String(r.id), label: r.title, chat_id: chatId, ...(r.bot_id ? { bot_id: r.bot_id } : {}) },
+          }} />}
           <button className="btn btn-ghost btn-sm icon-btn" title="Correct" aria-label={`Correct ${r.title}`} onClick={() => setEditing(true)}><Icon name="pencil" size={14} /></button>
           <button className="btn btn-ghost btn-danger btn-sm icon-btn" title="Forget" aria-label={`Forget ${r.title}`} onClick={() => act(invoke('forget', { chatId, id: r.id }))}><Icon name="trash" size={14} /></button>
         </div>

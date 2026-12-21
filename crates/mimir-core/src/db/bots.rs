@@ -105,7 +105,10 @@ impl Db {
         let c = self.c();
         if b.id <= 0 {
             c.execute(
-                "INSERT INTO bots(name, persona, provider, model, base_url, tools, look, created_at, workdir, file_write) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                // Don't reuse a deleted member's id. Saved project answers still refer to that member.
+                "INSERT INTO bots(id, name, persona, provider, model, base_url, tools, look, created_at, workdir, file_write)
+                 SELECT max(coalesce(max(id), 0), coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key='last_deleted_bot'), 0)) + 1,
+                        ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10 FROM bots",
                 params![b.name.trim(), b.persona, b.provider, b.model.trim(), b.base_url.trim(), b.tools, b.look, now(), b.workdir, b.file_write],
             )?;
             return Ok(c.last_insert_rowid());
@@ -133,6 +136,11 @@ impl Db {
              DELETE FROM signals WHERE bot_id={id}; DELETE FROM cases WHERE bot_id={id}; DELETE FROM digest_items WHERE bot_id={id}; DELETE FROM cards WHERE bot_id={id}; DELETE FROM grants WHERE bot_id={id};
              DELETE FROM routines WHERE bot_id={id}; DELETE FROM sessions WHERE bot_id={id}; DELETE FROM conv_taint WHERE bot_id={id};
              DELETE FROM settings WHERE key LIKE 'seen:{id}:%' OR key LIKE 'private:{id}:%' OR key IN ('pause:{id}', 'fallback:{id}', 'fallback_spent:{id}', 'api_credits:{id}', 'hands_off:{id}');
+             INSERT INTO settings(key, value) SELECT 'last_deleted_bot', id FROM bots WHERE id={id}
+                ON CONFLICT(key) DO UPDATE SET value=max(CAST(value AS INTEGER), {id});
+             UPDATE tasks SET bot_id=NULL, updated_at=max(updated_at+1,unixepoch()) WHERE bot_id={id};
+             UPDATE projects SET members=(SELECT json_group_array(value) FROM json_each(members) WHERE value!={id}),
+                updated_at=max(updated_at+1,unixepoch()) WHERE EXISTS (SELECT 1 FROM json_each(members) WHERE value={id});
              DELETE FROM bots WHERE id={id};"
         ))?;
         self.wipe_free_space();
@@ -245,7 +253,7 @@ impl Db {
         let c = self.c();
         let mut out = serde_json::Map::new();
         out.insert("exported_at".into(), serde_json::json!(now()));
-        for table in ["entries", "messages", "meetings", "meeting_lines", "skills", "routines", "chats", "bots", "suggestions"] {
+        for table in ["entries", "messages", "meetings", "meeting_lines", "skills", "routines", "chats", "bots", "suggestions", "tasks", "projects", "project_replies"] {
             let mut st = c.prepare(&format!("SELECT * FROM {table}"))?;
             let cols: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
             let rows: Vec<serde_json::Value> = st

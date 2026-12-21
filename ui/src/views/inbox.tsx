@@ -7,6 +7,7 @@ import { ask, tell, Avatar, Empty, Icon, Row, Segmented } from '../ui'
 import { RUN_TITLE } from './activity'
 import { closeGoal } from './cards'
 import { FollowingView } from './following'
+import { goalTask, ownChat, SaveTask, titleOf } from './capture'
 import { toolLabel } from './settings'
 import { Bots, INCOGNITO } from '../shared'
 import { LoadingRows, StateLabel, type Tone } from '../foundation'
@@ -469,7 +470,7 @@ const reduceMotion = () => typeof matchMedia === 'function' && matchMedia('(pref
 /** Which tab a deep link opens, and the item in Needs you it points at (approval-<id>, run-<id>), if any. */
 function parseFocus(f?: string): { tab: InboxTab; item: string | null } {
   if (f === 'following' || f === 'finished') return { tab: f, item: null }
-  return { tab: 'needs', item: f && /^(approval|run)-\d+$/.test(f) ? f : null }
+  return { tab: 'needs', item: f && /^(approval|run|mail)-\d+$/.test(f) ? f : null }
 }
 
 /** How long a deep-linked item may take to arrive (the inbox polls) before it's said to be gone. */
@@ -477,6 +478,7 @@ const FIND_FOR_MS = 5000
 
 /** What a deep link that found nothing (or found it expired) says. */
 function staleWords(item: string, expired: boolean): string {
+  if (item.startsWith('mail-')) return 'This email is no longer waiting in your Inbox.'
   if (item.startsWith('approval-')) return expired
     ? 'That request ran out before anyone answered, so it wasn’t done. The bot can ask again.'
     : 'That request isn’t waiting any more: it was answered, here or in a chat app, or it ran out.'
@@ -625,6 +627,7 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
                     <button className="btn btn-sm btn-primary" onClick={() => closeGoal(g.chat_id, g).then(reload, e => tell(`Couldn't mark it done: ${e}`))}>It’s done</button>
                   </>}
                   {g.status === 'paused' && <button className="btn btn-sm" onClick={() => invoke('goal_status', { chatId: g.chat_id, status: 'active' }).then(reload, e => tell(`Couldn't let it go on: ${e}`))}>Go on</button>}
+                  {g.status !== 'paused' && ownChat(chats.find(c => c.chat_id === g.chat_id)) && <SaveTask task={goalTask(g)} />}
                   <button className="btn btn-sm btn-ghost" aria-label={`Open the chat for “${g.text}”`} onClick={() => openChat(g.chat_id, 'chat')}>Open the chat</button>
                 </div>
               </div>
@@ -636,7 +639,7 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
           <div className="group">{mail.map(m => {
             const b = botOf(m.bot_id)
             return (
-              <div key={m.id} className={'inbox-row' + (gone.leaving.has(m.id) ? ' leaving' : '')}>
+              <div key={m.id} {...anchor('mail-' + m.id)} className={'inbox-row' + (gone.leaving.has(m.id) ? ' leaving' : '') + marked('mail-' + m.id)}>
                 <Avatar id={b.id} name={b.name} size={28} still />
                 <div className="inbox-main">
                   <div className="inbox-title selectable">{m.from}: “{m.subject}”</div>
@@ -644,6 +647,10 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
                   <div className="inbox-desc">{b.name} didn’t answer it: it’s yours. In {m.account} · {ago(m.at)}</div>
                 </div>
                 <div className="row-ctl">
+                  {ownChat(chats.find(c => c.chat_id === m.chat_id)) && <SaveTask task={{
+                    title: titleOf(`Reply to ${m.from}: ${m.subject}`), notes: m.summary,
+                    source: { kind: 'email', key: String(m.id), label: `${m.from} · ${m.account}`, chat_id: m.chat_id, bot_id: m.bot_id },
+                  }} />}
                   <button className="btn btn-sm btn-ghost" onClick={() => openChat(m.chat_id, 'chat')}>Open the chat</button>
                   <button className="btn btn-sm btn-ghost" aria-label={`Done with ${m.from}’s reply`} onClick={() => dismiss('mail', m.id)}>Done</button>
                 </div>

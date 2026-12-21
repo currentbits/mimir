@@ -3,6 +3,7 @@ import { inDesktop, invoke, remoteServer } from '../api'
 import { ahead, fullDay, fullTime, IDLE, schedule, tok, untilText, usd } from '../format'
 import { ask, Avatar, Empty, Icon, Switch } from '../ui'
 import { RulePreview } from './whynow'
+import { dueOf, SaveTask, titleOf } from './capture'
 import { Menu, Paused, pausedText } from './chat'
 import { RUN_DOT, skillSlug, useLoad, Bots, when, RehearsalResult } from '../shared'
 import type { Run, Delivery, Bot, Skill, Routine, Rehearsed } from '../types'
@@ -479,6 +480,11 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
                     {rehearsal?.id === r.id && (rehearsal.r ? <RehearsalResult r={rehearsal.r} onClose={() => setRehearsal(null)} /> : <p className="hint">Rehearsing… it runs for real on what a real run would get (its meeting, the latest matching email, the watched page), but anything it would send or change is only described.</p>)}
                   </div>
                   <div className="routine-actions">
+                    {/* A reminder (a one-off at a set time, not a watch) can be a task too, due the day it comes. */}
+                    {r.once && !r.quiet && r.next_fire < IDLE && <SaveTask compact className="btn btn-ghost btn-sm icon-btn" chatId={chatId} task={{
+                      title: titleOf(r.prompt), notes: r.prompt, due: dueOf(r.next_fire),
+                      source: { kind: 'routine', key: String(r.id), label: `Reminder ${fullTime(r.next_fire)}`, chat_id: r.chat_id, bot_id: r.bot_id },
+                    }} />}
                     <Switch label={r.paused ? `Resume: ${when(r)}` : `Pause: ${when(r)}`} checked={!r.paused} onChange={on => update(r, { paused: !on }).catch(e => setErr(String(e)))} />
                     <button className="btn btn-sm run-now" disabled={runningId === r.id} title="Run it once now; the result goes to the chat"
                       onClick={() => { setRunningId(r.id); invoke<string>('run_routine', { chatId, id: r.id }).then(() => setErr(null), e => setErr(String(e))).finally(() => { setRunningId(null); rows.reload(); stats.reload() }) }}>

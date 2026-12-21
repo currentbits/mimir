@@ -65,6 +65,7 @@ TELEGRAM_BOT_TOKEN=123:abc mimir serve         # or one bot from the command lin
 | [Getting started](docs/getting-started.md) | Install, connect an AI account, first bot |
 | [What you can do with it](docs/examples.md) | Everyday jobs, step by step: briefings, inbox, calendar, watching pages, research |
 | [Connect email, calendar and search](docs/connect.md) | App passwords, calendar links, search keys, provider by provider |
+| [Tasks and projects](docs/tasks-and-projects.md) | Commitments, deadlines, project memory and team handoffs |
 | [Bots and chats](docs/bots-and-chats.md) | Bots, Telegram / Slack / Discord, quick ask, incognito, hand-offs |
 | [AI accounts](docs/ai-accounts.md) | Claude, ChatGPT, Grok, OpenRouter, local models, any API |
 | [Memory](docs/memory.md) | What bots remember, the tidy-up, files |

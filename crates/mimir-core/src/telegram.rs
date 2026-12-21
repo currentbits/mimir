@@ -256,6 +256,7 @@ impl Tg {
         // The "/" menu in Telegram shows these.
         let base = json!([
             {"command": "memory", "description": tr("What I remember about you")},
+            {"command": "tasks", "description": tr("Tasks added here")},
             {"command": "routines", "description": tr("What I do on a schedule")},
             {"command": "why", "description": tr("What my last reply used")},
             {"command": "new", "description": tr("Start a fresh conversation (memories kept)")},

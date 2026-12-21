@@ -28,6 +28,8 @@ mod settings;
 mod skills;
 mod suggestions;
 mod today;
+mod tasks;
+mod projects;
 
 pub use approvals::*;
 pub use bots::*;
@@ -45,6 +47,8 @@ pub use routines::*;
 pub use runs::*;
 pub use skills::*;
 pub use suggestions::*;
+pub use tasks::*;
+pub use projects::*;
 
 pub const TYPES: [&str; 3] = ["convention", "knowledge", "task"];
 
@@ -61,7 +65,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 20;
+pub(crate) const VERSION: i64 = 21;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -256,6 +260,10 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 20 {
         migrate_v20(c)?;
+    }
+    if v < 21 {
+        projects::migrate_projects(c)?;
+        tasks::migrate_tasks(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {
@@ -1775,9 +1783,15 @@ mod tests {
         assert_eq!(d.messages(5, 10).unwrap().iter().map(|m| m.bot_id).collect::<Vec<_>>(), vec![1, id]);
 
         d.routine_create(id, 5, "0 9 * * *", "x", false).unwrap();
+        let project = d.project_save(&serde_json::json!({"name":"Home", "members":[1,id]})).unwrap();
+        let todo = d.task_save(&serde_json::json!({"title":"Paint", "project_id":project.id, "bot_id":id})).unwrap();
         d.bot_delete(id).unwrap();
+        assert_eq!(d.project(project.id).unwrap().members, [1]);
+        assert_eq!(d.task(todo.id).unwrap().bot_id, None);
+        assert_eq!(d.export_all().unwrap()["tasks"][0]["title"], "Paint");
         assert!(d.routines(5).unwrap().is_empty(), "bot's routines go with it");
         assert!(d.bot_delete(1).is_err(), "keep at least one bot");
+        assert!(d.bot_save(&Bot { id: 0, ..r }).unwrap() > id, "a new bot must not inherit a past member’s identity");
     }
 
     #[test]

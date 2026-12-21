@@ -310,9 +310,9 @@ async fn claude(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str
         // Only WebSearch from the built-in set. Page fetches go through our web_fetch so they
         // taint the turn; side effects go through our policy-gated MCP tools.
         // (A WebSearch marks the run as having read outside content: see searched_web.)
-        .args(["--tools", if ctx.images.is_empty() { "WebSearch" } else { "WebSearch,Read" }])
+        .args(["--tools", if ctx.tools_off { "" } else if ctx.images.is_empty() { "WebSearch" } else { "WebSearch,Read" }])
         // With a photo attached, Read is allowed for Mimir's media folder only (nothing else on disk).
-        .args(["--allowedTools", &if ctx.images.is_empty() { "mcp__mimir,WebSearch".to_string() } else { format!("mcp__mimir,WebSearch,Read(/{}/**)", home.join("media").display()) }])
+        .args(["--allowedTools", &if ctx.tools_off { String::new() } else if ctx.images.is_empty() { "mcp__mimir,WebSearch".to_string() } else { format!("mcp__mimir,WebSearch,Read(/{}/**)", home.join("media").display()) }])
         // Our tools can legitimately take minutes (waiting on an approval, a handed-over task).
         .env("MCP_TOOL_TIMEOUT", (TURN_TIMEOUT.as_millis() as u64).to_string())
         // No fork subagents (on by default since 2.1.302): one process per turn, and the turn's usage is what it shows.
@@ -562,8 +562,13 @@ async fn grok_turn(ctx: &ToolCtx, home: &std::path::Path, model: Option<&str>, s
         // `--flag=value` so a message starting with "-" can't be read as a flag.
         _ => cmd.arg(format!("--prompt-json={}", Value::from(prompt.to_vec()))),
     };
+    if ctx.tools_off {
+        cmd.args(["--tools", ""]);
+    } else {
+        cmd.args(["--allow", "mcp__mimir", "--tools", &GROK_TOOLS.join(",")]);
+    }
     cmd.args(["--output-format", "streaming-messages-json", "--include-partial-messages"])
-        .args(["--permission-mode", "dontAsk", "--allow", "mcp__mimir", "--tools", &GROK_TOOLS.join(","), "--no-subagents", "--no-plan"])
+        .args(["--permission-mode", "dontAsk", "--no-subagents", "--no-plan"])
         .env("MIMIR_MCP_ARGS", serde_json::to_string(&ctx.mcp_args())?)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -590,7 +595,7 @@ async fn grok_turn(ctx: &ToolCtx, home: &std::path::Path, model: Option<&str>, s
         let (mut result, mut checked) = (None, false);
         while let Some(line) = lines.next_line().await? {
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-            grok_tools_checked(&mut checked, &v)?;
+            grok_tools_checked(&mut checked, &v, ctx.tools_off)?;
             match v["type"].as_str() {
                 Some("result") => result = Some(v),
                 // The plan's usage windows (5-hour, weekly): shown with routines, and when a limit resets.
@@ -651,12 +656,12 @@ fn grok_at_least(version: &str, min: &[u32]) -> bool {
 /// Fail closed on grok's toolset, one stream line at a time: grok offers every tool it has (shell, files) when it
 /// can't read --tools, and says which it offers in its init line. Nothing the model does may come before an init
 /// that lists only ours; an init without a tool list means grok's output changed, and that stops the run too.
-fn grok_tools_checked(checked: &mut bool, v: &Value) -> Result<()> {
+fn grok_tools_checked(checked: &mut bool, v: &Value, tools_off: bool) -> Result<()> {
     let changed = || anyhow!("grok's output has changed (no list of its tools), so the message wasn't run. Update Mimir, or use another AI account");
     match v["type"].as_str() {
         Some("system") if v["subtype"] == "init" => {
             let tools = v["tools"].as_array().ok_or_else(changed)?;
-            let extra: Vec<&str> = tools.iter().map(|t| t.as_str().unwrap_or("?")).filter(|t| !GROK_TOOLS.contains(t) && !t.starts_with("mcp__")).collect();
+            let extra: Vec<&str> = tools.iter().map(|t| t.as_str().unwrap_or("?")).filter(|t| tools_off || !GROK_TOOLS.contains(t) && !t.starts_with("mcp__")).collect();
             if !extra.is_empty() {
                 bail!("grok offered tools Mimir didn't allow ({}), so the message wasn't run", extra.join(", "));
             }
@@ -1151,7 +1156,7 @@ async fn codex(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str,
         // Cached, not live: live search also opens any address (open_page) from OpenAI's servers, out of leaks_out's
         // sight, so a URL could carry data out. Cached answers those with a cache miss; fresh pages go through web_fetch.
         // Off after outside content, which could be asking for exactly that.
-        format!("web_search={:?}", if ctx.is_tainted() { "disabled" } else { "cached" }),
+        format!("web_search={:?}", if ctx.tools_off || ctx.is_tainted() { "disabled" } else { "cached" }),
         // A JSON string is also a valid TOML string (Windows backslashes included).
         format!("model_instructions_file={}", serde_json::to_string(&instructions.0)?),
     ] {
@@ -1513,12 +1518,16 @@ mod tests {
     fn grok_runs_only_after_an_init_listing_our_tools() {
         let run = |lines: &[serde_json::Value]| {
             let mut checked = false;
-            lines.iter().try_for_each(|v| super::grok_tools_checked(&mut checked, v)).map_err(|e| e.to_string())
+            lines.iter().try_for_each(|v| super::grok_tools_checked(&mut checked, v, false)).map_err(|e| e.to_string())
         };
         let init = |tools: serde_json::Value| serde_json::json!({"type": "system", "subtype": "init", "tools": tools});
         let text = serde_json::json!({"type": "stream_event", "event": {"type": "content_block_delta"}});
         let reply = serde_json::json!({"type": "assistant", "message": {"content": []}});
         let result = serde_json::json!({"type": "result", "is_error": false});
+        assert!(super::grok_tools_checked(&mut false, &init(serde_json::json!([])), true).is_ok());
+        for tool in ["web_search", "mcp__mimir__memory_search"] {
+            assert!(super::grok_tools_checked(&mut false, &init(serde_json::json!([tool])), true).is_err());
+        }
         // A good init, and a signed-out one (grok lists no tools, then reports the error).
         assert!(run(&[init(serde_json::json!(["search_tool", "use_tool", "web_search"])), text.clone(), reply.clone(), result.clone()]).is_ok());
         assert!(run(&[init(serde_json::json!([])), result.clone()]).is_ok());

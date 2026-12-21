@@ -17,7 +17,26 @@ pub(crate) struct Today {
     since: i64,
 }
 
+#[derive(Serialize)]
+pub(crate) struct DueTask {
+    id: i64,
+    title: String,
+    due: String,
+    bot_id: Option<i64>,
+}
+
 impl Db {
+    /// The home page never needs notes, source data or completed tasks.
+    pub(crate) fn tasks_due(&self, day: &str) -> Result<Vec<DueTask>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT id, title, due, bot_id FROM tasks WHERE status!='done' AND due!='' AND due<=?1
+             ORDER BY due, title COLLATE NOCASE, id",
+        )?;
+        Ok(st.query_map([day], |r| Ok(DueTask { id: r.get(0)?, title: r.get(1)?, due: r.get(2)?, bot_id: r.get(3)? }))?.collect::<Result<_, _>>()?)
+    }
+
+
     pub(crate) fn today(&self, since: Option<i64>, until: Option<i64>) -> Result<Today> {
         let t = now();
         // Midnight on the viewer's device can differ from midnight on a self-hosted server.

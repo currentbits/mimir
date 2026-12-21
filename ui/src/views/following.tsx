@@ -8,6 +8,7 @@ import { Avatar, Empty, Icon, tell } from '../ui'
 import { Bots, useLoad } from '../shared'
 import { LoadingRows, StateLabel } from '../foundation'
 import type { Goal, Routine, Tab } from '../types'
+import { goalTask, SaveTask } from './capture'
 
 type Next = { at: number; routine_id: number; text: string; followup: boolean }
 type Last = { at: number; line: string }
@@ -119,7 +120,7 @@ export function FollowingView({ tab, openChat }: { tab: 'following' | 'finished'
                   <div className={'inbox-desc' + (f.waiting_on === 'you' ? ' waiting-you' : '')}>{b.name} · {standing(f)}</div>
                   {f.last.line && <div className="inbox-desc">Last: {cut(f.last.line, 140)} · {ago(f.last.at)}</div>}
                 </div>
-                <div className="row-ctl">{timelineBtn(g.chat_id)}<button className="btn btn-sm btn-ghost" aria-label={`Open the chat for “${cut(g.text, 60)}”`} onClick={() => openChat(g.chat_id, 'chat')}>Open the chat</button></div>
+                <div className="row-ctl">{timelineBtn(g.chat_id)}{(g.status === 'blocked' || g.status === 'review' || f.waiting_on === 'you') && <SaveTask chatId={g.chat_id} task={goalTask(g)} />}<button className="btn btn-sm btn-ghost" aria-label={`Open the chat for “${cut(g.text, 60)}”`} onClick={() => openChat(g.chat_id, 'chat')}>Open the chat</button></div>
               </div>
               {timeline(g.chat_id)}
             </div>

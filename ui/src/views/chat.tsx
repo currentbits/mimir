@@ -13,6 +13,7 @@ import { failure } from './inbox'
 import { Editor } from './memory'
 import { useLoad, Bots, skillSlug, when, INCOGNITO, LOCAL, CHANNEL } from '../shared'
 import type { Kind, Run, Skill, Routine, Chat, Bot, Busy } from '../types'
+import { SaveTask, titleOf } from './capture'
 
 type Action = { tool: string; summary: string; decision: string; ok: boolean; result?: string }
 
@@ -303,8 +304,9 @@ export function Menu({ at, name, items, onClose }: { at: { x: number; y: number 
   )
 }
 
-export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top }: {
+export function ChatView({ chat, message, bots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top }: {
   chat: Chat; bots: Bot[]; onTurn: () => void; incognito?: boolean; setIncognito?: (on: boolean) => void; openBot?: (id: number) => void
+  message?: { ref: number; ts?: number; n: number }
   // The floating header's content (who you're talking to, the chat's sections); the chat adds its search to it.
   top?: ReactNode
   openSettings?: (find: string) => void
@@ -462,6 +464,22 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
   }
   useLayoutEffect(goTo, [log.data]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Follow a task back to its message. After clearing a chat, SQLite can reuse a message id.
+  const opened = useRef<number | null>(null)
+  useEffect(() => {
+    if (!message || !log.data || incognito || opened.current === message.n) return
+    const saved = log.data.find(m => m.id === message.ref)
+    if (!saved && log.data[0]?.id > message.ref && from.current !== message.ref) {
+      from.current = message.ref
+      setEarlier(true)
+      void log.reload()
+      return
+    }
+    opened.current = message.n
+    if (saved?.ts === message.ts && saved) jump(saved.id)
+    else void tell('The original message is no longer in this chat.')
+  }, [message, log.data, incognito]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const shown = useRef(0)
   useLayoutEffect(() => {
     if (atBottom.current || pending) toEnd()
@@ -595,7 +613,16 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
         <span>Task from {handed[1]} — {handed[2]}</span>
       </div>
     )
-    if (m.role === 'user') return <div id={`m${m.id}`} className={'msg-user' + anim(m)} title={fullTime(m.ts)} style={{ '--pig': pigment(m.bot_id) } as React.CSSProperties}><Said text={m.content} /></div>
+    const capture = (text: string, label: string) => !incognito && <SaveTask compact chatId={chat.chat_id} task={{
+      title: titleOf(text), notes: text,
+      source: { kind: 'message', key: `${m.id}:${m.ts}`, label, chat_id: chat.chat_id, bot_id: m.bot_id, ...(m.run_id ? { run_id: m.run_id } : {}) },
+    }} />
+    if (m.role === 'user') return (
+      <div id={`m${m.id}`} className={'msg-user' + anim(m)} title={fullTime(m.ts)} style={{ '--pig': pigment(m.bot_id) } as React.CSSProperties}>
+        <Said text={m.content} />
+        {capture(m.content.split('\n\n[Attached:')[0], 'Your message')}
+      </div>
+    )
     const b = botOf(m.bot_id)
     const [text, files] = splitSent(m.content)
     return (
@@ -608,6 +635,7 @@ export function ChatView({ chat, bots, onTurn, incognito = false, setIncognito, 
               <div className="msg-bubble msg-body" title={cont ? fullTime(m.ts) : undefined}><Markdown text={text} /></div>
               <span className="msg-tools">
                 {local && !incognito && !working && (!only || m.bot_id === botId) && <button type="button" className="msg-copy" onClick={() => branchFrom(m)} aria-label="Branch from here" title="Branch from here: a new conversation that picks up from this message"><Icon name="branch" size={13} /></button>}
+                {capture(text, chat.title ? `${b.name} in ${chat.title}` : b.name)}
                 <CopyButton text={text} />
               </span>
             </div>

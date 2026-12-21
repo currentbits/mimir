@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { copyText, invoke, keystore, localInvoke, platform } from '../api'
+import { copyText, inDesktop, invoke, keystore, localInvoke, platform, remoteServer } from '../api'
+import { SaveTask } from './capture'
 import { Markdown } from '../markdown'
 import { ask, askText, tell, Icon, Switch } from '../ui'
 import { useLoad, LOCAL } from '../shared'
@@ -25,12 +26,14 @@ const transcriptText = (lines: MeetingLine[], start: number, names: Record<strin
   lines.map(l => `[${mmss(Math.max(0, l.ts - start))}] ${l.who === 'you' ? 'Me' : speaker(l.who, names)}: ${l.text}`).join('\n')
 
 /** Meetings and calls, transcribed on this computer: your microphone is "you", the computer's sound is the others. */
-export function MeetingsView({ bots, onSent }: { bots: Bot[]; onSent: (bot: number) => void }) {
+export function MeetingsView({ bots, onSent, initialMeeting }: { bots: Bot[]; onSent: (bot: number) => void; initialMeeting?: number }) {
   const [st, setSt] = useState<MeetingStatus | null>(null)
   const [engine, setEngine] = useState<{ engine: string | null; model: string; model_ready: boolean } | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [open, setOpen] = useState<number | null>(null)
+  const [open, setOpen] = useState<number | null>(initialMeeting ?? null)
+  // Opened on a meeting (from a task's source): that one stays open, not the one that just ended.
+  const asked = useRef(initialMeeting)
   const [offer, setOffer] = useState<boolean | null>(null)
   // The calendar's private iCal link: '' (none), 'linked', or the text being pasted.
   const [cal, setCal] = useState('')
@@ -57,7 +60,7 @@ export function MeetingsView({ bots, onSent }: { bots: Bot[]; onSent: (bot: numb
     const poll = () => localInvoke<MeetingStatus>('meeting', { action: 'status' }).then(s => {
       if (!live) return
       // Opened from the tray's "Stop transcribing": show the meeting that just ended.
-      if (first && !s.recording && s.meeting_id) setOpen(s.meeting_id)
+      if (first && !s.recording && s.meeting_id && !asked.current) setOpen(s.meeting_id)
       first = false; setSt(s); tick(n => n + 1)
     }, () => {}).finally(() => { if (live) setTimeout(poll, 1200) })
     poll()
@@ -296,6 +299,13 @@ function Commitments({ m, items, bot, bots, onChange }: { m: MeetingRow; items: 
   }
   const botName = (id: number | null) => bots.find(b => b.id === id)?.name ?? 'your bot'
   const open = items.filter(c => !c.chose).length
+  // Meetings live on this computer; tasks live where the app is connected. Connected to a server, they stay apart.
+  const tasksHere = inDesktop && !remoteServer()
+  const saveTask = (c: Commitment) => tasksHere && <SaveTask disabled={busy === c.key} task={{
+    title: c.text,
+    notes: `${c.mine ? 'You' : c.who || 'Someone'} promised this in “${meetingTitle(m)}” (${new Date(m.started_at * 1000).toLocaleDateString()}).`,
+    source: { kind: 'meeting', key: `${m.id}:${c.key}`, label: meetingTitle(m), ...(c.bot_id ? { bot_id: c.bot_id } : {}) },
+  }} />
   return (
     <section className="commitments">
       <div className="commitments-head"><strong>What was promised</strong><span className="hint">{open ? `${open} to sort` : 'All sorted'}</span></div>
@@ -310,10 +320,12 @@ function Commitments({ m, items, bot, bots, onChange }: { m: MeetingRow; items: 
               : c.chose === 'mine' ? `${botName(c.bot_id)} reminds you${made[c.key] ? ` ${when(made[c.key])}` : ''}`
               : `${botName(c.bot_id)} checks on it${made[c.key] ? ` ${when(made[c.key])}` : ''}`}</span>
             <button className="btn btn-ghost btn-sm" disabled={busy === c.key} onClick={() => undo(c)}>Undo</button>
+            {saveTask(c)}
           </div> : <div className="commitment-ctl">
             <button className={'btn btn-sm ' + (c.mine ? 'btn-primary' : 'btn-ghost')} disabled={!!busy} title="A reminder for you, tomorrow at 9:00" onClick={() => track(c, 'mine')}>Track mine</button>
             <button className={'btn btn-sm ' + (!c.mine && c.who ? 'btn-primary' : 'btn-ghost')} disabled={!!busy} title="The bot checks whether it was done, in 3 days, and offers a nudge you can send" onClick={() => track(c, 'theirs')}>Wait for them</button>
             <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => track(c, 'ignore')}>Ignore</button>
+            {saveTask(c)}
           </div>}
         </div>
       ))}

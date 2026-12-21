@@ -1901,6 +1901,23 @@ impl Host {
                 ok(hits.into_iter().filter(|h| bot.is_none_or(|b| h.bot_id == b)).take(30)
                     .map(|h| json!({"id": h.id, "ts": h.ts, "bot_id": h.bot_id, "role": h.role, "excerpt": h.excerpt})).collect::<Vec<_>>())
             }
+            // Owner workspaces. These commands are only exposed through the app/admin API.
+            "tasks" => ok(self.db.tasks()?),
+            "tasks_due" => ok(self.db.tasks_due(&arg::<String>(a, "day")?)?),
+            "task_save" => ok(self.db.task_save(&a["task"])?),
+            "task_delete" => {
+                self.db.task_delete(arg(a, "id")?)?;
+                ok(())
+            }
+            "projects" => ok(self.db.projects()?),
+            "project_save" => ok(self.db.project_save(&a["project"])?),
+            "project_history" => ok(self.db.project_history(arg(a, "id")?)?),
+            "project_ask" => {
+                let (id, bot, parent) = (arg(a, "id")?, arg(a, "bot_id")?, arg(a, "parent_id")?);
+                let prompt: String = arg(a, "prompt")?;
+                let revision = arg(a, "updated_at")?;
+                ok(boxed(|| self.db.project_ask(id, bot, &prompt, parent, revision)).await?)
+            }
             "today" => ok(self.db.today(arg(a, "since")?, arg(a, "until")?)?),
             "runs" => ok(self.db.activity(arg(a, "chat_id")?, arg(a, "run_id")?)?),
             // Last 30 days for one chat.

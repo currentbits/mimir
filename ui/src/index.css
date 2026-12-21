@@ -416,6 +416,8 @@ button.chat-pill:active { transform: translateX(-50%) scale(0.97); }
 }
 @media (prefers-color-scheme: dark) { .msg-user { background: color-mix(in oklab, var(--pig, var(--text-3)) 34%, var(--bg)); } }
 .msg-user a { color: inherit; }
+.msg-user:has(> .msg-copy) { position: relative; }
+.msg-user > .msg-copy { position: absolute; right: calc(100% + 4px); bottom: 2px; }
 .msg-bot { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; }
 /* The same bot again, straight after: one face and name for the run, bubbles stacked close. */
 .msg-bot.cont { margin-top: -11px; }
@@ -559,7 +561,7 @@ button.chat-pill:active { transform: translateX(-50%) scale(0.97); }
 .composer .send.stop .stop-square { width: 10px; height: 10px; border-radius: 2.5px; background: var(--bg); }
 .day-sep { display: flex; justify-content: center; margin: 8px 0 -2px; font-size: 11px; font-weight: 500; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .msg-copy { width: 24px; height: 22px; border: 0; border-radius: 6px; background: none; color: var(--text-3); display: grid; place-items: center; opacity: 0; transform: scale(0.9); transition: opacity 160ms ease, transform 300ms var(--spring), background-color 120ms ease, color 120ms ease; }
-.msg-bot:hover .msg-copy, .msg-copy:focus-visible, .msg-copy.done { opacity: 1; transform: none; }
+.msg-user:hover .msg-copy, .msg-bot:hover .msg-copy, .msg-copy:focus-visible, .msg-copy.done { opacity: 1; transform: none; }
 .msg-copy:hover { background: var(--hover); color: var(--text); }
 .msg-copy + .msg-copy { margin-left: 0; }
 .msg-copy:active { transform: scale(0.9); }
