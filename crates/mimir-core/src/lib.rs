@@ -255,8 +255,9 @@ pub enum Trigger<'a> {
 
 /// One agent turn: bootstrap + recall → provider (with tools) → log.
 /// Every turn is recorded in the run log (status, model, tokens, cost, tool calls).
-pub async fn turn(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) -> Result<String> {
-    turn_run(provider, ctx, trigger).await.map(|(_, reply)| reply)
+/// Keep the provider and tool futures out of the layout of callers such as the CLI's command dispatcher.
+pub fn turn<'a>(provider: &'a Provider, ctx: &'a ToolCtx, trigger: Trigger<'a>) -> futures_util::future::BoxFuture<'a, Result<String>> {
+    Box::pin(async move { turn_run(provider, ctx, trigger).await.map(|(_, reply)| reply) })
 }
 
 /// Rehearsals use the id returned with their reply to find the steps even when another runs alongside.
