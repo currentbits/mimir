@@ -107,17 +107,44 @@ pub const IDLE: i64 = 4_102_444_800;
 /// Accepts standard 5-field cron ("0 8 * * Mon-Fri") or the cron crate's 6/7-field form. A calendar trigger
 /// ("calendar:60:outside") waits (IDLE) until the scheduler reads the calendar.
 pub fn next_fire(expr: &str, after: i64) -> Result<i64> {
+    next_fire_in(expr, after, &Local)
+}
+
+/// `next_fire` on the wall clock of `tz`, always after `after`. The schedule is read on the wall clock and each time
+/// it names is placed in `tz`: on the night the clocks go back a time that comes twice is the first one still ahead
+/// (so a 02:15 run happens once, and a run in the repeated hour never lands before the one it follows); on the night
+/// they go forward a time that doesn't exist runs at the first minute that does, instead of being skipped.
+// ponytail: an every-15-minutes check runs through the first pass of the repeated hour, not again through the second
+pub fn next_fire_in<Z: TimeZone>(expr: &str, after: i64, tz: &Z) -> Result<i64> {
     if crate::calendar::trigger(expr)?.is_some() || crate::events::on(expr)?.is_some() {
         return Ok(IDLE);
     }
     let expr = expr.trim();
     let full = if expr.split_whitespace().count() == 5 { format!("0 {expr}") } else { expr.to_string() };
     let schedule = cron::Schedule::from_str(&full).map_err(|e| anyhow::anyhow!("bad cron '{expr}': {e}"))?;
-    let after = Local.timestamp_opt(after, 0).single().unwrap_or_else(Local::now);
-    match schedule.after(&after).next() {
-        Some(t) => Ok(t.timestamp()),
-        None => bail!("cron '{expr}' never fires"),
+    let after = tz.timestamp_opt(after, 0).single().map_or_else(now, |d| d.timestamp());
+    let wall = tz.timestamp_opt(after, 0).single().map(|d| d.naive_local()).context("time out of range")?;
+    // The wall clock, with UTC standing in for "no zone": cron then steps through wall times only.
+    for t in schedule.after(&chrono::Utc.from_utc_datetime(&wall)) {
+        let wall = t.naive_utc();
+        let at = match tz.from_local_datetime(&wall) {
+            chrono::LocalResult::Single(d) => Some(d.timestamp()),
+            chrono::LocalResult::Ambiguous(a, b) => [a.timestamp(), b.timestamp()].into_iter().find(|&x| x > after),
+            chrono::LocalResult::None => (1..=24 * 60).find_map(|m| tz.from_local_datetime(&(wall + chrono::Duration::minutes(m))).earliest()).map(|d| d.timestamp()),
+        };
+        if let Some(at) = at.filter(|&x| x > after) {
+            return Ok(at);
+        }
     }
+    bail!("cron '{expr}' never fires")
+}
+
+/// Two schedules start a routine the same way: the same event rule or calendar trigger (however it's spaced), or the
+/// same cron.
+fn same_trigger(a: &str, b: &str) -> Result<bool> {
+    let (ea, eb) = (crate::events::on(a).unwrap_or(None), crate::events::on(b)?);
+    let (ca, cb) = (crate::calendar::trigger(a).unwrap_or(None), crate::calendar::trigger(b)?);
+    Ok(if ea.is_some() || eb.is_some() { ea == eb } else if ca.is_some() || cb.is_some() { ca == cb } else { a.trim() == b.trim() })
 }
 
 /// The next clock times, as the scheduler sees them. Event triggers have no predictable times.
@@ -176,8 +203,19 @@ pub type DigestItem = (i64, i64, Option<i64>, String, bool);
 /// A new routine starts with nothing from a deleted one that had its id (one that never ran gives its id out again):
 /// no sensitive mark, whichever way that one went (a one-off done, its bot deleted).
 fn fresh_id(c: &rusqlite::Connection, id: i64) -> Result<()> {
-    c.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [crate::tools::routine_private_key(id), crate::tools::drift_key(id)])?;
+    c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)", [crate::tools::routine_private_key(id), crate::tools::drift_key(id), running_key(id), slot_key(id)])?;
     Ok(())
+}
+
+/// A routine's run that has started its AI turn and isn't over: what it was told of what came (the newest event's id,
+/// 0 for none). Still there on a later pass, the run was cut off (a crash, or the bot restarted mid-run).
+fn running_key(id: i64) -> String {
+    format!("routine-running:{id}")
+}
+
+/// The calendar event (its start) a calendar routine's run is for, kept while it's tried again.
+fn slot_key(id: i64) -> String {
+    format!("routine-slot:{id}")
 }
 const NEW_ID: &str = "(SELECT max(coalesce((SELECT max(id) FROM routines), 0), coalesce((SELECT max(routine_id) FROM runs), 0)) + 1)";
 
@@ -274,11 +312,14 @@ impl Db {
             at
         } else {
             let next = next_fire(cron, now())?;
-            self.calendar_private(chat, cron)?;
+            self.check_trigger_chat(chat, cron)?;
             next
         };
         let once = at.is_some() || (first_only && crate::events::on(cron)?.is_some());
         options.validate(once)?;
+        if let Some(w) = &options.watch {
+            crate::watch::allowed(self, chat, w)?;
+        }
         let ends = options.ends.unwrap_or(0);
         if ends > 0 && next < IDLE && next > ends {
             bail!("on that schedule it wouldn't run again before it ends; move or clear its end too");
@@ -355,11 +396,81 @@ impl Db {
         for r in self.routines_where("bot_id = ?1 AND ends > 0 AND ends + ?3 <= ?2", params![bot, t, MISSED_AFTER])? {
             self.routine_delete(r.chat_id, r.id)?;
         }
-        // A paused or finished goal's routines wait with it.
+        self.cut_off(bot)?;
+        // A paused or finished goal's routines wait with it. An event routine waiting (IDLE) with something queued is due
+        // too: what came while it was paused, or before an edit, isn't left until the next event.
         self.routines_where(
-            "bot_id = ?1 AND next_fire <= ?2 AND paused = 0 AND (ends = 0 OR next_fire <= ends) AND (goal_id IS NULL OR goal_id IN (SELECT id FROM goals WHERE status IN ('active','blocked','review')))",
-            [bot, t],
+            "bot_id = ?1 AND (next_fire <= ?2 OR (next_fire >= ?3 AND EXISTS (SELECT 1 FROM routine_events e WHERE e.routine_id = routines.id)))
+             AND paused = 0 AND (ends = 0 OR (next_fire < ?3 AND next_fire <= ends) OR (next_fire >= ?3 AND ?2 <= ends)) AND (goal_id IS NULL OR goal_id IN (SELECT id FROM goals WHERE status IN ('active','blocked','review')))",
+            [bot, t, IDLE],
         )
+    }
+
+    /// Runs of this bot's routines that were cut off mid-run (a crash, or the bot restarted): they may have done part of
+    /// it already (sent an email), so none is run again on its own on what it was told. A one-off or a first-match event
+    /// routine waits in Needs you with what came, until the person says run it again; a repeating event routine lets go of
+    /// what that run saw (the run log has it, as interrupted) and goes on with what comes next.
+    fn cut_off(&self, bot: i64) -> Result<()> {
+        let cut: Vec<(String, i64, i64)> = {
+            let c = self.c();
+            let mut st = c.prepare(
+                "SELECT s.key, coalesce(r.id, 0), coalesce(r.bot_id, ?1) FROM settings s LEFT JOIN routines r ON s.key = 'routine-running:' || r.id
+                 WHERE s.key LIKE 'routine-running:%'",
+            )?;
+            st.query_map([bot], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)))?.collect::<Result<_, _>>()?
+        };
+        for (key, id, _) in cut.into_iter().filter(|c| c.2 == bot) {
+            let upto: i64 = self.setting(&key)?.and_then(|v| v.parse().ok()).unwrap_or(0);
+            if let Some(r) = self.routine(id)? {
+                let hold = format!("hold:routine:{id}");
+                if r.once {
+                    self.c().execute("UPDATE routines SET next_fire=?2 WHERE id=?1", params![id, IDLE])?;
+                    if self.hold(&hold)?.is_none() {
+                        self.hold_set(&hold, &Hold { until: IDLE, why: "it was interrupted, and may have done part of this already".into(), waive: None })?;
+                    }
+                } else {
+                    self.routine_events_clear(id, upto)?;
+                    self.c().execute("UPDATE routines SET retries=0 WHERE id=?1", [id])?;
+                }
+            }
+            self.c().execute("DELETE FROM settings WHERE key=?1", [&key])?;
+        }
+        Ok(())
+    }
+
+    /// A run is about to start its AI turn, told what came up to event `upto` (0: none). Cleared when the run is over,
+    /// done or to be tried again (routine_done, routine_retry); still there later, the run was cut off (`cut_off`).
+    pub fn routine_running(&self, r: &Routine, upto: i64) -> Result<()> {
+        self.set_setting(&running_key(r.id), &upto.to_string())
+    }
+
+    /// The start of the calendar event a run of calendar routine `r` is for: its slot on a first try (the event it was
+    /// timed off), and on a try again the one its first try was for, not one that happens to be on the calendar a lead
+    /// time after the retry. Read only: the rehearsal can ask too.
+    pub fn routine_slot(&self, r: &Routine, before: i64) -> Result<i64> {
+        if r.retries > 0
+            && let Some(start) = self.setting(&slot_key(r.id))?.and_then(|v| v.parse().ok())
+        {
+            return Ok(start);
+        }
+        Ok(r.next_fire + before)
+    }
+
+    /// Keep which event a calendar routine's run is for, while it's tried again.
+    pub fn routine_set_slot(&self, id: i64, start: i64) -> Result<()> {
+        self.set_setting(&slot_key(id), &start.to_string())
+    }
+
+    /// A calendar routine's brief that can't happen any more (its meeting has started, or the calendar couldn't be read
+    /// in time): a `missed` row in the run log, so its history and Needs you show it.
+    pub fn routine_missed_brief(&self, r: &Routine, now: i64, what: &str) -> Result<i64> {
+        let c = self.c();
+        c.execute(
+            "INSERT INTO runs(bot_id, chat_id, trigger, routine_id, provider, status, error, started_at, ended_at)
+             VALUES (?1, ?2, 'routine', ?3, '', 'missed', ?4, ?5, ?5)",
+            params![r.bot_id, r.chat_id, r.id, what, now],
+        )?;
+        Ok(c.last_insert_rowid())
     }
 
     /// Edit, pause or resume. The next run is worked out from now, so resuming doesn't fire missed slots.
@@ -377,41 +488,72 @@ impl Db {
         }
         let Some(r) = self.routine(id)?.filter(|r| r.chat_id == chat) else { return Ok(false) };
         options.validate(r.once)?;
+        if let Some(w) = &options.watch {
+            crate::watch::allowed(self, chat, w)?;
+        }
         // A one-off keeps its time, including a failed one waiting for an explicit retry.
         let (cron, next) = if r.once {
             (r.cron.as_str(), None)
         } else {
-            self.calendar_private(chat, cron)?;
+            self.check_trigger_chat(chat, cron)?;
             (cron.trim(), Some(next_fire(cron, now())?))
         };
+        // The same trigger: an event or calendar routine keeps what came and a try again's time (a prompt edit, a pause
+        // or resume). Another trigger starts over: what came was for the old one, and its tries don't count.
+        let same = same_trigger(&r.cron, cron)?;
+        let waits = crate::events::on(cron)?.is_some() || crate::calendar::trigger(cron)?.is_some();
+        let next = next.filter(|_| !(same && waits && r.retries > 0));
         let ends = options.ends.unwrap_or(r.ends);
         if !paused && ends > 0 && next.is_some_and(|t| t < IDLE && t > ends) {
             bail!("on that schedule it wouldn't run again before it ends; move or clear its end too");
         }
-        Ok(self.c().execute(
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let done = tx.execute(
             "UPDATE routines SET cron=?3, prompt=?4, quiet=?5, paused=?6, next_fire=coalesce(?7,next_fire), ends=?8,
              delivery=coalesce(?9,delivery), watch=coalesce(?10,watch), urgent=coalesce(?11,urgent), only_when=coalesce(?12,only_when),
              watch_seen=CASE WHEN watch != ?10 THEN NULL ELSE watch_seen END,
              watch_noise=CASE WHEN watch != ?10 THEN '' ELSE watch_noise END WHERE id=?1 AND chat_id=?2",
             params![id, chat, cron, prompt.trim(), quiet, paused, next, ends, options.delivery, options.watch, options.urgent, options.only_when],
-        )? > 0)
+        )? > 0;
+        if done && !same {
+            tx.execute("DELETE FROM routine_events WHERE routine_id=?1", [id])?;
+            tx.execute("UPDATE routines SET retries=0 WHERE id=?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(done)
     }
 
     /// Your calendar is private: a routine timed off it (each run is told the event) only in a chat with you alone.
     /// So is your mail, for a routine started by it.
-    fn calendar_private(&self, chat: i64, cron: &str) -> Result<()> {
-        if crate::calendar::trigger(cron)?.is_some() && !self.chat_private(chat) {
-            bail!("a routine timed off your calendar can only be in a private chat");
+    /// Pairing or guest status can change after an event was queued. Check before reading it, too.
+    pub(crate) fn check_trigger_chat(&self, chat: i64, cron: &str) -> Result<()> {
+        let source = if crate::calendar::trigger(cron)?.is_some() {
+            "calendar events"
+        } else {
+            match crate::events::on(cron)? {
+                Some(crate::events::On::Mail(_)) => "your email",
+                Some(crate::events::On::Slack(_)) => "Slack messages",
+                _ => return Ok(()),
+            }
+        };
+        if !self.chat_private(chat) || self.chat_guest(chat) {
+            bail!("a routine started by {source} can only be in your own private chat");
         }
-        if matches!(crate::events::on(cron)?, Some(crate::events::On::Mail(_))) && (!self.chat_private(chat) || self.chat_guest(chat)) {
-            bail!("a routine started by your email can only be in your own private chat");
-        }
+        Ok(())
+    }
+
+    /// Stop a private trigger in a chat that changed hands, without writing any of the event there.
+    pub(crate) fn pause_private_trigger(&self, r: &Routine) -> Result<()> {
+        self.c().execute("UPDATE routines SET paused=1 WHERE id=?1 AND chat_id=?2 AND cron=?3", params![r.id, r.chat_id, r.cron])?;
         Ok(())
     }
 
     /// A bot's routines started by an event of this kind ("mail:%"), not paused.
     pub fn routines_on(&self, bot: i64, like: &str) -> Result<Vec<Routine>> {
-        self.routines_where("bot_id = ?1 AND cron LIKE ?2 AND paused = 0", params![bot, like])
+        let mut routines = self.routines_where("bot_id = ?1 AND cron LIKE ?2 AND paused = 0", params![bot, like])?;
+        routines.retain(|r| self.check_trigger_chat(r.chat_id, &r.cron).is_ok());
+        Ok(routines)
     }
 
     /// An event routine ends after its first run that worked ("tell me when X arrives"), like a one-off.
@@ -492,9 +634,10 @@ impl Db {
         Ok(self.c().execute("UPDATE routines SET only_when=?3 WHERE id=?1 AND chat_id=?2", params![id, chat, rule])? > 0)
     }
 
-    /// What a quiet check watches ("" for nothing, a page's address, or "mail"). A new target starts from a fresh look.
+    /// What a quiet check watches ("" for nothing, a page's address, or "mail": only in your own private chat). A new
+    /// target starts from a fresh look.
     pub fn routine_set_watch(&self, chat: i64, id: i64, watch: &str) -> Result<bool> {
-        crate::watch::valid(watch)?;
+        crate::watch::allowed(self, chat, watch)?;
         Ok(self.c().execute("UPDATE routines SET watch=?3, watch_seen=NULL, watch_noise='' WHERE id=?1 AND chat_id=?2 AND watch != ?3", params![id, chat, watch.trim()])? > 0)
     }
 
@@ -541,14 +684,17 @@ impl Db {
     /// After a failure that may pass: run again at `at` (or at the next slot, if that's sooner).
     pub fn routine_retry(&self, r: &Routine, at: i64) -> Result<()> {
         self.c().execute("UPDATE routines SET next_fire=min(next_fire, ?2), retries=retries+1 WHERE id=?1", params![r.id, at])?;
+        self.c().execute("DELETE FROM settings WHERE key=?1", [running_key(r.id)])?;
         Ok(())
     }
 
     /// A routine's run is over and won't be tried again: a one-off is gone, and so is one whose next slot is past its
     /// end. When it worked, its earlier failures leave Needs you (it healed), and the count of tries starts over.
-    /// A one-off (a reminder) that failed isn't lost: it waits in Needs you until the person says run it again.
+    /// A one-off (a reminder) that failed isn't lost: it waits in Needs you until the person says run it again. Nor is
+    /// a first-match event routine ("tell me when the invoice comes"): it waits there with what came.
     pub fn routine_done(&self, r: &Routine, worked: bool) -> Result<()> {
-        if r.once && r.cron.is_empty() && !worked {
+        self.c().execute("DELETE FROM settings WHERE key=?1", [running_key(r.id)])?;
+        if r.once && !worked {
             return self.hold_set(&format!("hold:routine:{}", r.id), &Hold { until: IDLE, why: "its run failed".into(), waive: None });
         }
         let c = self.c();
@@ -557,9 +703,10 @@ impl Db {
         if r.once || ended {
             c.execute("DELETE FROM routines WHERE id=?1", [r.id])?;
             c.execute("DELETE FROM routine_events WHERE routine_id=?1", [r.id])?;
-            c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [format!("webhook:{}", r.id), crate::tools::routine_private_key(r.id), crate::tools::drift_key(r.id)])?;
+            c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)", [format!("webhook:{}", r.id), crate::tools::routine_private_key(r.id), crate::tools::drift_key(r.id), slot_key(r.id)])?;
         } else {
             c.execute("UPDATE routines SET retries=0 WHERE id=?1", [r.id])?;
+            c.execute("DELETE FROM settings WHERE key=?1", [slot_key(r.id)])?;
         }
         if worked {
             c.execute("INSERT OR IGNORE INTO inbox_dismissed(kind, ref) SELECT 'run', id FROM runs WHERE routine_id=?1 AND status='error'", [r.id])?;
@@ -860,11 +1007,19 @@ impl Db {
     }
 
     pub fn routine_delete(&self, chat: i64, id: i64) -> Result<bool> {
-        let gone = self.c().execute("DELETE FROM routines WHERE id=?1 AND chat_id=?2", params![id, chat])? > 0;
+        let mut c = self.c();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let gone = tx.execute("DELETE FROM routines WHERE id=?1 AND chat_id=?2", params![id, chat])? > 0;
         if gone {
-            self.c().execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4, ?5)", [format!("hold:routine:{id}"), format!("webhook:{id}"), format!("webhook-seen:{id}"), format!("routine-private:{id}"), crate::tools::drift_key(id)])?;
-            self.c().execute("DELETE FROM routine_events WHERE routine_id=?1", [id])?;
+            // An answer cannot slip between removing the routine and closing its cards.
+            Self::approvals_drop_for_routine(&tx, id)?;
+            tx.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7)", [
+                format!("hold:routine:{id}"), format!("webhook:{id}"), format!("webhook-seen:{id}"),
+                crate::tools::routine_private_key(id), crate::tools::drift_key(id), running_key(id), slot_key(id),
+            ])?;
+            tx.execute("DELETE FROM routine_events WHERE routine_id=?1", [id])?;
         }
+        tx.commit()?;
         Ok(gone)
     }
 
@@ -990,4 +1145,118 @@ const AWAY_DAYS: i64 = 7;
 
 fn pause_key(bot: Option<i64>) -> String {
     bot.map_or("pause:all".into(), |b| format!("pause:{b}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono_tz::Europe::Amsterdam;
+
+    fn at(s: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp()
+    }
+
+    fn open(name: &str) -> Db {
+        let p = std::env::temp_dir().join(format!("mimir-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        Db::open(&p).unwrap()
+    }
+
+    #[test]
+    fn the_clock_only_goes_forward_across_daylight_saving() {
+        // Every minute of both nights the clocks change in Amsterdam, for schedules in and around the odd hour.
+        for (from, to) in [("2026-10-24T22:00:00Z", "2026-10-25T04:00:00Z"), ("2026-03-28T22:00:00Z", "2026-03-29T04:00:00Z")] {
+            for cron in ["*/15 * * * *", "30 2 * * *", "0 * * * *", "*/5 2 * * *", "0 3 * * *"] {
+                let mut t = at(from);
+                while t < at(to) {
+                    let n = next_fire_in(cron, t, &Amsterdam).unwrap();
+                    assert!(n > t && n - t <= 86_400 + 3600, "{cron} after {t}: {n}");
+                    t += 60;
+                }
+            }
+        }
+        // Clocks back (03:00 summer time is 02:00 again, at 01:00 UTC). Woken at 02:10 the second time: the next
+        // quarter is 02:15 that same second time, not the summer one 55 minutes ago.
+        assert_eq!(next_fire_in("*/15 * * * *", at("2026-10-25T01:10:00Z"), &Amsterdam).unwrap(), at("2026-10-25T01:15:00Z"));
+        // A run at 02:30 happens once that night, at the first 02:30.
+        let first = next_fire_in("30 2 * * *", at("2026-10-24T12:00:00Z"), &Amsterdam).unwrap();
+        assert_eq!(first, at("2026-10-25T00:30:00Z"));
+        assert_eq!(next_fire_in("30 2 * * *", first, &Amsterdam).unwrap(), at("2026-10-26T01:30:00Z"));
+        // Clocks forward (02:00 is 03:00, at 01:00 UTC): a 02:30 run that day runs at 03:00, not skipped; then as usual.
+        let sprung = next_fire_in("30 2 * * *", at("2026-03-28T12:00:00Z"), &Amsterdam).unwrap();
+        assert_eq!(sprung, at("2026-03-29T01:00:00Z"));
+        assert_eq!(next_fire_in("30 2 * * *", sprung, &Amsterdam).unwrap(), at("2026-03-30T00:30:00Z"));
+        // An every-15-minutes check runs once for the missing hour, at 03:00, then on.
+        let q = next_fire_in("*/15 * * * *", at("2026-03-29T00:50:00Z"), &Amsterdam).unwrap();
+        assert_eq!(q, at("2026-03-29T01:00:00Z"));
+        assert_eq!(next_fire_in("*/15 * * * *", q, &Amsterdam).unwrap(), at("2026-03-29T01:15:00Z"));
+    }
+
+    #[test]
+    fn what_came_waits_through_a_pause_and_an_edit() {
+        let db = open("event-queue");
+        let r = db.routine_create(1, 0, "slack:#deploys failed", "tell me", false).unwrap();
+        let due = |db: &Db| db.due(1, now()).unwrap().iter().any(|x| x.id == r.id);
+        assert!(!due(&db), "nothing came");
+        // Paused: a deploy fails meanwhile; resumed, it runs on it, not at the next matching message.
+        db.pause_set(Some(1), 0).unwrap();
+        db.routine_event_add(r.id, "#deploys · ci: build failed").unwrap();
+        db.pause_end(Some(1)).unwrap();
+        assert_eq!(db.routine(r.id).unwrap().unwrap().next_fire, IDLE, "pause_end moved it on");
+        assert!(due(&db), "but what came is still due");
+        // A prompt edit, a pause and a resume of the routine itself keep it.
+        assert!(db.routine_update(0, r.id, "slack:#deploys  failed", "tell me, briefly", false, true, None).unwrap());
+        assert!(!due(&db), "paused");
+        assert!(db.routine_update(0, r.id, "slack:#deploys failed", "tell me, briefly", false, false, None).unwrap());
+        assert!(due(&db) && db.routine_events(r.id).unwrap().len() == 1);
+        // A try again's time is kept through an edit too (a usage limit, say).
+        db.routine_retry(&db.routine(r.id).unwrap().unwrap(), now() + 3600).unwrap();
+        assert!(db.routine_update(0, r.id, "slack:#deploys failed", "tell me", false, false, None).unwrap());
+        let kept = db.routine(r.id).unwrap().unwrap();
+        assert!(kept.retries == 1 && kept.next_fire > now() + 3000 && !due(&db), "{kept:?}");
+        // Another trigger: what came was for the old one, so it isn't run on it.
+        assert!(db.routine_update(0, r.id, "slack:#alerts", "tell me", false, false, None).unwrap());
+        let moved = db.routine(r.id).unwrap().unwrap();
+        assert!(db.routine_events(r.id).unwrap().is_empty() && moved.retries == 0 && moved.next_fire == IDLE && !due(&db), "{moved:?}");
+        // Past its end, an event doesn't run it.
+        db.routine_event_add(r.id, "#alerts · late").unwrap();
+        db.c().execute("UPDATE routines SET ends=?2, next_fire=?3 WHERE id=?1", params![r.id, now() - 60, IDLE]).unwrap();
+        assert!(!due(&db));
+    }
+
+    #[test]
+    fn a_run_cut_off_isnt_run_again_on_what_it_saw() {
+        let db = open("event-cutoff");
+        // A repeating webhook routine cut off mid-run: what it saw is let go; what came since still runs.
+        let r = db.routine_create(1, 0, "webhook", "say what the build did", false).unwrap();
+        db.routine_event_add(r.id, "red").unwrap();
+        let upto = db.routine_events(r.id).unwrap()[0].0;
+        db.routine_advance(&db.routine(r.id).unwrap().unwrap()).unwrap();
+        db.routine_running(&db.routine(r.id).unwrap().unwrap(), upto).unwrap();
+        db.routine_event_add(r.id, "green").unwrap();
+        assert!(db.due(1, now()).unwrap().iter().any(|x| x.id == r.id), "the new call");
+        assert_eq!(db.routine_events(r.id).unwrap().into_iter().map(|e| e.1).collect::<Vec<_>>(), vec!["green"]);
+        // "Tell me when the invoice comes", cut off: it waits in Needs you with the invoice, and Run again runs it.
+        let once = db.routine_create(1, 0, "webhook", "file the invoice", false).unwrap();
+        db.routine_set_once(once.id).unwrap();
+        db.routine_event_add(once.id, "invoice").unwrap();
+        let once = db.routine(once.id).unwrap().unwrap();
+        db.routine_advance(&once).unwrap();
+        db.routine_running(&once, db.routine_events(once.id).unwrap()[0].0).unwrap();
+        db.due(1, now()).unwrap();
+        let key = format!("hold:routine:{}", once.id);
+        assert!(db.hold(&key).unwrap().is_some_and(|h| h.until == IDLE && h.why.contains("interrupted")));
+        assert_eq!(db.routine_events(once.id).unwrap().len(), 1, "kept");
+        db.due(1, now()).unwrap();
+        assert!(db.setting(&running_key(once.id)).unwrap().is_none(), "dealt with once");
+        db.hold_clear(&key, true).unwrap();
+        assert!(db.due(1, now()).unwrap().iter().any(|x| x.id == once.id));
+        // A run that finished, worked or not, leaves no mark.
+        let fine = db.routine(r.id).unwrap().unwrap();
+        db.routine_running(&fine, 0).unwrap();
+        db.routine_done(&fine, true).unwrap();
+        db.routine_running(&fine, 0).unwrap();
+        db.routine_retry(&fine, now() + 300).unwrap();
+        assert!(db.setting(&running_key(r.id)).unwrap().is_none());
+    }
 }

@@ -32,6 +32,8 @@ pub struct ToolCtx {
     pub http: reqwest::Client,
     /// Run log id for this turn, so tool calls (even from an MCP subprocess) land on the right run.
     pub run_id: Option<i64>,
+    /// Interactive card calls have their own loop history, separate from the run that produced the card.
+    pub(crate) card_key: Option<String>,
     /// Stream reply text into `live` drafts (user-facing message turns). Host-side only.
     pub stream: bool,
     /// No tools at all (memory tidy-up: the model only proposes, it doesn't act).
@@ -92,6 +94,7 @@ impl ToolCtx {
             ask_chat: chat_id,
             http,
             run_id: None,
+            card_key: None,
             stream: false,
             tools_off: false,
             read_only: false,
@@ -341,20 +344,23 @@ pub(crate) fn evaluate(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Verdic
         ("file_write", "allow") if decision == "ask" && why == "rule" => ("allow".to_string(), "rule"),
         _ => (decision, why),
     };
-    // A new memory saved after outside content doesn't ask: it's kept unconfirmed (out of the bots' standing
+    // With an Allow rule a new memory saved after outside content doesn't ask: it's kept unconfirmed (out of the bots' standing
     // instructions until you confirm it), and a rule becomes a suggestion anyway. Replacing one still asks, since the
     // replacement would take a confirmed memory out of the instructions.
-    let (decision, why) = if why == "guarded" && name == "memory_store" && args.get("supersedes").is_none_or(Value::is_null) { ("allow".to_string(), "rule") } else { (decision, why) };
+    let (decision, why) = if why == "guarded" && name == "memory_store" && args.get("supersedes").is_none_or(Value::is_null) && decide(&ctx.db, name, false)? == "allow" {
+        ("allow".to_string(), "rule")
+    } else {
+        (decision, why)
+    };
     // Likewise a goal's progress: work on a goal is mostly reading pages and mail. The goal is marked instead (shown as
     // outside content from then on). Not done: that removes its follow-ups, so after outside content it asks.
     let progress_only = args["status"].as_str().is_none_or(|s| s == "active" || s == "blocked");
     let (decision, why) = if why == "guarded" && name == "goal_update" && progress_only && decide(&ctx.db, name, false)? == "allow" { ("allow".to_string(), "rule") } else { (decision, why) };
     // Reading is allowed after outside content, but not when the read itself would carry your data out.
     let (decision, why) = if decision == "allow" && ctx.is_tainted() && leaks_out(ctx, name, args) { ("ask".to_string(), "guarded") } else { (decision, why) };
-    // A new bot asks every time, never "always" or "all like this" (a standing rule would let bots make bots on their
-    // own), and after outside content it's marked as such: the role could be a page's words.
+    // A new bot needs an explicit Always to skip the ask. After outside content the role could be a page's words.
     let (decision, why) = always_ask(name, decision, why, ctx.is_tainted());
-    // A reminder for someone else goes to their chat: the first time for each person, you're asked (never "always").
+    // A reminder for someone else goes to their chat: the first time for each person asks unless you chose Always for the tool.
     let to = if name == "routine_create" { remind_target(ctx, args)? } else { None };
     let (decision, why) = match to {
         Some((to, _)) if decision != "deny" && !reminds_ok(&ctx.db, to) => ("ask".to_string(), if ctx.is_tainted() { "guarded" } else { "remind" }),
@@ -451,7 +457,7 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
         None => card,
     };
     // Ticking the checklist again is progress, not a loop.
-    if matches!(decision.as_str(), "allow" | "plan" | "grant") && !trusted && name != "progress_set" && looping(ctx, name, &summary) {
+    if matches!(decision.as_str(), "allow" | "plan" | "grant") && !trusted && name != "progress_set" && looping(ctx, name, &summary)? {
         decision = "loop".into();
     }
     // A revoke or expiry since evaluation must still stop this step. Count only uses that actually skip the card.
@@ -492,7 +498,12 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
         // With its site: Always on it is for that site, not the tool everywhere.
         "loop" if ctx.unattended => park(ctx, name, args, &format!("{LOOP_CARD}{summary}"), "loop", site.as_deref()),
         "loop" => match wait_for_approval_with(ctx, name, &Value::Null, &format!("{LOOP_CARD}{summary}"), "loop", site.as_deref()).await {
-            Ok(_) => exec(ctx, name, args).await,
+            Ok(_) => {
+                if let Some(key) = &ctx.card_key {
+                    ctx.db.tool_card_reset_steps(key)?;
+                }
+                exec(ctx, name, args).await
+            }
             Err(_) => Err(anyhow::anyhow!("stopped: you are repeating the same step ({summary}) and the user didn't let it go on. Don't call it again; stop and tell the user what you found and where you got stuck.")),
         },
         _ => exec(ctx, name, args).await,
@@ -848,6 +859,9 @@ mod tests {
         let r = tokio::time::timeout(Duration::from_millis(1500), call(&ctx, "memory_store", &json!({"type": "knowledge", "title": "Kumquat", "body": "x", "supersedes": id}))).await;
         assert!(r.is_err(), "a replacement waits for an OK");
         assert!(db.approvals_pending().unwrap().iter().any(|a| a.tool == "memory_store" && a.kind == "guarded"));
+        db.set_rule("memory_store", "ask").unwrap();
+        let v = evaluate(&ctx, "memory_store", &json!({"type":"knowledge", "title":"Lime", "body":"Another fruit"})).unwrap();
+        assert_eq!((v.decision.as_str(), v.why), ("ask", "guarded"), "an explicit Ask applies to new memories too");
     }
 
     use super::*;
@@ -1051,6 +1065,20 @@ mod tests {
         assert!(!is_private_host("https://docs.github.com/en") && !is_private_host("http://93.184.215.14/"));
     }
 
+    #[test]
+    fn expired_cards_never_grant_the_rest_of_a_run() {
+        let path = std::env::temp_dir().join(format!("mimir-expired-plan-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path).unwrap();
+        let run = db.run_start(1, 0, "message", None, "test").unwrap();
+        let ask = || db.approval_for_run(1, 0, "memory_forget", "forget it", 0, "rule", None, Some(run)).unwrap();
+        let id = ask();
+        assert!(!db.approval_allow_rest_of_run(id, None).unwrap());
+        assert_eq!(db.approval_status(id).unwrap(), "expired");
+        assert!(answer(&db, ask(), true, Some("run"), crate::db::Surface::App, None).unwrap().is_none());
+        assert!(db.setting(&format!("plan:{run}")).unwrap().is_none());
+    }
+
     #[tokio::test]
     async fn an_approved_plan_covers_its_actions_for_that_run_only() {
         let p = std::env::temp_dir().join(format!("mimir-plan-{}.db", std::process::id()));
@@ -1060,7 +1088,7 @@ mod tests {
         let b = db.store("chat:0", "knowledge", "Old flat", "y", "", None).unwrap();
         let run = db.run_start(1, 0, "message", None, "test").unwrap();
         let ctx = ToolCtx::new(db.clone(), 1, 0).with_run(Some(run));
-        let plan = json!({"steps": ["Forget the two outdated memories"], "actions": [{"tool": "mcp__mimir__memory_forget"}, {"tool": "no_such_tool"}]});
+        let plan = json!({"steps": ["Forget the two outdated memories"], "actions": [{"tool": "mcp__mimir__memory_forget"}, {"tool": "web_fetch"}, {"tool": "no_such_tool"}]});
         let c2 = ctx.clone();
         let waiting = tokio::spawn(async move { call(&c2, "plan_propose", &plan).await });
         let ask = loop {
@@ -1070,7 +1098,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         assert_eq!((ask.kind.as_str(), ask.tool.as_str()), ("plan", "plan_propose"));
-        assert!(ask.summary.contains("1. Forget the two outdated memories") && ask.summary.contains("Uses: forget a memory") && !ask.summary.contains("no_such"), "{}", ask.summary);
+        assert!(ask.summary.contains("1. Forget the two outdated memories") && ask.summary.contains("Uses: forget a memory") && ask.summary.contains("on any site") && !ask.summary.contains("no_such"), "{}", ask.summary);
         db.approval_decide(ask.id, true, None).unwrap();
         assert!(waiting.await.unwrap().unwrap().contains("approved the plan"));
         // memory_forget asks by default; the plan covers it, twice, with no new approval.
@@ -1660,9 +1688,9 @@ mod tests {
         assert_eq!(always_ask("email_send", "deny".into(), "rule", false), ("deny".into(), "rule"));
         assert_eq!(always_ask("web_fetch", "allow".into(), "rule", false), ("allow".into(), "rule"));
         assert!(describe(&ctx, "email_send", &mail).starts_with("Send an email to sam@example.com: \"Invoice 4411\" — I'll pay on Friday."));
-        // At most 20 a day from a chat.
+        // At most 20 a day from a chat, counted apart from the run log (see gate's parked-ask tests).
         for _ in 0..20 {
-            db.tool_call_log(None, 9, "email_send", "Send an email", "ask", true, "Sent").unwrap();
+            db.send_reserve(9, "email_send", SENDS_A_DAY).unwrap().unwrap();
         }
         assert!(precheck(&ctx, "email_send", &mail).unwrap_err().to_string().contains("20 emails"));
     }

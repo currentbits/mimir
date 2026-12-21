@@ -506,7 +506,7 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             truncate(&text, 60_000)
         }
         "file_write" => crate::files::write(&ctx.db, ws(ctx)?, s(args, "path")?, s(args, "content")?, s(args, "mode")?, ctx.is_tainted())?,
-        "mail_send" => crate::mac::mail_send(s(args, "to")?, args["cc"].as_str().unwrap_or(""), s(args, "subject")?, s(args, "body")?).await?,
+        "mail_send" => capped_send(ctx, name, crate::mac::mail_send(s(args, "to")?, args["cc"].as_str().unwrap_or(""), s(args, "subject")?, s(args, "body")?)).await?,
         "messages_send" => crate::mac::messages_send(s(args, "to")?, s(args, "text")?).await?,
         "app_open" => {
             // A workspace file, by the same path checks as reading it (inside, no links).
@@ -564,8 +564,8 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             let reply_to = args["reply_to"].as_i64().map(u32::try_from).transpose()?;
             let to = s(args, "to")?;
             let disclose = ctx.db.setting("email_disclose")?;
-            let copy = crate::email::send(&a, &crate::email::Draft { to, cc: args["cc"].as_str().unwrap_or(""), subject: s(args, "subject")?, body: s(args, "body")?, reply_to }, disclose.as_deref()).await?;
-            format!("Sent to {to}.{copy}")
+            let draft = crate::email::Draft { to, cc: args["cc"].as_str().unwrap_or(""), subject: s(args, "subject")?, body: s(args, "body")?, reply_to };
+            capped_send(ctx, name, async { Ok(format!("Sent to {to}.{}", crate::email::send(&a, &draft, disclose.as_deref()).await?)) }).await?
         }
         "email_hand_over" => {
             let line = |k: &str| s(args, k).map(|v| truncate(v.trim(), 200));
@@ -706,9 +706,9 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             if ctx.unattended {
                 let routine = ctx.run_id.and_then(|r| ctx.db.run_routine_id(r).ok().flatten()).and_then(|id| ctx.db.routine(id).ok().flatten());
                 let summary = format!("{reason}\n\n{link}, do it on the screen, then press Done here: the routine runs again.");
-                let id = ctx.db.approval_create(ctx.via_bot.unwrap_or(ctx.bot_id), ctx.ask_chat, "computer_handoff", &summary, PARKED_TTL_SECS, "takeover", None)?;
                 let again = json!({"reason": reason, "routine": routine.as_ref().map(|r| r.id), "prompt": routine.as_ref().map(|r| r.prompt.clone()), "quiet": routine.as_ref().is_some_and(|r| r.quiet)});
-                ctx.db.approval_park(id, &again.to_string(), ctx.is_tainted())?;
+                let parked = parked_call(ctx, &again, None)?;
+                ctx.db.approval_insert(ctx.via_bot.unwrap_or(ctx.bot_id), ctx.ask_chat, "computer_handoff", &summary, PARKED_TTL_SECS, "takeover", None, ctx.run_id, Some(parked))?;
                 return Ok("The person has been asked to take over for this step. When they're done, this routine runs again from the start. \
                            Stop here, and say briefly what's waiting for them."
                     .into());
@@ -802,9 +802,13 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             if let Some((to, _)) = &to {
                 ctx.db.set_setting(&format!("remind_ok:{to}"), "1")?;
             }
+            // What a quiet check watches is saved with it, in the chat it's made in (someone else's, with `for`), and
+            // checked there: a watch that isn't allowed makes no routine, rather than one that silently watches nothing.
+            let watch = args["watch"].as_str().filter(|w| quiet && !w.trim().is_empty()).map(String::from);
+            let options = || crate::db::RoutineOptions { watch: watch.clone(), ..Default::default() };
             let r = match args["at"].as_str().filter(|a| !a.trim().is_empty()) {
-                Some(at) => ctx.db.routine_once(ctx.bot_id, chat, local_time(at)?, s(args, "prompt")?, quiet)?,
-                None => ctx.db.routine_create(ctx.bot_id, chat, s(args, "cron")?, s(args, "prompt")?, quiet)?,
+                Some(at) => ctx.db.routine_add(ctx.bot_id, chat, "", s(args, "prompt")?, quiet, Some(local_time(at)?), false, options())?,
+                None => ctx.db.routine_add(ctx.bot_id, chat, s(args, "cron")?, s(args, "prompt")?, quiet, None, false, options())?,
             };
             if ctx.is_tainted() {
                 ctx.db.routine_taint(r.id)?;
@@ -812,9 +816,6 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             ctx.mark_routine(r.id)?;
             if crate::events::on(&r.cron)?.is_some() && !args["keep"].as_bool().unwrap_or(false) {
                 ctx.db.routine_set_once(r.id)?;
-            }
-            if let Some(w) = args["watch"].as_str().filter(|w| quiet && !w.trim().is_empty()) {
-                ctx.db.routine_set_watch(ctx.chat_id, r.id, w)?;
             }
             // An end it can't have (its first run would be after it): no routine, rather than one that runs on forever.
             if let Some(u) = args["until"].as_str().filter(|u| !r.once && !u.trim().is_empty())
@@ -942,10 +943,11 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
                 Some(u) => Some(until_time(u)?),
                 None => None,
             };
-            ctx.db.routine_update(ctx.chat_id, id, args["cron"].as_str().unwrap_or(&r.cron), prompt, quiet, r.paused, ends)?;
-            // Watching only makes sense for a quiet check: one that stops being quiet stops watching.
+            // Watching only makes sense for a quiet check: one that stops being quiet stops watching. Saved with the rest,
+            // so a watch that's refused leaves the routine as it was.
             let watch = if quiet { args["watch"].as_str().unwrap_or(&r.watch) } else { "" };
-            ctx.db.routine_set_watch(ctx.chat_id, id, watch)?;
+            let options = crate::db::RoutineOptions { ends, watch: Some(watch.to_string()), ..Default::default() };
+            ctx.db.routine_edit(ctx.chat_id, id, args["cron"].as_str().unwrap_or(&r.cron), prompt, quiet, r.paused, options)?;
             // Rewritten after reading outside content: its words may be someone else's, like a routine made then.
             if ctx.is_tainted() {
                 ctx.db.routine_taint(id)?;

@@ -60,7 +60,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 19;
+pub(crate) const VERSION: i64 = 20;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -252,6 +252,9 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 19 {
         migrate_v19(c)?;
+    }
+    if v < 20 {
+        migrate_v20(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {
@@ -669,6 +672,30 @@ fn migrate_v19(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Version 20: checks again when a waiting ask is approved later (#360). Sends are counted in their own table (erasing a
+/// chat's history mustn't reset the daily cap; the last day's sends carry over from the run log), and a parked ask keeps
+/// who it would run as (the bot doing a task handed over, in its chat) beside the bot and chat it asked in.
+fn migrate_v20(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sends(id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, tool TEXT NOT NULL, ts INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS sends_chat ON sends(chat_id, tool, ts);",
+    )?;
+    c.execute(
+        "INSERT INTO sends(chat_id, tool, ts) SELECT chat_id, tool, ts FROM tool_calls WHERE tool IN ('email_send','mail_send') AND ok=1 AND ts > ?1",
+        [now() - 86400],
+    )?;
+    // Older interactive cards belong to the chat's main conversation. Keep their short loop history with the card.
+    for (col, ty) in [("conv", "INTEGER"), ("recent", "TEXT NOT NULL DEFAULT '[]'")] {
+        if !c.prepare("SELECT 1 FROM pragma_table_info('tool_cards') WHERE name=?1")?.exists([col])? {
+            c.execute_batch(&format!("ALTER TABLE tool_cards ADD COLUMN {col} {ty}"))?;
+        }
+    }
+    if !c.prepare("SELECT 1 FROM pragma_table_info('approvals') WHERE name='parked_as'")?.exists([])? {
+        c.execute_batch("ALTER TABLE approvals ADD COLUMN parked_as TEXT")?;
+    }
+    Ok(())
+}
+
 impl Db {
     /// Opens the database, migrating it first if an older Mimir wrote it. An up-to-date database only reads its
     /// version: the tools process opens it on every turn, and mustn't compete with the app for the write lock.
@@ -813,9 +840,9 @@ mod tests {
         assert_eq!(n, 2);
         drop(d);
 
-        // Version 10 → 19: the goals (11), an approval's draft and reason (12), cache writes and what a session holds (13),
+        // Version 10 → 20: the goals (11), an approval's draft and reason (12), cache writes and what a session holds (13),
         // tool servers' cards (14), whose allowance a run counts against (15), whether an approval's card got through (16),
-        // a bot's working folder and file_write mode (17), grants and goals waiting for your review (18), and goal links (19).
+        // a bot's working folder and file_write mode (17), grants and goals waiting for your review (18), goal links (19) and parked calls, send counts and card history (20).
         Connection::open(&p)
             .unwrap()
             .execute_batch(
@@ -827,12 +854,13 @@ mod tests {
             )
             .unwrap();
         let d = Db::open(&p).unwrap();
-        assert_eq!(user_version(&d.c()).unwrap(), 19);
+        assert_eq!(user_version(&d.c()).unwrap(), VERSION);
+        assert!(d.c().prepare("SELECT parked_as FROM approvals").is_ok() && d.c().prepare("SELECT ts FROM sends").is_ok(), "v20 ran");
         assert!(d.c().prepare("SELECT goal_id FROM tool_calls").is_ok() && d.c().prepare("SELECT goal_id FROM approvals").is_ok(), "v19 ran");
         assert!(d.c().prepare("SELECT goal_id FROM runs").is_ok() && d.c().prepare("SELECT id FROM goals").is_ok(), "v11 ran");
         assert!(d.c().prepare("SELECT draft, reason FROM approvals").is_ok(), "v12 ran");
         assert!(d.c().prepare("SELECT cache_write FROM runs").is_ok() && d.c().prepare("SELECT sent, prompt FROM sessions").is_ok(), "v13 ran");
-        assert!(d.c().prepare("SELECT key, html, csp FROM tool_cards").is_ok(), "v14 ran");
+        assert!(d.c().prepare("SELECT key, html, csp, conv, recent FROM tool_cards").is_ok(), "v14 ran");
         assert!(d.c().prepare("SELECT person FROM runs").is_ok(), "v15 ran");
         assert!(d.c().prepare("SELECT delivery FROM approvals").is_ok(), "v16 ran");
         assert!(d.c().prepare("SELECT workdir, file_write FROM bots").is_ok(), "v17 ran");
@@ -918,8 +946,8 @@ mod tests {
         // A tool server's card that showed it goes too, its JSON-escaped copy included; other cards stay.
         let secret = d.store(s, "knowledge", "Door code", "Door code \"4711\"\nback gate", "", None).unwrap();
         let shown = serde_json::json!({"content": [{"type": "text", "text": "Door code \"4711\"\nback gate"}]});
-        d.tool_card_add(1, 1, 1, "demo__show", "<p>x</p>", "", &serde_json::json!({}), &shown).unwrap();
-        d.tool_card_add(1, 1, 1, "demo__show", "<p>y</p>", "", &serde_json::json!({}), &serde_json::json!({})).unwrap();
+        d.tool_card_add(1, 1, 1, 1, "demo__show", "<p>x</p>", "", &serde_json::json!({}), &shown).unwrap();
+        d.tool_card_add(1, 1, 1, 1, "demo__show", "<p>y</p>", "", &serde_json::json!({}), &serde_json::json!({})).unwrap();
         d.erase(s, secret).unwrap();
         assert_eq!(d.tool_cards(1).unwrap().len(), 1);
     }
@@ -1515,6 +1543,17 @@ mod tests {
         // The same address again keeps what was seen; another one starts from a fresh look.
         assert!(!d.routine_set_watch(8, r.id, "https://shop.example/widget").unwrap());
         assert!(d.routine_seen(r.id).unwrap().is_some());
+        // Your inbox only from your own private chat: not a group, not a guest's chat, and not one nobody paired.
+        assert!(d.routine_set_watch(8, r.id, "mail").is_err(), "an unpaired chat isn't known to be yours alone");
+        let g = d.routine_create(1, -300, "*/15 * * * *", "tell us about the trip", true).unwrap();
+        d.pair(-300, "Family").unwrap();
+        assert!(d.routine_set_watch(-300, g.id, "mail").is_err(), "a group");
+        let form = |chat| d.routine_add(1, chat, "0 9 * * *", "inbox", true, None, false, RoutineOptions { watch: Some("mail".into()), ..Default::default() });
+        assert!(form(-300).is_err() && d.routine_edit(-300, g.id, "0 9 * * *", "x", true, false, RoutineOptions { watch: Some("mail".into()), ..Default::default() }).is_err());
+        d.pair(8, "You").unwrap();
+        d.chat_set_guest(8, true).unwrap();
+        assert!(d.routine_set_watch(8, r.id, "mail").is_err() && form(8).is_err(), "a guest's private chat");
+        d.chat_set_guest(8, false).unwrap();
         d.routine_set_watch(8, r.id, "mail").unwrap();
         assert_eq!(d.routine_seen(r.id).unwrap(), None);
         let r = d.routines(8).unwrap().remove(0);

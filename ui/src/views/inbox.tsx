@@ -1,4 +1,5 @@
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { invoke } from '../api'
 import { ago, ahead, fullTime, IDLE } from '../format'
 import { Markdown, openLink } from '../markdown'
@@ -22,7 +23,7 @@ function approvalRisk(a: Approval): { icon: string; label: string; tone: string;
   if (a.kind === 'shell') return { icon: 'alert', label: 'Runs this exact command in the bot’s working folder, sandboxed: no network, nothing written outside the folder. Asks every time.', tone: 'rule', always: false }
   if (a.kind === 'target') return { icon: 'shield', label: 'Asking because of one of your Ask first rules (named first). Change them in Settings → Permissions.', tone: 'guarded', always: false }
   if (a.kind === 'userfile') return { icon: 'file', label: 'Changes or deletes a file of yours, in the working folder you chose for this bot. Asks every time.', tone: 'rule', always: false }
-  if (a.kind === 'plan') return { icon: 'check', label: 'One OK for the whole plan: these steps won\'t ask again during this reply.', tone: 'rule', always: true }
+  if (a.kind === 'plan') return { icon: 'check', label: 'One OK for the whole plan: the tools it uses won\'t ask again during this reply. A use that names no site covers every site.', tone: 'rule', always: true }
   if (a.kind === 'unasked') return { icon: 'shield', label: 'Asking because this doesn’t look like what you asked for (who or what it acts on wasn’t in your message).', tone: 'guarded', always: true }
   if (a.kind === 'drift') return { icon: 'shield', label: 'Asking because this routine is doing it differently from its earlier runs (why comes first). Allowed, it counts as usual from now on.', tone: 'guarded', always: false }
   if (a.kind === 'loop') return { icon: 'retry', label: 'The bot keeps making this same call. Allow lets it carry on; Deny tells it to stop and say where it got stuck.', tone: 'rule', always: true }
@@ -56,19 +57,156 @@ const alwaysLabel = (a: Approval) => a.site ? `Always on ${a.site}` : a.kind ===
 /** Always means never asking, not even after outside content; in a guest's chat it's a plain allow (still guarded). */
 const neverAsks = (a: Approval) => a.kind !== 'guest'
 
+/** Tools that open a site: a card for one without a site (an address with a user name in it) covers every site. */
+const SITED = ['web_fetch', 'computer_open', 'browser__browser_navigate']
+/** Tools whose extra after-outside-content check (data carried out in an address, a search, keys or typing) Always
+ *  turns off too (tools::gate::leaks_out). */
+const LEAKS = [...SITED, 'web_search', 'x_search', 'computer_key', 'computer_click', 'computer_type', 'browser__browser_type', 'browser__browser_fill_form']
+
+/** What a card's tool covers, said whole: on its site, or on any site when it opens sites and names none. */
+const coverage = (a: Approval) => `${toolLabel(a.tool).toLowerCase()}${a.site ? ` on ${a.site}` : SITED.includes(a.tool) ? ' on any site' : ''}`
+
+/** What pressing Always on this card really does: a rule for the whole tool (or plans, or the tool on one site), for
+ *  every bot and chat, and which checks it turns off. Said before it's set; the gate's own order decides what still
+ *  asks (your files, commands, Ask first rules and a routine's drift ask over Always). */
+function alwaysEffects(a: Approval): { lead: string; off: string[]; still: string[] } {
+  const still = ['Your Ask first rules, changes to your own files, commands and a routine acting unlike its earlier runs still ask.']
+  if (a.kind === 'guest') return {
+    lead: `Every bot may ${coverage(a)} in every chat, not only this guest’s, with no end.`,
+    off: ['The everyday ask for it, as a plain allow rule.'],
+    still: ['After a bot reads outside content it still asks.', ...still],
+  }
+  if (a.kind === 'plan') return {
+    lead: 'Bots approve their own plans, in every chat, with no end: no plan card is shown.',
+    off: [
+      'Your OK on each plan. During a reply with a plan, every tool the plan lists runs without asking wherever it would have asked you in a conversation that read no outside content.',
+      'A plan step that names no site covers every site.',
+    ],
+    still: ['After outside content a plan covers nothing, and each step asks.', ...still],
+  }
+  const what = a.site ? `${toolLabel(a.tool).toLowerCase()} on ${a.site} (every page there, any request)` : `${coverage(a)}, for anything, not only this request`
+  const off = ['Asking after a bot reads outside content (a web page, a file, a message), which could be what’s asking.']
+  if (a.kind === 'remind') off.unshift('Asking before a reminder or routine for anyone in your household: every person, not only this one, and every routine it creates.')
+  if (a.kind === 'send' && a.tool === 'send_file') off.unshift('Asking before a file goes to a group, a channel or a guest’s chat, any of them.')
+  else if (a.kind === 'send') off.unshift('Asking before each email: any address, with any text, as you.')
+  if (a.kind === 'bot') off.unshift('Asking before a bot makes another bot, with any role.')
+  if (a.kind === 'login') off.unshift(`Asking before a saved login is typed${a.site ? ` on ${a.site}` : ''}.`)
+  if (a.kind === 'sensitive') off.push('Asking after a run reads something you marked sensitive.')
+  if (a.kind === 'unasked') off.push('Asking when it doesn’t look like what you asked for.')
+  if (LEAKS.includes(a.tool)) off.push('The check for an address, a search, keys or typing that could carry your data out.')
+  off.push('The check for a bot repeating the same step over and over.')
+  return { lead: `Every bot, in every chat, with no end, may ${what}.`, off, still }
+}
+
 type Scope = 'run' | 'task' | 'day' | 'always'
 const LONGER: Scope[] = ['run', 'task', 'day', 'always']
 
 /** What each longer-lasting answer covers, said before you pick it: who, where, until when, and what still asks. */
 function scopeWords(a: Approval, bot: string): Record<Scope, { label: string; desc: string }> {
-  const what = `${toolLabel(a.tool).toLowerCase()}${a.site ? ` on ${a.site}` : ''}`
+  const what = coverage(a)
   const until = new Date((Math.floor(Date.now() / 1000) + 86400) * 1000).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })
+  const always = alwaysEffects(a)
   return {
-    run: { label: 'Until this reply ends', desc: `This, and anything like it, while ${bot} finishes this reply.` },
+    run: { label: 'Until this reply ends', desc: `${bot} may ${what} again without asking until this reply ends. Steps after outside content still ask.` },
     task: { label: 'For this task', desc: `${bot} may ${what} for this goal in this chat. Access ends when the goal pauses or ends. Separate routines and steps after outside content still ask.` },
     day: { label: 'For 24 hours', desc: `${bot} may ${what} in this chat without asking until ${until}. Other bots, other chats and anything after outside content still ask.` },
-    always: { label: alwaysLabel(a), desc: `Every bot, in every chat, with no end${neverAsks(a) ? ', not even after outside content' : ''}. Undo it in Settings → Permissions.` },
+    always: { label: alwaysLabel(a), desc: `${always.lead}${neverAsks(a) && a.kind !== 'plan' ? ' Not even after outside content.' : ''} You confirm what it turns off next. Undo it in Settings → Permissions.` },
   }
+}
+
+/** One line of a confirmation: who asks, the action itself first, then any note that came before it on the card. */
+type ConfirmItem = { key: number; who: string; action: string; notes?: string[]; why?: string }
+type Confirming = { title: string; lead?: string; groups: { heading: string; items?: ConfirmItem[]; lines?: string[] }[]; ok: string; danger: boolean }
+
+/** A confirmation with room for a list: every action whole (wrapped, never cut), scrolling between a fixed title and
+ *  fixed buttons on a phone as on a desktop. Drawn over the whole window (a portal: the floating cards sit in a
+ *  transformed box). `confirm(...)` resolves true for its button, false for Cancel, Escape or a click beside it. */
+function useConfirm(): [ReactNode, (c: Confirming) => Promise<boolean>] {
+  const [c, setC] = useState<Confirming | null>(null)
+  const done = useRef<((ok: boolean) => void) | null>(null)
+  const close = (ok: boolean) => { const d = done.current; done.current = null; setC(null); d?.(ok) }
+  const confirm = (x: Confirming) => new Promise<boolean>(res => { done.current?.(false); done.current = res; setC(x) })
+  useEffect(() => () => done.current?.(false), [])
+  const node = c && createPortal(
+    <div className="ask-backdrop" onMouseDown={e => e.target === e.currentTarget && close(false)}>
+      <form className="ask-box confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby={c.lead ? 'confirm-lead' : undefined}
+        onSubmit={e => { e.preventDefault(); close(true) }} onKeyDown={e => {
+          if (e.key === 'Escape') { e.stopPropagation(); close(false) }
+          if (e.key !== 'Tab') return
+          const [cancel, submit] = e.currentTarget.querySelectorAll('button')
+          if (e.shiftKey && e.target === cancel) { e.preventDefault(); submit.focus() }
+          else if (!e.shiftKey && e.target === submit) { e.preventDefault(); cancel.focus() }
+        }}>
+        <h2 id="confirm-title" className="confirm-title">{c.title}</h2>
+        <div className="confirm-body">
+          {c.lead && <p id="confirm-lead">{c.lead}</p>}
+          {c.groups.map(g => (g.items?.length || g.lines?.length) ? <section key={g.heading} className="confirm-group" aria-label={g.heading}>
+            <h3>{g.heading}</h3>
+            <ul>
+              {g.items?.map(i => <li key={i.key} className="confirm-item">
+                <span className="confirm-who">{i.who}</span>
+                <span className="confirm-action selectable">{i.action}</span>
+                {i.notes?.map(n => <span key={n} className="confirm-note selectable">{n}</span>)}
+                {i.why && <span className="confirm-why">{i.why}</span>}
+              </li>)}
+              {g.lines?.map(l => <li key={l} className="confirm-line">{l}</li>)}
+            </ul>
+          </section> : null)}
+        </div>
+        <div className="ask-actions">
+          <button type="button" className="btn btn-ghost" onClick={() => close(false)} autoFocus>Cancel</button>
+          <button className={'btn ' + (c.danger ? 'btn-danger-solid' : 'btn-primary')}>{c.ok}</button>
+        </div>
+      </form>
+    </div>, document.body)
+  return [node, confirm]
+}
+
+/** A card's text split into the action and the notes the core puts before it (an Ask first rule, a routine's drift, a
+ *  sensitive source, a loop), so a list shows what would be done first. Nothing is dropped: action + notes is the
+ *  whole text. */
+function splitNote(summary: string): { action: string; notes: string[] } {
+  const notes: string[] = []
+  let s = summary
+  for (;;) {
+    const m = s.match(/^(Your rule “[^”]*” asks\.|Unlike this routine's earlier runs \(.*?\)\.|This run read from .+?, which you marked sensitive\.|The bot keeps repeating this step\. Let it go on\?) +(?=\S)/s)
+    if (!m) break
+    notes.push(m[1]); s = s.slice(m[0].length)
+  }
+  return { action: s, notes }
+}
+
+/** Tools that send something out as you (by email, messages, a file to others) or type a saved login. */
+const OUTBOUND = ['email_send', 'mail_send', 'messages_send', 'send_file', 'computer_signin']
+
+/** Why a card is left out of Allow all, or null when one OK for all of them is safe: only plain asks that send nothing
+ *  out and delete nothing. The rest exist because something needs a look, or reach someone: each on its own card. */
+function needsOwnLook(a: Approval): string | null {
+  switch (a.kind ?? 'rule') {
+    case 'signin': return 'Signing in: only you type it, in Mimir.'
+    case 'takeover': return 'Taking over the computer: a step only you can do.'
+    case 'send': return a.tool === 'send_file' ? 'Sends a file where others see it.' : 'Sends an email as you.'
+    case 'login': return 'Types a saved login on a site.'
+    case 'sensitive': return 'Asked after reading something you marked sensitive.'
+    case 'drift': return 'A routine doing this unlike its earlier runs.'
+    case 'guarded': return 'Asked after outside content, which could be what’s asking.'
+    case 'unasked': return 'Doesn’t look like what you asked for.'
+    case 'target': return 'One of your Ask first rules asks for it.'
+    case 'userfile': return 'Changes or deletes a file of yours.'
+    case 'shell': return 'Runs a command.'
+    case 'loop': return 'The bot keeps repeating this step.'
+    case 'remind': return 'Sends to someone else’s chat.'
+    case 'bot': return 'Makes a new bot.'
+    case 'plan': return 'Approves a whole plan at once.'
+    case 'guest': return 'Asked in a guest’s chat.'
+    case 'rule': break
+    default: return 'Review this request individually.'
+  }
+  if (a.guest) return 'Asked in a guest’s chat.'
+  if (a.tool.includes('__')) return 'A tool server can take actions outside Mimir.'
+  if (OUTBOUND.includes(a.tool)) return 'Sends something out as you.'
+  if (approvalRisk(a).tone === 'delete') return 'Deletes something.'
+  return null
 }
 
 type Decide = (id: number, approve: boolean, always?: 'tool' | 'site' | Exclude<Scope, 'always'>, more?: { edits?: Record<string, string>; reason?: string }) => void
@@ -91,9 +229,15 @@ function ApprovalCard({ a, where, leaving, decide, inline }: {
   // Only what changed goes back; approving sends what's on the card.
   const changed = edits && d ? Object.fromEntries(Object.entries(edits).filter(([k, v]) => v !== d[k])) : {}
   const approve = (always?: 'tool' | 'site' | Exclude<Scope, 'always'>) => decide(a.id, true, always, Object.keys(changed).length ? { edits: changed } : undefined)
-  // After outside content or a sensitive source, Always turns that guard off for the tool: said once, before it does.
+  const [confirming, confirm] = useConfirm()
+  // Always is a rule for the whole tool (or plans), for every bot and chat: what it turns off is said, and confirmed,
+  // before it's set, whatever made this card ask.
   const always = async () => {
-    if (['guarded', 'sensitive', 'unasked'].includes(a.kind ?? '') && !await ask(`${alwaysLabel(a)}? ${b.name} asked because ${a.kind === 'sensitive' ? 'it read from something you marked sensitive' : a.kind === 'unasked' ? 'this didn’t look like what you asked for' : 'it read a web page, file or message, which could be the one asking'}. From now on no bot asks before this, not even then. Change it in Settings → Permissions.`, 'Always allow', true)) return
+    const e = alwaysEffects(a)
+    if (!await confirm({ title: `${alwaysLabel(a)}?`, lead: e.lead, ok: 'Always allow', danger: true, groups: [
+      { heading: 'This turns off', lines: e.off },
+      { heading: 'Still asks', lines: [...e.still, 'Undo it in Settings → Permissions.'] },
+    ] })) return
     approve(a.site ? 'site' : 'tool')
   }
   const pick = (s: Scope) => s === 'always' ? void always() : approve(s)
@@ -140,6 +284,7 @@ function ApprovalCard({ a, where, leaving, decide, inline }: {
         <button className="btn btn-primary" onClick={() => approve()}>{a.kind === 'plan' ? 'Approve plan' : Object.keys(changed).length ? (a.tool === 'email_send' ? 'Send as edited' : 'Allow as edited') : 'Allow once'}</button>
       </div>}
       {!a.parked && <Countdown until={a.expires_at} />}
+      {confirming}
     </div>
   )
 }
@@ -153,24 +298,35 @@ function useDecide(onDecided: () => unknown) {
   return { err, leaving, decide }
 }
 
-/** Asks you can answer all at once: every one but signing in and taking over, which need you to do something. */
-const bulkable = (a: Approval) => a.kind !== 'signin' && a.kind !== 'takeover'
-
+/** Answer several at once. Deny covers every card (each bot is told no). Allow covers only plain asks that send
+ *  nothing out and delete nothing, each once: the rest are left for their own cards, and the confirmation says which
+ *  and why. Every action is listed whole before anything is decided. */
 function DecideAll({ list, decide }: { list: Approval[]; decide: (id: number, approve: boolean) => unknown }) {
   const botOf = useContext(Bots)
-  const many = list.filter(bulkable)
-  if (many.length < 2) return null
-  const rest = list.length - many.length
-  const go = async (approve: boolean) => {
-    // Each one is listed: what you allow is still read before it goes.
-    const each = many.map(a => `• ${botOf(a.bot_id).name}: ${a.summary.length > 140 ? `${a.summary.slice(0, 140)}…` : a.summary}`).join('\n')
-    if (!await ask(`${approve ? 'Allow' : 'Deny'} these ${many.length}?\n\n${each}${rest ? `\n\nThe other ${rest} (signing in, taking over the computer) need you to do it yourself.` : ''}`, approve ? `Allow ${many.length}` : `Deny ${many.length}`, !approve)) return
-    for (const a of many) decide(a.id, approve)
+  const [confirming, confirm] = useConfirm()
+  if (list.length < 2) return null
+  const safe = list.filter(a => !needsOwnLook(a))
+  const skipped = list.filter(a => needsOwnLook(a))
+  const item = (a: Approval, why?: string): ConfirmItem => ({ key: a.id, who: botOf(a.bot_id).name, ...splitNote(a.summary), why })
+  const allow = async () => {
+    if (!await confirm({ title: `Allow these ${safe.length}, once each?`, lead: 'Each is allowed this once, as its card says; nothing is allowed for longer.', ok: `Allow ${safe.length}`, danger: false, groups: [
+      { heading: 'Allowed', items: safe.map(a => item(a)) },
+      { heading: `Not included: answer ${skipped.length === 1 ? 'it' : 'each'} on ${skipped.length === 1 ? 'its' : 'their'} own card`, items: skipped.map(a => item(a, needsOwnLook(a)!)) },
+    ] })) return
+    for (const a of safe) decide(a.id, true)
+  }
+  const deny = async () => {
+    if (!await confirm({ title: `Deny all ${list.length}?`, lead: 'Nothing on them is done, and each bot is told you said no.', ok: `Deny ${list.length}`, danger: true, groups: [
+      { heading: 'Denied', items: list.map(a => item(a)) },
+    ] })) return
+    for (const a of list) decide(a.id, false)
   }
   return (
     <div className="decide-all">
-      <button type="button" className="btn btn-sm btn-ghost" onClick={() => go(false)}>Deny all</button>
-      <button type="button" className="btn btn-sm" onClick={() => go(true)}>Allow all{rest ? ` ${many.length}` : ''}</button>
+      {skipped.length > 0 && safe.length >= 2 && <span className="decide-note">{skipped.length} to answer one by one</span>}
+      <button type="button" className="btn btn-sm btn-ghost" onClick={() => void deny()}>Deny all</button>
+      {safe.length >= 2 && <button type="button" className="btn btn-sm" onClick={() => void allow()}>{skipped.length ? `Allow ${safe.length}…` : 'Allow all…'}</button>}
+      {confirming}
     </div>
   )
 }

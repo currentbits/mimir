@@ -52,7 +52,9 @@ export const skillSlug = (name: string) => name.toLowerCase().replace(/[^\p{L}\p
 export function RehearsalResult({ r, onClose }: { r: Rehearsed; onClose: () => void }) {
   return (
     <div className="rehearsal">
-      <div className="rehearsal-head"><b>Rehearsal</b><span className="hint grow">Nothing was sent or changed.</span><button className="btn btn-ghost btn-sm" onClick={onClose}>Close</button></div>
+      <div className="rehearsal-head"><b>Rehearsal</b><span className="hint grow">Nothing was sent or changed{r.run ? ` · run #${r.run} in Activity` : ''}.</span><button className="btn btn-ghost btn-sm" onClick={onClose}>Close</button></div>
+      {!!r.input?.length && <div><span className="field-label">It ran on</span><ul>{r.input.map((w, i) => <li key={i} className="selectable">{w}</li>)}</ul></div>}
+      {!!r.missing?.length && <span className="hint">{r.missing.join(' ')}</span>}
       {r.would.length > 0
         ? <div><span className="field-label">It would have</span><ul>{r.would.map((w, i) => <li key={i} className="selectable">{w}</li>)}</ul></div>
         : <span className="hint">It wouldn’t change or send anything.</span>}

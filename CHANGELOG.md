@@ -5,6 +5,13 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 ## Unreleased
 
 ### Permissions
+- **Waiting approvals get checked again.** Changes to access, blocked tools and daily email limits still apply
+  when a routine’s request runs later. Clearing history keeps the limit in place.
+- **Review a batch before allowing it.** See the full actions and which requests need an individual answer,
+  including saved logins, email and unusual routine activity. Always explains its scope for plans, repeated steps
+  and reminders to other people.
+- **Conversation privacy follows tool cards.** Interactive cards respect private and sensitive sources and check
+  repeated actions. Asking before saving memories works after reading a web page too.
 - **Check recipients before sending.** In Settings → Permissions → What would happen?, enter the To and Cc addresses
   together. Mimir shows which rule applies and updates the answer as you change rules.
 - **Task access ends on pause.** Resuming requires fresh permission. Independent routines in the same chat cannot
@@ -50,6 +57,10 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   triage, meeting prep), written by your AI account from a made-up day, before you connect your email or calendar.
 
 ### Routines
+- **Rehearse with the trigger in context.** Check a meeting brief, queued event or quiet watch without consuming
+  the event or changing what the watch has seen. Inbox watches require your own private chat.
+- **Keep the right event on retry.** Meeting briefs remember the scheduled meeting. Pausing a routine keeps its
+  queue, and a failed one-time event stays available to retry. Clock schedules handle daylight saving changes.
 - **Plan a run without asking a bot.** Choose **Once** for a reminder or **Calendar event** to run before a meeting.
   Clock schedules show the next three times that fit before the end date.
 - **Set alerts in the editor.** Add **Only tell me when** from the start or check a condition against past results

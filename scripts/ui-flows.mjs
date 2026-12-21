@@ -257,6 +257,83 @@ await p.locator('.row').filter({ hasText: 'Emails to anyone outside acme.com' })
 check('removing a rule refreshes the same preview', await until(async () => await p.locator('.preview-ask').count() === 1))
 execFileSync('sqlite3', [db, "DELETE FROM settings WHERE key='email_accounts'"])
 await p.locator('.sheet-close').click()
+
+// Answering several cards at once (#364): Allow covers only plain asks, each listed whole with the action before any
+// note; the cards that need their own look are named with why, and stay. Always says what it turns off (#362).
+const sql = q => execFileSync('sqlite3', [db, q]).toString().trim()
+const [adaChat, adaBot] = sql("SELECT chat_id, bot_id FROM messages WHERE content LIKE '%hello Ada%' LIMIT 1").split('|')
+const longAction = `Open https://example.com/${'a/'.repeat(90)}TAIL-B-VISIBLE`
+const seedCard = (tool, kind, summary, site = null) => sql(`INSERT INTO approvals(chat_id, bot_id, tool, summary, created_at, expires_at, kind, site)
+  VALUES (${adaChat}, ${adaBot}, '${tool}', '${summary.replace(/'/g, "''")}', strftime('%s','now'), strftime('%s','now') + 3000, '${kind}', ${site ? `'${site}'` : 'NULL'}); SELECT last_insert_rowid();`)
+const status = id => sql(`SELECT status FROM approvals WHERE id=${id}`)
+const cards = {
+  plain: seedCard('memory_store', 'rule', 'Remember "PLAIN-ONE": a note'),
+  long: seedCard('web_fetch', 'rule', longAction, 'example.com'),
+  sensitive: seedCard('email_send', 'sensitive', `This run read from Bank, which you marked sensitive. Email to dana@example.com: ${'x'.repeat(160)} SENSITIVE-ACTION`),
+  drift: seedCard('memory_store', 'drift', "Unlike this routine's earlier runs (somewhere new). Remember \"DRIFT-ONE\""),
+  email: seedCard('email_send', 'send', 'Email to sam@example.com: "Hi"'),
+  login: seedCard('computer_signin', 'login', 'Type your saved login on bank.example', 'bank.example'),
+  guarded: seedCard('memory_forget', 'guarded', 'Forget "GUARDED-ONE"'),
+}
+await p.locator('.inbox-item').click()
+const allowSome = p.getByRole('button', { name: 'Allow 2…' })
+check('Allow all counts only the plain asks', await until(async () => await allowSome.count() === 1))
+check('the others are said to need their own answer', (await main()).includes('5 to answer one by one'))
+await allowSome.click()
+const dlg = p.locator('.confirm-box')
+check('confirming starts on Cancel', await dlg.getByRole('button', { name: 'Cancel' }).evaluate(el => el === document.activeElement))
+await p.keyboard.press('Shift+Tab')
+check('keyboard focus stays inside the confirmation', await dlg.getByRole('button', { name: 'Allow 2' }).evaluate(el => el === document.activeElement))
+await p.keyboard.press('Escape')
+check('Escape leaves the whole batch pending', await until(async () => !(await dlg.count())) && Object.values(cards).every(id => status(id) === 'pending'))
+await allowSome.click()
+const allowed = dlg.locator('section[aria-label="Allowed"] .confirm-item'), skipped = dlg.locator('section[aria-label^="Not included"] .confirm-item')
+check('the confirmation lists the two it allows', await allowed.count() === 2 && await skipped.count() === 5)
+check('a long action is shown whole', (await allowed.allInnerTexts()).some(t => t.includes(longAction)))
+const skippedText = (await skipped.allInnerTexts()).join('\n')
+check('each left-out card says why', ['Sends an email as you.', 'marked sensitive', 'unlike its earlier runs', 'saved login', 'outside content'].every(w => skippedText.includes(w)), skippedText)
+const sens = dlg.locator('.confirm-item', { hasText: 'SENSITIVE-ACTION' })
+check('the action comes before the sensitive note, whole', (await sens.locator('.confirm-action').innerText()).endsWith('SENSITIVE-ACTION')
+  && (await sens.locator('.confirm-note').innerText()).startsWith('This run read from Bank'))
+await p.setViewportSize({ width: 320, height: 640 })
+const fitsPhone = async () => {
+  const box = await dlg.boundingBox(), ok = await dlg.getByRole('button', { name: 'Allow 2' }).boundingBox()
+  return box.x >= 0 && box.x + box.width <= 320 && ok.y + ok.height <= 640 && await dlg.evaluate(el => el.scrollWidth <= el.clientWidth)
+}
+check('the confirmation fits a phone, its buttons in view', await until(fitsPhone, 3000))
+await p.setViewportSize({ width: 1280, height: 860 })
+await dlg.getByRole('button', { name: 'Allow 2' }).click()
+check('Allow all allows only those two', await until(async () => status(cards.plain) === 'approved' && status(cards.long) === 'approved')
+  && ['sensitive', 'drift', 'email', 'login', 'guarded'].every(k => status(cards[k]) === 'pending'))
+await p.setViewportSize({ width: 320, height: 800 })
+check('the cards left fit a phone', await until(async () => await p.locator('.inbox').evaluate(el => el.scrollWidth <= el.clientWidth), 3000))
+await p.setViewportSize({ width: 1280, height: 860 })
+
+// Always on a reminder card is a rule for every person and every routine: confirmed, naming that. Cancel sets nothing.
+cards.remind = seedCard('routine_create', 'remind', 'Remind Sam at 9:00: take out the bins, in sam\'s own chat')
+cards.plan = seedCard('plan_propose', 'plan', 'Uses: read web pages, remember things\nPlan:\n1. Look it up\n2. Note it')
+const card = text => p.locator('.approval', { hasText: text })
+const pickAlways = async (text, label) => {
+  await until(async () => await card(text).count() === 1)
+  await card(text).getByRole('button', { name: 'Allow for…' }).click()
+  await card(text).locator('.scope', { hasText: label }).click()
+}
+await pickAlways('take out the bins', 'Always: create routines')
+check('Always on a reminder says it covers every person', await until(async () => (await dlg.innerText().catch(() => '')).includes('every person, not only this one')))
+await dlg.getByRole('button', { name: 'Cancel' }).click()
+check('cancelled, the reminder stays and no rule is set', status(cards.remind) === 'pending' && sql("SELECT count(*) FROM policy_rules WHERE tool='routine_create'") === '0')
+await pickAlways('Look it up', 'Always approve plans')
+const planText = await dlg.innerText().catch(() => '')
+check('Always approve plans says bots approve their own, on any site', await until(async () => (await dlg.innerText().catch(() => '')).includes('Bots approve their own plans')) && planText.includes('covers every site'), planText)
+await dlg.getByRole('button', { name: 'Always allow' }).click()
+check('confirmed, plans are set to Always', await until(async () => status(cards.plan) === 'approved') && sql("SELECT action FROM policy_rules WHERE tool='plan_propose'") === 'allow')
+await api('set_rule', { tool: 'plan_propose', action: 'default' })
+
+// Deny all covers every card, the risky ones too.
+await p.getByRole('button', { name: 'Deny all' }).click()
+check('Deny all lists all six', await until(async () => await dlg.locator('section[aria-label="Denied"] .confirm-item').count() === 6))
+await dlg.getByRole('button', { name: 'Deny 6' }).click()
+check('Deny all denies them', await until(async () => ['sensitive', 'drift', 'email', 'login', 'guarded', 'remind'].every(k => status(cards[k]) === 'denied')))
 await p.screenshot({ path: '/tmp/ss/ui-flows-end.png' })
 console.log(errs.length ? errs.join('\n') : 'no page errors')
 console.log(failed ? `${failed} FAILED` : 'ALL PASS'); await b.close()

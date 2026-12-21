@@ -1262,7 +1262,7 @@ async fn keep_card(ctx: &ToolCtx, client: &mut Client, full: &str, uri: &str, ar
         Some(t) => t.to_string(),
         None => String::from_utf8(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, page["blob"].as_str().context("empty page")?)?)?,
     };
-    ctx.db.tool_card_add(run, ctx.chat_id, ctx.bot_id, full, &html, &card_csp(page), args, res)?;
+    ctx.db.tool_card_add(run, ctx.chat_id, ctx.bot_id, ctx.conv, full, &html, &card_csp(page), args, res)?;
     Ok(())
 }
 
@@ -1280,10 +1280,16 @@ pub fn card_page(db: &Db, key: &str) -> Option<(String, String)> {
 /// arm its own stack space) already sits near Windows' test-thread stack.
 pub fn card_call<'a>(db: &'a Db, key: &'a str, name: &'a str, args: &'a Value) -> futures_util::future::BoxFuture<'a, Result<Value>> {
     Box::pin(async move {
-        let (chat, bot, tool) = db.tool_card_owner(key)?.context("that card is gone")?;
+        let (chat, bot, conv, tool) = db.tool_card_owner(key)?.context("that card is gone")?;
         let (server, _) = split(&tool).context("not a tool server's card")?;
-        let ctx = ToolCtx::new(db.clone(), bot, chat);
+        let mut ctx = ToolCtx::new(db.clone(), bot, chat);
+        ctx.conv = conv;
+        ctx.sticky = true;
+        ctx.card_key = Some(key.to_owned());
         ctx.pre_taint();
+        if let Some(kept) = db.setting(&crate::tools::private_key(bot, conv))? {
+            ctx.restore_private(&kept);
+        }
         Ok(match crate::tools::call(&ctx, &format!("{server}{SEP}{name}"), args).await {
             Ok(text) => ctx.raw_result.lock().unwrap().take().unwrap_or_else(|| json!({"content": [{"type": "text", "text": text}]})),
             Err(e) => json!({"content": [{"type": "text", "text": format!("{e:#}")}], "isError": true}),
@@ -1734,7 +1740,8 @@ for line in sys.stdin:
         assert_eq!(refresh(&db, &conf).await.unwrap(), 2);
         assert_eq!(find(&db, "demo__show").unwrap().ui.as_deref(), Some("ui://demo/card"));
 
-        let ctx = ToolCtx::new(db.clone(), 1, 1).with_run(Some(7));
+        let mut ctx = ToolCtx::new(db.clone(), 1, 1).with_run(Some(7));
+        ctx.conv = 99; // A topic has its own private-source state.
         assert_eq!(call(&ctx, "demo__show", &json!({"q": 1})).await.unwrap(), "shown show", "the text answer stays (Telegram, the model)");
         call(&ctx, "demo__save", &json!({})).await.unwrap();
         let cards = db.tool_cards(7).unwrap();
@@ -1749,6 +1756,43 @@ for line in sys.stdin:
         confirm_read_only(&db, "demo", &["show".into()]).unwrap();
         let r = card_call(&db, &cards[0].key, "show", &json!({})).await.unwrap();
         assert_eq!(r["structuredContent"], json!({"n": 3}), "{r}");
+        // Each call starts a new context. Repeated reads still stop, and a private read in the topic since
+        // the card was posted must guard even a short lookup. Neither action reopens the original run.
+        for _ in 1..crate::tools::LOOP_READS - 1 {
+            let r = card_call(&db, &cards[0].key, "show", &json!({})).await.unwrap();
+            assert_eq!(r["structuredContent"], json!({"n": 3}), "{r}");
+        }
+        for (kind, kept, approve) in [("loop", None, true), ("loop", None, false), ("guarded", Some("1"), false), ("sensitive", Some("bank"), false)] {
+            if let Some(value) = kept {
+                db.set_setting(&crate::tools::private_key(1, ctx.conv), value).unwrap();
+            }
+            let db2 = db.clone();
+            let key = cards[0].key.clone();
+            let click = tokio::spawn(async move { card_call(&db2, &key, "show", &json!({})).await.unwrap() });
+            let pending = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if let Some(a) = db.approvals_pending().unwrap().pop() {
+                        break a;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+            assert_eq!(pending.kind, kind);
+            db.approval_decide(pending.id, approve, None).unwrap();
+            let result = click.await.unwrap();
+            if approve {
+                assert_eq!(result["structuredContent"], json!({"n": 3}), "{result}");
+                // Allow once starts a fresh batch. The next iteration must still stop at its fifth read.
+                for _ in 1..crate::tools::LOOP_READS {
+                    let r = tokio::time::timeout(std::time::Duration::from_secs(5), card_call(&db, &cards[0].key, "show", &json!({})))
+                        .await.expect("a new batch should not prompt immediately").unwrap();
+                    assert_eq!(r["structuredContent"], json!({"n": 3}), "{r}");
+                }
+            } else {
+                assert_eq!(result["isError"], true);
+            }
+        }
+        assert_eq!(db.tool_cards(7).unwrap().len(), 1);
         db.set_rule("demo__save", "deny").unwrap();
         let r = card_call(&db, &cards[0].key, "save", &json!({})).await.unwrap();
         assert_eq!(r["isError"], true, "{r}");

@@ -255,7 +255,13 @@ pub enum Trigger<'a> {
 
 /// One agent turn: bootstrap + recall → provider (with tools) → log.
 /// Every turn is recorded in the run log (status, model, tokens, cost, tool calls).
-pub async fn turn(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) -> Result<String> {
+/// Keep the provider and tool futures out of the layout of callers such as the CLI's command dispatcher.
+pub fn turn<'a>(provider: &'a Provider, ctx: &'a ToolCtx, trigger: Trigger<'a>) -> futures_util::future::BoxFuture<'a, Result<String>> {
+    Box::pin(async move { turn_run(provider, ctx, trigger).await.map(|(_, reply)| reply) })
+}
+
+/// Rehearsals use the id returned with their reply to find the steps even when another runs alongside.
+pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) -> Result<(i64, String)> {
     // Routines can run on a lighter model of the same account (Settings → Routines), which stretches the plan's windows.
     let lighter;
     let provider = match &trigger {
@@ -354,7 +360,110 @@ pub async fn turn(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) -> R
         let light = provider.with_model(ctx.db.setting(&format!("routine_model:{}", provider.kind())).ok().flatten().as_deref());
         spawn_catch_up(ctx.db.clone(), light, ctx.bot_id, ctx.conv);
     }
-    out.map(|(text, _)| text)
+    out.map(|(text, _)| (run, text))
+}
+
+/// What a rehearsal ran on, for the person: each input a real run would have had, and why one is missing.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct RehearsalInput {
+    pub used: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+/// Before a rehearsal: what a real run of `r` would be handed first (`runtime::run_routine`), added to its prompt the same
+/// way and marked as outside content the same way, so it works on something and asks where a real run would. Nothing is
+/// used up or moved: queued emails and calls stay queued, the watch keeps what it last saw, the schedule stays. With
+/// nothing to hand (no queued email, the calendar event isn't due yet), it takes the next matching meeting or the latest
+/// matching email, and says which.
+pub async fn rehearsal_input(db: &db::Db, r: &mut db::Routine) -> RehearsalInput {
+    let mut got = RehearsalInput::default();
+    if let Err(e) = db.check_trigger_chat(r.chat_id, &r.cron) {
+        got.missing.push(format!("Skipped the trigger because {e}."));
+        return got;
+    }
+    // Timed off the calendar: the event the next run is for, else the next matching one.
+    if let Ok(Some(t)) = calendar::trigger(&r.cron) {
+        let now = db::now();
+        match calendar::events(now, now + 14 * 86_400).await {
+            Ok(evs) => {
+                let start = db.routine_slot(r, t.before).unwrap_or(r.next_fire + t.before);
+                rehearsal_event(r, &t, &evs, start, now, &mut got);
+            }
+            Err(e) => got.missing.push(format!("Couldn't read your calendar ({e:#}): it ran without an event.")),
+        }
+    }
+    // Started by an event: what's queued for its next run (left there), else the latest matching email.
+    if let Ok(Some(on)) = events::on(&r.cron) {
+        let mail = matches!(on, events::On::Mail(_));
+        let mut came = None;
+        let queued: Vec<String> = db.routine_events(r.id).unwrap_or_default().into_iter().map(|e| e.1).collect();
+        if !queued.is_empty() {
+            let n = queued.len();
+            let what = match (mail, n) {
+                (true, 1) => "1 email",
+                (true, _) => "emails",
+                (false, 1) => "1 event",
+                (false, _) => "events",
+            };
+            got.used.push(format!("{}{what} waiting for its next run (still waiting: a rehearsal doesn't use them up).", if n > 1 { format!("{n} ") } else { String::new() }));
+            came = Some(queued);
+        } else if let events::On::Mail(rule) = &on {
+            match latest_mail(db, rule).await {
+                Ok(Some((text, said))) => {
+                    got.used.push(format!("The latest matching email in your inbox: {said} (nothing has come for it since its last run)."));
+                    came = Some(vec![text]);
+                }
+                Ok(None) => got.missing.push(format!("None of the 20 newest emails in your inbox match ({}): it ran without one.", on.words())),
+                Err(e) => got.missing.push(format!("Couldn't look at your inbox ({e:#}): it ran without an email.")),
+            }
+        } else {
+            got.missing.push(format!("Nothing has come for it yet ({}): it ran without one, where a real run would wait.", on.words()));
+        }
+        match came {
+            Some(evs) => {
+                r.tainted = true;
+                r.prompt.push_str(&events::note(&on, &evs));
+            }
+            None => r.prompt.push_str(&format!("\n\n[Rehearsal: nothing came for this run ({}), so there's nothing to work on.]", on.words())),
+        }
+    }
+    // A watched quiet check: one look now, nothing kept.
+    if let Some(w) = watch::rehearse(db, r).await {
+        r.tainted |= w.outside;
+        r.prompt.push_str(&w.note);
+        if w.outside { got.used.push(w.said) } else { got.missing.push(w.said) }
+    }
+    got
+}
+
+/// A calendar routine's rehearsal: the event its next run is for (else the next matching one that isn't over), handed
+/// over as a real run's is, and marked as outside content (an invite is someone else's words).
+fn rehearsal_event(r: &mut db::Routine, t: &calendar::Trigger, evs: &[calendar::Event], start: i64, now: i64, got: &mut RehearsalInput) {
+    match t.event_starting(evs, start).filter(|e| e.end > now).or_else(|| evs.iter().find(|e| e.start >= now && t.matches(e)).cloned()) {
+        Some(ev) => {
+            r.tainted = true;
+            r.prompt.push_str(&calendar::run_note(&ev));
+            got.used.push(format!("The calendar event “{}” on {} (the next one it runs for).", ev.title, tools::fmt_ts(ev.start)));
+        }
+        None => {
+            r.prompt.push_str("\n\n[Rehearsal: there's no calendar event for this run (none matching in the next two weeks).]");
+            got.missing.push(format!("No calendar event matches ({}) in the next two weeks: it ran without one, where a real run wouldn't run.", t.words()));
+        }
+    }
+}
+
+/// The newest of the 20 newest emails in the inbox that `rule` matches, as a run is handed it, and who it's from and
+/// what it's about. Read without marking anything read; where the mail trigger reads up to stays as it was.
+async fn latest_mail(db: &db::Db, rule: &events::Rule) -> Result<Option<(String, String)>> {
+    use anyhow::Context as _;
+    let a = email::account(db).context("no mailbox is connected (Settings → Email)")?;
+    let heads = |h: &[u8]| mail_parser::MessageParser::default().parse(h).is_some_and(|m| rule.heads(&email::who(m.from()), m.subject().unwrap_or("")));
+    let mails = email::recent_mail(&a, heads).await?;
+    Ok(mails.iter().rev().find_map(|raw| {
+        let text = rule.matched(raw)?;
+        let m = mail_parser::MessageParser::default().parse(raw)?;
+        Some((text, format!("{} · {}", email::who(m.from()), m.subject().unwrap_or("(no subject)"))))
+    }))
 }
 
 /// Out of `turn` itself: a task spawned inside it can't be proven Send (turn → tools → ask_bot → turn).
@@ -1671,8 +1780,98 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// Held by a test that points MIMIR_CLAUDE_BIN / MIMIR_GROK_BIN at a fake CLI (the environment is the process's).
     pub(crate) static FAKE_CLI: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// #358: a meeting brief's rehearsal is handed the meeting its next run is for (else the next matching one), as a
+    /// real run is, and marked as outside content; with none, it says so.
+    #[test]
+    fn a_rehearsed_meeting_brief_gets_its_meeting() {
+        let now = 1_900_000_000;
+        let ev = |title: &str, start: i64, people: usize| calendar::Event { title: title.into(), start, end: start + 3600, attendees: (0..people).map(|i| format!("p{i}")).collect(), emails: vec![] };
+        let evs = vec![ev("Lunch", now + 1800, 1), ev("Pitch", now + 3 * 3600, 2), ev("Review", now + 5 * 3600, 2)];
+        let t = calendar::trigger("calendar:60:meetings").unwrap().unwrap();
+        let mut r = db::Routine { cron: "calendar:60:meetings".into(), prompt: "brief me".into(), next_fire: now + 4 * 3600, ..db::Routine::rehearsal(1, 0) };
+        let mut got = RehearsalInput::default();
+        rehearsal_event(&mut r, &t, &evs, now + 5 * 3600, now, &mut got);
+        assert!(r.tainted && r.prompt.contains("The calendar event this run is for") && r.prompt.contains("Review"), "the one its next run is for: {}", r.prompt);
+        assert!(got.used[0].contains("Review") && got.missing.is_empty());
+        // Its next run isn't known (no slot yet): the next matching meeting, not the lunch alone.
+        let mut r = db::Routine { next_fire: db::IDLE, ..r };
+        r.prompt = "brief me".into();
+        r.tainted = false;
+        let mut got = RehearsalInput::default();
+        rehearsal_event(&mut r, &t, &evs, db::IDLE, now, &mut got);
+        assert!(r.tainted && r.prompt.contains("Pitch") && !r.prompt.contains("Lunch"), "{}", r.prompt);
+        let mut r = db::Routine { prompt: "brief me".into(), tainted: false, ..r };
+        let mut got = RehearsalInput::default();
+        rehearsal_event(&mut r, &t, &evs[..1], db::IDLE, now, &mut got);
+        assert!(!r.tainted && got.used.is_empty() && got.missing[0].starts_with("No calendar event matches"), "{:?}", got.missing);
+        assert!(r.prompt.contains("there's no calendar event for this run"));
+    }
+
+    /// #358: an event routine's rehearsal is handed what's waiting for its next run, marked as outside content, and leaves
+    /// it waiting (and its schedule alone). Nothing waiting: it runs, saying there's nothing.
+    #[tokio::test]
+    async fn a_rehearsed_event_routine_gets_what_came_and_leaves_it_queued() {
+        let p = std::env::temp_dir().join(format!("mimir-rehearse-event-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let d = db::Db::open(&p).unwrap();
+        let r = d.routine_create(1, 0, "webhook", "say what the build did", false).unwrap();
+        d.routine_event_add(r.id, "{\"build\":\"red\"}").unwrap();
+        let before = d.routine(r.id).unwrap().unwrap();
+        let mut x = before.clone();
+        let got = rehearsal_input(&d, &mut x).await;
+        assert!(x.tainted && x.prompt.contains("<event>") && x.prompt.contains("\"build\":\"red\""), "{}", x.prompt);
+        assert!(got.used.len() == 1 && got.used[0].contains("still waiting") && got.missing.is_empty(), "{got:?}");
+        assert_eq!(d.routine_events(r.id).unwrap().len(), 1, "still queued for the real run");
+        let after = d.routine(r.id).unwrap().unwrap();
+        assert_eq!((after.next_fire, after.retries, after.tainted), (before.next_fire, before.retries, before.tainted), "the routine itself is untouched");
+        d.routine_events_clear(r.id, i64::MAX).unwrap();
+        let mut x = d.routine(r.id).unwrap().unwrap();
+        let got = rehearsal_input(&d, &mut x).await;
+        assert!(!x.tainted && got.used.is_empty() && got.missing[0].starts_with("Nothing has come for it yet"), "{got:?}");
+        assert!(x.prompt.contains("nothing came for this run"));
+    }
+
+    /// #358: each rehearsal knows its own run, so two at once show their own steps.
+    #[tokio::test]
+    async fn turn_run_names_its_own_run() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let mut req = vec![];
+                    let mut buf = vec![0u8; 65536];
+                    while let Ok(n) = s.read(&mut buf).await {
+                        req.extend_from_slice(&buf[..n]);
+                        let t = String::from_utf8_lossy(&req).to_string();
+                        let len = t.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()));
+                        if n == 0 || t.find("\r\n\r\n").zip(len).is_some_and(|(h, len)| req.len() >= h + 4 + len) {
+                            break;
+                        }
+                    }
+                    let body = r#"{"choices":[{"message":{"role":"assistant","content":"Seen."}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                });
+            }
+        });
+        let p = std::env::temp_dir().join(format!("mimir-turn-run-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let d = db::Db::open(&p).unwrap();
+        let provider = Provider::new("openai", Some("m".into()), Some(format!("http://{addr}/v1")), Some("k".into()), std::env::temp_dir()).unwrap();
+        let mut ctx = ToolCtx::new(d.clone(), 1, 0);
+        ctx.rehearsal = true;
+        let (a, b) = (db::Routine { prompt: "one".into(), ..db::Routine::rehearsal(1, 0) }, db::Routine { prompt: "two".into(), ..db::Routine::rehearsal(1, 0) });
+        let ((ra, _), (rb, _)) = tokio::try_join!(turn_run(&provider, &ctx, Trigger::Routine(&a)), turn_run(&provider, &ctx, Trigger::Routine(&b))).unwrap();
+        assert!(ra > 0 && rb > 0 && ra != rb);
+        let runs = d.runs(Some(0), 10).unwrap();
+        assert!([ra, rb].iter().all(|id| runs.iter().any(|x| x.id == *id && x.trigger == "rehearsal")), "{runs:?}");
+    }
 
     /// #218: a resumed claude or grok keeps its first turn's instructions, so changed ones come along in the next
     /// message, once. A fake CLI records each run's instructions, message and --resume.

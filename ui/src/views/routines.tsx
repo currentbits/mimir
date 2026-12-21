@@ -231,7 +231,7 @@ function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills =
       {draft.quiet && (
         <label className="field-label"><span>Watch (optional)</span>
           <input className="input" value={draft.watch} placeholder="https://… or mail" onChange={e => setDraft({ ...draft, watch: e.target.value })} />
-          <span className="hint">A page, a feed, or <code>mail</code> for new unread email. Mimir looks first and only runs the AI when it changed, so checking often costs almost nothing.</span>
+          <span className="hint">A page, a feed, or <code>mail</code> for new unread email (only in your own private chat). Mimir looks first and only runs the AI when it changed, so checking often costs almost nothing.</span>
           {offers.filter(o => o.url !== draft.watch.trim()).map(o => (
             <span key={o.url} className="hint">
               Watch this instead: <code>GET {o.url}</code>{o.holds && <> (it holds “{o.holds}”)</>}. The page loaded it on the bots’ computer; watching it needs no browser, and it’s sent with the bot’s own login there.{' '}
@@ -355,7 +355,7 @@ export function RoutinesView({ chatId, bots }: { chatId: number; bots: Bot[] }) 
                     {r.only_when && <div className="hint selectable">Only when {r.only_when}</div>}
                     {(r.cron === 'webhook' || r.cron.startsWith('github:')) && <WebhookAddress chatId={chatId} id={r.id} />}
                     <RoutineHealth s={stats.data?.find(x => x.id === r.id)} onReset={() => invoke('reset_watch_noise', { chatId, id: r.id }).then(stats.reload, e => setErr(String(e)))} />
-                    {rehearsal?.id === r.id && (rehearsal.r ? <RehearsalResult r={rehearsal.r} onClose={() => setRehearsal(null)} /> : <p className="hint">Rehearsing… it runs for real, but anything it would send or change is only described.</p>)}
+                    {rehearsal?.id === r.id && (rehearsal.r ? <RehearsalResult r={rehearsal.r} onClose={() => setRehearsal(null)} /> : <p className="hint">Rehearsing… it runs for real on what a real run would get (its meeting, the latest matching email, the watched page), but anything it would send or change is only described.</p>)}
                   </div>
                   <div className="routine-actions">
                     <Switch label={r.paused ? `Resume: ${when(r)}` : `Pause: ${when(r)}`} checked={!r.paused} onChange={on => update(r, { paused: !on }).catch(e => setErr(String(e)))} />

@@ -8,6 +8,10 @@ You can edit or pause a routine without losing it. If a setting is invalid, the 
 A routine a bot creates runs at most every 15 minutes, its prompt is up to 1,000 characters, and a chat holds at
 most 25 of them (routines you add yourself aren't limited).
 
+**When the clocks change.** A scheduled time in the skipped hour runs at the first valid minute after the jump.
+When an hour repeats, Mimir uses the first occurrence of each scheduled time still ahead. A daily reminder
+runs once. A frequent check can have a longer gap while the clock catches up.
+
 **Reminders and one-offs.** Choose **New routine → When → Once** and pick a future date and time on your device.
 You can also ask in chat. "Remind me in 2 hours to call mum" or "on Friday at 9, check if the invoice was paid"
 becomes a routine that runs once, at that time, and is then gone (the Routines tab shows it as *Once · Fri 16 Oct
@@ -37,6 +41,10 @@ Each run is told the event (its title, time and who's invited), so pair it with 
 minutes); one added with less notice than the lead time gets no run. Such a routine only lives in a private chat, since
 your calendar is private. For "the evening before tomorrow's first meeting", use a plain cron (`0 20 * * *`) and have
 the routine look at tomorrow's calendar.
+
+A retry keeps the original meeting start time. If the meeting has moved or been cancelled, Mimir skips the old
+slot and looks for the next eligible one. If the meeting started more than two minutes ago, the missed brief
+appears in Activity. The notice follows the routine’s delivery setting.
 
 ## Goals
 
@@ -118,8 +126,14 @@ A routine can start when something comes in instead of at a time. In the Routine
 What came is someone else's words: the run counts as having read outside content. Several emails or calls that come
 before the run starts go to one run together (up to 20). In chat, "tell me when the invoice from Acme arrives" makes a
 mail one (`cron` is `mail:<rule>`, or `slack:<rule>` for "tell me when someone says it's deployed in #releases"); it
-ends after the first match unless you say "every time". **Only the first one** does the same in the Routines tab. Bots
+ends after the first successful run unless you say "every time". **Only the first one** does the same in the Routines tab. Bots
 can't make webhooks or GitHub routines: the secret is yours to hand out.
+
+Queued events survive a pause or an edit that keeps the same trigger. If a one-time event routine fails, its
+input stays available for a retry. Watching the inbox, including a quiet check, requires your own private chat.
+Changing the trigger clears the old queue so a new rule cannot act on an unrelated event. An unattended run
+cannot change what it watches. Mimir checks the chat again before a scheduled run or rehearsal uses your
+calendar, email or Slack messages.
 
 ### Webhooks out
 
@@ -171,6 +185,11 @@ only described. You see what it found, the list of what it would have done, and 
 in the chat; Activity keeps the run as a rehearsal, and it doesn't count as the routine's run. Reading (web pages, your
 email, memory) does happen, so a rehearsal uses tokens like a run.
 
+Rehearsals show what they used and which inputs were missing. A calendar rehearsal looks up to 14 days ahead.
+An email rehearsal uses the queued messages first. With an empty queue, it looks for the latest match among
+the 20 newest inbox messages. A watch compares its current result to the last real check. Outside-content
+checks apply throughout. Rehearsing leaves the queue, schedule and watch history in place for the next run.
+
 ## Is it working, and what does it cost?
 
 Each routine in the Routines tab shows its last runs as dots (green ran, red failed, hollow missed; hover one for
@@ -202,7 +221,7 @@ your plan's own windows: how much of the 5-hour and weekly windows is used, and 
 
 **Model for routines** (also in Limits) runs every routine on a lighter model of the same account, e.g. `haiku` on
 Claude or `gpt-5-mini` on ChatGPT, while replies to you keep the bot's own model. Routines are usually the bulk of
-what a plan's windows go to, and most don't need the biggest model. A routine's **Test run** uses it too, so you can
+what a plan's windows go to, and most don't need the biggest model. **Rehearse** uses it too, so you can
 see whether it's good enough first. With bots on different kinds of account, there's one field for each kind. The same
 model names your chats and writes the "So far" line at the top of one you come back to.
 
@@ -260,8 +279,8 @@ Quiet checks don't act, with one exception: with [email](connect.md#email) set u
 draft (the **What I noticed** skill does). Each draft waits for your OK in **Needs you** before it's saved, and
 nothing is ever sent.
 
-A quiet check about one page, feed or your inbox can **watch** it (the page's address, or `mail` for new unread email;
-bots set it when you ask them to keep an eye on something). Mimir then looks itself before each run: when nothing
+A quiet check can **watch** one page, a feed or your inbox. Enter the page’s address, or use `mail` for new
+unread email in your own private chat. A watch stops reading mail if the chat becomes a guest or group chat. Mimir then looks itself before each run: when nothing
 changed, the AI doesn't run at all (the run log shows "nothing changed, no AI run", and the routine counts these as
 free). When something did change, the AI runs with what changed: the lines that are new or gone (for mail, the new
 unread messages), up to about 3,000 characters. So a check every 15 minutes costs a fetch, not 96 AI runs a day.
@@ -376,7 +395,8 @@ and when it went to your review or was done; then what's booked next. Turns in i
 not listed; Activity has every run.
 
 Routines run with nobody watching, so an approval a routine needs is **parked** there for 24 hours instead of being
-denied after 5 minutes; when you approve, that exact action runs and the chat says so. The menu-bar / tray icon shows
+denied after 5 minutes. When you approve, Mimir checks current access and limits again, then says whether it ran.
+Deleting a routine or pausing its goal closes its waiting requests. The menu-bar / tray icon shows
 the count, and its menu lists what's waiting with Allow and Deny, so you can answer without opening the window.
 
 ### One chat for decisions
