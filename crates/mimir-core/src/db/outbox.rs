@@ -44,6 +44,19 @@ impl Db {
         Ok(c.last_insert_rowid())
     }
 
+    /// The run a message waiting in the outbox is the result of, found by what it says (the newest such): a channel
+    /// that hears later whether it arrived (WhatsApp's delivery statuses) can say so there.
+    pub fn outbox_run(&self, bot: i64, kind: &str, ext: &str, text: &str) -> Result<Option<i64>> {
+        Ok(self
+            .c()
+            .query_row(
+                "SELECT run_id FROM outbox WHERE bot_id=?1 AND kind=?2 AND ext=?3 AND text=?4 AND run_id IS NOT NULL ORDER BY id DESC LIMIT 1",
+                params![bot, kind, ext, text],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Sent: gone from the outbox.
     pub fn outbox_sent(&self, id: i64) -> Result<()> {
         self.c().execute("DELETE FROM outbox WHERE id=?1", [id])?;

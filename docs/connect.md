@@ -292,14 +292,16 @@ phone number of its own that isn't already on WhatsApp.
    verify token the phone number id, then **Verify and save** and subscribe to **messages**.
 6. **Pair**: from your own WhatsApp, message the bot's number `pair` and the code on the bot's page.
 
-Text, photos, voice notes (transcribed as on Telegram; WhatsApp's are Ogg Opus), PDFs and other files work both ways,
+Text, photos, voice notes (transcribed as on Telegram; WhatsApp's are Ogg Opus), PDFs and other files up to 20 MB work both ways,
 with a typing indicator while the bot writes. Approval cards and a bot's questions come as buttons when they have up to
 three short choices, else as a numbered list you answer with a number, as on Signal. A forwarded message counts as
 someone else's words. Replies arrive whole, as plain text (no streaming). Direct chats only.
 
-WhatsApp lets a business write to you only within **24 hours of your last message**. A routine's result or a card
-after that isn't delivered: it shows as not sent in the run (Runs), where you can still read it.
-Messages sent while Mimir was down are delivered when Meta retries, if they're less than a day old. Not for
+WhatsApp lets a business write to you only within **24 hours of your last message** (Mimir keeps when that was, so a
+restart doesn't forget it). A routine's result or a card after that isn't delivered: it shows as not sent in the run
+(Runs), where you can still read it. So does one WhatsApp reports back as undelivered after taking it.
+Messages sent while Mimir was down, or while the bot was still connecting, are delivered when Meta retries, if they're
+less than a day old: until the bot listens, Mimir answers Meta "try again later" for its number. Not for
 `mimir serve`, which has no webhook.
 
 ## iMessage

@@ -174,7 +174,12 @@ async fn whatsapp_verify(Query(q): Query<std::collections::HashMap<String, Strin
 /// WhatsApp's messages for the bots. No admin token: each call is signed with the Meta app's secret.
 async fn whatsapp(headers: HeaderMap, body: axum::body::Bytes) -> StatusCode {
     let sig = headers.get("x-hub-signature-256").and_then(|v| v.to_str().ok());
-    if mimir_core::whatsapp::webhook(sig, &body) { StatusCode::OK } else { StatusCode::UNAUTHORIZED }
+    match mimir_core::whatsapp::webhook(sig, &body) {
+        mimir_core::whatsapp::Hooked::Taken => StatusCode::OK,
+        mimir_core::whatsapp::Hooked::Unsigned => StatusCode::UNAUTHORIZED,
+        // A bot here whose listener is still starting: Meta sends it again later instead of it being lost.
+        mimir_core::whatsapp::Hooked::Later => StatusCode::SERVICE_UNAVAILABLE,
+    }
 }
 
 async fn api(State(app): State<App>, Path(cmd): Path<String>, body: axum::body::Bytes) -> Response {

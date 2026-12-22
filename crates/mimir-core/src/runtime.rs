@@ -2553,7 +2553,7 @@ pub async fn serve(db: Db, bot: i64, provider: Arc<Provider>, channels: Channels
         chans.push(Chan::Signal(Signal::new(&api, &number)?));
     }
     if let Some((id, token, secret)) = channels.whatsapp {
-        chans.push(Chan::WhatsApp(WhatsApp::new(&id, &token, &secret)?));
+        chans.push(Chan::WhatsApp(WhatsApp::new(&id, &token, &secret)?.serving(db.clone(), bot)));
     }
     if let Some(handle) = channels.imessage {
         chans.push(Chan::IMessage(IMessage::new(&handle)?));
