@@ -163,6 +163,8 @@ impl Chan {
                 let steps = crate::tools::checklist(&crate::tools::progress(&db, bot, chat_id));
                 let text = crate::live::get(bot, chat_id).unwrap_or_default();
                 let draft = [steps, text].into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+                // Secrets hidden, and one still arriving held back until it can be (redact.rs), before it's cut to size.
+                let draft = crate::redact::draft(&db, &draft);
                 if draft.is_empty() {
                     continue;
                 }
@@ -1106,7 +1108,8 @@ impl Core {
                     // Used up: a code someone saw (in a screenshot, over a shoulder) can't pair another chat.
                     *code = pairing_code()?;
                     self.status.lock().unwrap_or_else(|e| e.into_inner()).pair_code = Some(code.clone());
-                    eprintln!("bot #{} paired a chat; the next pairing code is {code}", self.bot);
+                    // Never the code itself: anyone who reads the logs could pair with it (see pair_note).
+                    eprintln!("bot #{} paired a chat; a new pairing code is on the bot's page (or restart mimir serve)", self.bot);
                 }
                 right
             };
@@ -1335,7 +1338,8 @@ impl Core {
                     .filter(|(role, _)| role == "assistant")
                     .map_or_else(|| tr("_Stopped._").to_string(), |(_, t)| t),
                 Err(_) => {
-                    let partial = crate::live::get(core.bot, chat).unwrap_or_default();
+                    // Cut off mid-word, maybe mid-secret (redact.rs).
+                    let partial = crate::redact::stopped(&core.db, &crate::live::get(core.bot, chat).unwrap_or_default());
                     let steered = crate::live::steered(core.bot, chat);
                     crate::live::end(core.bot, chat);
                     let note = if partial.trim().is_empty() { tr("_Stopped before replying._").to_string() } else { format!("{}\n\n{}", partial.trim_end(), tr("_Stopped._")) };
@@ -1791,6 +1795,10 @@ impl Core {
     /// lose it (`resend` sends what's left), and a send that fails is tried again. A routine's `run` shows where it is.
     #[allow(clippy::too_many_arguments)]
     async fn say(&self, chan: &Chan, ext: &str, chat: i64, draft: Option<String>, text: &str, rows: &[Row], files: &[String], run: Option<i64>) {
+        // Replies and results were masked when made (turn_run); this catches the rest (an error, a digest of older
+        // results) before it's kept in the outbox or sent.
+        let masked = crate::redact::mask(&self.db, text);
+        let text = masked.text.as_str();
         let (rows, files) = (serde_json::to_string(rows).unwrap_or_default(), serde_json::to_string(files).unwrap_or_default());
         let id = self.db.outbox_add(self.bot, chat, chan.kind(), ext, draft.as_deref(), text, &rows, &files, run).unwrap_or_else(|e| {
             // Not kept, but still sent now.
@@ -2535,6 +2543,14 @@ fn pairing_code() -> Result<String> {
     Ok(crate::random_hex(5)?.to_uppercase())
 }
 
+/// The line at startup that gives the pairing code, only where it's the one way to see it: `mimir serve`, which has no
+/// app (`app`: a desktop app or `mimir server` runs this bot, and shows the code on its page). Anyone who can read a
+/// server's logs could otherwise pair, as the owner of a bot nobody has paired yet. After a pairing the new code isn't
+/// printed at all: `mimir serve` prints a fresh one when restarted.
+fn pair_note(bot: i64, via: &str, code: &str, app: bool) -> Option<String> {
+    (!app).then(|| format!("bot #{bot} via {via}; pair a chat by sending:  /pair {code}"))
+}
+
 /// Runs one bot until the task is aborted. Channels reconnect on their own with backoff;
 /// the scheduler runs even with no channels (local-chat routines).
 pub async fn serve(db: Db, bot: i64, provider: Arc<Provider>, channels: Channels, status: SharedStatus) -> Result<()> {
@@ -2567,8 +2583,10 @@ pub async fn serve(db: Db, bot: i64, provider: Arc<Provider>, channels: Channels
         channels: chans.iter().map(|c| ChannelStatus { kind: c.kind().into(), ..Default::default() }).collect(),
         error: crashed,
     };
-    if !chans.is_empty() {
-        eprintln!("bot #{bot} via {}; pair a chat by sending:  /pair {code}", provider.name());
+    if !chans.is_empty()
+        && let Some(line) = pair_note(bot, &provider.name(), &code, crate::host::is_server() || crate::host::is_desktop())
+    {
+        eprintln!("{line}");
     }
     let core = Arc::new(Core {
         db,
@@ -4168,6 +4186,13 @@ mod tests {
         assert_eq!(branch_point(&db, 1, 42, "/branch"), None, "not a reply: from the latest");
         assert_eq!(branch_point(&db, 1, 42, &crate::with_reply("/branch", "never said")), None);
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// #381: the pairing code is printed only by `mimir serve` (no app to show it), and only at startup.
+    #[test]
+    fn the_pairing_code_is_logged_only_where_nothing_else_shows_it() {
+        assert_eq!(pair_note(1, "claude", "3F9A0C12BE", false).as_deref(), Some("bot #1 via claude; pair a chat by sending:  /pair 3F9A0C12BE"));
+        assert_eq!(pair_note(1, "claude", "3F9A0C12BE", true), None, "the app and mimir server show it on the bot's page");
     }
 
     #[test]

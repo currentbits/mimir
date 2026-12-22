@@ -88,6 +88,7 @@ pub mod mcp;
 pub mod provider;
 pub mod alerts;
 pub mod receipts;
+pub mod redact;
 pub mod samples;
 pub mod runtime;
 pub mod say;
@@ -1748,6 +1749,16 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
         let lines = receipts::footer(&receipts::calls_of(&ctx.db, run)?, &text, &reply.text, ctx.chat_id != host::LOCAL_CHAT);
         if !lines.is_empty() {
             reply.text = format!("{}\n\n{lines}", reply.text.trim_end());
+        }
+    }
+    // A secret it read somewhere (an email, a page, a tool's result) and repeated: hidden before the reply is saved, shown
+    // in the app or sent anywhere. The run log says so, and what kind, never the value (redact.rs).
+    let masked = redact::mask(&ctx.db, &reply.text);
+    if !masked.hidden.is_empty() {
+        reply.text = masked.text;
+        if let Some(run) = ctx.run_id {
+            let what = format!("Hid {} from the reply: {}", if masked.hidden.len() == 1 { "a secret" } else { "secrets" }, masked.hidden.join(", "));
+            ctx.db.tool_call_log(Some(run), ctx.chat_id, "secret_hidden", &what, "allow", true, "")?;
         }
     }
     // Files it sent go at the end, as [[file:…]] lines: the chat apps upload them, the app shows them.

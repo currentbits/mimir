@@ -1,0 +1,567 @@
+//! Secrets kept out of what Mimir says (#303). A bot that reads a password or a key in an email, a page or a tool
+//! result can repeat it; this hides it, in one place, before a reply or a routine's result is saved, shown in the app or
+//! sent to a chat app, a webhook or a digest: API keys and tokens (shapes, see `shapes`), sign-in tokens (JWTs), private
+//! keys, app passwords and authenticator keys named as such, a password given as one, and anything a saved login holds.
+//! Each becomes a short placeholder; the run log says that something was hidden and what kind, never the value.
+//!
+//! Saved logins are compared without keeping them: their values are read from the secret store once (and again only
+//! after a login changes), and kept in memory as keyed hashes (SHA-256 under a key made at startup) of each value and
+//! of its beginnings, so every message doesn't ask the keychain again and no copy of a password sits in memory.
+//!
+//! And the addresses that are secrets themselves (a private calendar link, a tool server with its key in the path):
+//! `site` cuts one to what an error may show.
+
+use crate::db::Db;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Shortest saved password hidden in replies: shorter ones are ordinary words and numbers too often.
+const MIN_LOGIN: usize = 6;
+
+/// What a reply says in place of a secret.
+pub fn placeholder() -> &'static str {
+    crate::say::tr("•••• (a secret, not shown)")
+}
+
+/// Text with its secrets hidden, and what kinds were (for the run log; never the values).
+pub struct Masked {
+    pub text: String,
+    pub hidden: Vec<&'static str>,
+}
+
+/// Hide every secret in `text`.
+pub fn mask(db: &Db, text: &str) -> Masked {
+    let mut spans = shapes(text);
+    spans.extend(logins(db, text).into_iter().map(|r| (r, LOGIN)));
+    if spans.is_empty() {
+        return Masked { text: text.to_string(), hidden: vec![] };
+    }
+    spans.sort_by_key(|(r, _)| (r.start, std::cmp::Reverse(r.end)));
+    let (mut out, mut at, mut hidden) = (String::with_capacity(text.len()), 0, vec![]);
+    for (r, why) in spans {
+        if !hidden.contains(&why) {
+            hidden.push(why);
+        }
+        // Overlapping finds are one secret.
+        if r.end <= at {
+            continue;
+        }
+        if r.start >= at {
+            out.push_str(&text[at..r.start]);
+            out.push_str(placeholder());
+        }
+        at = r.end;
+    }
+    out.push_str(&text[at..]);
+    Masked { text: out, hidden }
+}
+
+/// Text that is still being written (a streamed draft, in a chat app or the app): what's safe to show now. A secret
+/// can arrive in pieces, so the end that could still turn out to be one waits for more: the word being written, a
+/// saved login's beginning, a private key not yet closed, and the rest of a line that names a password or an
+/// authenticator key (an app password comes in four words).
+pub fn draft(db: &Db, text: &str) -> String {
+    settled(db, text, true)
+}
+
+/// What was written when a reply was stopped: nothing more comes, so only an end that may be a secret cut short is
+/// left off (a key's or a saved login's beginning, an unclosed private key, what follows a password's name).
+pub fn stopped(db: &Db, text: &str) -> String {
+    settled(db, text, false)
+}
+
+fn settled(db: &Db, text: &str, writing: bool) -> String {
+    let mut cut = text.len();
+    if !text.ends_with(char::is_whitespace) {
+        let word = text.rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+        let last = text[word..].trim_start_matches(|c: char| "\"'`([{<*=".contains(c));
+        let keyish = KEY_PREFIXES.iter().any(|p| last.starts_with(p) || p.starts_with(last)) || last.starts_with("eyJ") || last.starts_with("otpauth") || last.starts_with("SG.") || last.starts_with("-----");
+        if writing || keyish || last.split_once(':').is_some_and(|(n, _)| n.len() >= 8 && n.bytes().all(|b| b.is_ascii_digit())) {
+            cut = word;
+        }
+    }
+    if let Some(b) = text.rfind("-----BEGIN")
+        && !text[b..].contains("-----END")
+    {
+        cut = cut.min(b);
+    }
+    let line = text.rfind('\n').map_or(0, |i| i + 1);
+    if let Some(end) = keyword_end(&text[line..], &[PASSWORD_WORDS, OTP_WORDS].concat()) {
+        cut = cut.min(line + end);
+    }
+    if let Some(start) = login_tail(db, text) {
+        cut = cut.min(start);
+    }
+    mask(db, &text[..cut]).text
+}
+
+/// `looks_secret`'s shapes: a reason when `text` has a key, token, private key, app password or authenticator key in it.
+pub(crate) fn shaped(text: &str) -> Option<&'static str> {
+    shapes(text).first().map(|(_, why)| *why)
+}
+
+/// The scheme and host of an address (and its port), for an error about it: the path and query can be the secret.
+pub fn site(url: &str) -> String {
+    match url::Url::parse(url) {
+        Ok(u) if u.host_str().is_some() => format!("{}://{}{}", u.scheme(), u.host_str().unwrap_or(""), u.port().map(|p| format!(":{p}")).unwrap_or_default()),
+        _ => "that address".into(),
+    }
+}
+
+const KEY: &str = "what looks like an API key or token";
+const JWT: &str = "what looks like a sign-in token";
+const PRIVATE_KEY: &str = "a private key";
+const APP_PASSWORD: &str = "an app password";
+const PASSWORD: &str = "a password";
+const OTP: &str = "an authenticator key";
+const LOGIN: &str = "one of your saved logins";
+
+/// Beginnings of keys and tokens services hand out (OpenAI and Anthropic, Stripe, Slack, GitHub, GitLab, AWS, Google,
+/// Hugging Face, npm, PyPI, SendGrid): a word that starts with one and is long enough is one.
+const KEY_PREFIXES: [&str; 22] = [
+    "sk-", "sk_live_", "rk_live_", "sk_test_", "xoxb-", "xoxp-", "xoxa-", "xoxs-", "xapp-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "AKIA",
+    "ASIA", "AIza", "hf_", "npm_", "pypi-",
+];
+/// Lines that give a password, in the languages Mimir speaks (and German).
+const PASSWORD_WORDS: &[&str] = &["password", "passwd", "passcode", "passphrase", "wachtwoord", "passwort", "kennwort"];
+/// Lines that give an authenticator key.
+const OTP_WORDS: &[&str] = &["setup key", "secret key", "authenticator", "2fa", "totp", "otp secret", "otp key", "two-factor"];
+
+/// Secrets found by their shape, as byte ranges of `text` with what each is.
+fn shapes(text: &str) -> Vec<(Range<usize>, &'static str)> {
+    let mut out = vec![];
+    for w in words(text) {
+        let s = &text[w.clone()];
+        let sendgrid = s.starts_with("SG.") && s.len() >= 60 && s.matches('.').count() == 2;
+        let why = if key_shaped(s) || sendgrid || telegram_token(s) {
+            Some(KEY)
+        } else if jwt(s) {
+            Some(JWT)
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            out.push((w, why));
+        }
+    }
+    // An authenticator link, all of it (its key is in the query).
+    for (i, _) in text.match_indices("otpauth://") {
+        let end = text[i..].find(|c: char| c.is_whitespace() || "\"'`<>)]".contains(c)).map_or(text.len(), |e| i + e);
+        out.push((i..end, OTP));
+    }
+    // A private key, from its first line to its last (or to the end, when it's cut off).
+    let mut from = 0;
+    while let Some(b) = text[from..].find("-----BEGIN ").map(|i| from + i) {
+        let head_end = text[b + 11..].find("-----").map(|i| b + 11 + i);
+        let Some(head_end) = head_end.filter(|&e| text[b..e].contains("PRIVATE KEY")) else {
+            from = b + 11;
+            continue;
+        };
+        let end = text[head_end..].find("-----END ").and_then(|i| text[head_end + i + 9..].find("-----").map(|j| head_end + i + 9 + j + 5)).unwrap_or(text.len());
+        out.push((b..end, PRIVATE_KEY));
+        from = end;
+    }
+    // Lines that say what they give: a password, an app password, an authenticator key.
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some(end) = keyword_end(line, PASSWORD_WORDS) {
+            if let Some(r) = app_password(line) {
+                out.push((start + r.start..start + r.end, APP_PASSWORD));
+            } else if let Some(r) = given_password(&line[end..]) {
+                out.push((start + end + r.start..start + end + r.end, PASSWORD));
+            }
+        }
+        if keyword_end(line, OTP_WORDS).is_some()
+            && let Some(r) = base32_key(line)
+        {
+            out.push((start + r.start..start + r.end, OTP));
+        }
+        start += line.len();
+    }
+    out
+}
+
+/// Words of `text` (split at spaces, quotes, brackets and the like), without what ends a sentence.
+fn words(text: &str) -> Vec<Range<usize>> {
+    let split = |c: char| c.is_whitespace() || "\"'`,;()<>[]{}|*=".contains(c);
+    let mut out = vec![];
+    let mut start = None;
+    for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        match (start, split(c)) {
+            (None, false) => start = Some(i),
+            (Some(s), true) => {
+                let w = text[s..i].trim_end_matches(['.', ':', '!', '?']);
+                if !w.is_empty() {
+                    out.push(s..s + w.len());
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A word that starts like a service's key and is long enough to be one. AWS ids are exactly 20 capitals and digits, and
+/// Hugging Face and npm tokens letters and digits only, so "ASIAN-CUISINE-GUIDE" or "hf_hub_download_helper" aren't.
+fn key_shaped(s: &str) -> bool {
+    let Some(p) = KEY_PREFIXES.iter().find(|p| s.starts_with(**p)) else { return false };
+    let rest = &s[p.len()..];
+    match *p {
+        "AKIA" | "ASIA" => s.len() == 20 && rest.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()),
+        "hf_" | "npm_" => rest.len() >= 30 && rest.bytes().all(|b| b.is_ascii_alphanumeric()),
+        "pypi-" => s.len() >= 50 && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        _ => s.len() >= 20 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+    }
+}
+
+/// A Telegram bot token: the bot's number, a colon, 35 characters.
+fn telegram_token(s: &str) -> bool {
+    s.split_once(':').is_some_and(|(n, k)| (8..=10).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) && k.len() == 35 && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+}
+
+/// A JSON Web Token: three (or five) base64url parts, the first a JSON object's ("eyJ").
+fn jwt(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    s.starts_with("eyJ")
+        && s.len() >= 40
+        && matches!(parts.len(), 3 | 5)
+        && parts[..2].iter().all(|p| p.len() >= 10)
+        && parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+}
+
+/// Where the first of `keywords` ends in `line`, as a word of its own (not "check_password" or "passwords.rs").
+fn keyword_end(line: &str, keywords: &[&str]) -> Option<usize> {
+    let lower = line.to_lowercase();
+    // Lowercasing can change lengths (rarely, outside ASCII): positions only count when it didn't.
+    if lower.len() != line.len() {
+        return None;
+    }
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+    keywords
+        .iter()
+        .filter_map(|k| {
+            lower.match_indices(k).find(|(i, _)| edge(lower[..*i].chars().next_back()) && edge(lower[i + k.len()..].chars().next())).map(|(i, _)| i + k.len())
+        })
+        .min()
+}
+
+/// Google's and Apple's app passwords: four groups of four letters ("abcd efgh ijkl mnop", "abcd-efgh-ijkl-mnop").
+fn app_password(line: &str) -> Option<Range<usize>> {
+    let b = line.as_bytes();
+    (0..b.len().saturating_sub(18)).find_map(|i| {
+        let sep = *b.get(i + 4)?;
+        let fits = (sep == b' ' || sep == b'-')
+            && (0..4).all(|g| b[i + g * 5..i + g * 5 + 4].iter().all(u8::is_ascii_lowercase) && (g == 3 || b[i + g * 5 + 4] == sep))
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && b.get(i + 19).is_none_or(|c| !c.is_ascii_alphanumeric());
+        fits.then_some(i..i + 19)
+    })
+}
+
+/// A password given after its keyword ("password: Tr0ub4dor&3", "the wifi password is GuestNet-2024"): the first of the
+/// next few words that looks like one. Ordinary words, numbers, addresses and code don't.
+fn given_password(rest: &str) -> Option<Range<usize>> {
+    let mut at = 0;
+    for w in rest.split_inclusive(char::is_whitespace).take(6) {
+        let start = at + (w.len() - w.trim_start().len());
+        at += w.len();
+        let t = w.trim().trim_end_matches(['.', ',', ';', ':', '!', '?']).trim_matches(['"', '\'', '`', '*']);
+        if t.is_empty() {
+            continue;
+        }
+        let looks = t.chars().count() >= 6
+            && t.chars().any(char::is_alphabetic)
+            && t.chars().any(|c| c.is_ascii_digit() || "!@#$%^&*+=?~/\\|".contains(c))
+            && !t.chars().any(|c| "()[]{}<>".contains(c))
+            && !t.starts_with('$')
+            && !t.contains("://")
+            && !t.starts_with("www.")
+            && !(t.contains('@') && t.rsplit('@').next().is_some_and(|d| d.contains('.')));
+        if looks {
+            let off = w[w.len() - w.trim_start().len()..].find(t).unwrap_or(0);
+            return Some(start + off..start + off + t.len());
+        }
+    }
+    None
+}
+
+/// An authenticator key on a line that names one: base32, as one run or in groups of four, with a digit in it.
+fn base32_key(line: &str) -> Option<Range<usize>> {
+    let b32 = |c: char| c.is_ascii_alphabetic() || ('2'..='7').contains(&c);
+    let mut runs: Vec<(usize, &str)> = vec![];
+    let mut at = 0;
+    for w in line.split_inclusive(char::is_whitespace) {
+        let t = w.trim_end();
+        runs.push((at, t));
+        at += w.len();
+    }
+    for (i, &(s, t)) in runs.iter().enumerate() {
+        let t = t.trim_end_matches(['.', ',', ';']);
+        if t.len() >= 16 && t.chars().all(b32) && t.chars().filter(char::is_ascii_digit).count() >= 2 && t.chars().any(|c| c.is_ascii_alphabetic()) {
+            return Some(s..s + t.len());
+        }
+        // Groups of four: at least four of them.
+        let mut j = i;
+        while j < runs.len() && runs[j].1.trim_end_matches(['.', ',', ';']).len() == 4 && runs[j].1.trim_end_matches(['.', ',', ';']).chars().all(b32) {
+            j += 1;
+        }
+        if j - i >= 4 {
+            let group: String = runs[i..j].iter().map(|(_, t)| *t).collect();
+            if group.chars().any(|c| c.is_ascii_digit()) {
+                let (ls, lt) = runs[j - 1];
+                return Some(s..ls + lt.trim_end_matches(['.', ',', ';']).len());
+            }
+        }
+    }
+    None
+}
+
+// ---------------- saved logins, by keyed hash ----------------
+
+/// Bumped whenever a saved login's value changes (host::secret_set), so the hashes are made again.
+static CHANGED: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn logins_changed() {
+    CHANGED.fetch_add(1, Ordering::Relaxed);
+}
+
+struct Known {
+    /// What they were made from: the change count and the list of saved logins (another process may have saved one).
+    stamp: (u64, String),
+    key: [u8; 32],
+    full: HashSet<[u8; 16]>,
+    lens: BTreeSet<usize>,
+    /// Hashes of each value's beginnings (3 characters up to all but one), for drafts.
+    starts: HashSet<[u8; 16]>,
+    start_lens: BTreeSet<usize>,
+}
+
+static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+
+fn keyed(key: &[u8; 32], s: &[u8]) -> [u8; 16] {
+    let d = Sha256::new().chain_update(key).chain_update(s).finalize();
+    d[..16].try_into().unwrap_or_default()
+}
+
+/// The hashes, made again when a login changed. None without a secret store or saved logins.
+fn with_known<R>(db: &Db, f: impl FnOnce(&Known) -> R) -> Option<R> {
+    let list = db.setting("vault").ok().flatten().unwrap_or_default();
+    if list.is_empty() || list == "[]" {
+        return None;
+    }
+    let stamp = (CHANGED.load(Ordering::Relaxed), format!("{:x}", Sha256::digest(list.as_bytes())));
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if known.as_ref().is_none_or(|k| k.stamp != stamp) {
+        let mut key = [0u8; 32];
+        let fresh = crate::random_hex(32).ok()?;
+        key.copy_from_slice(&fresh.as_bytes()[..32]);
+        let mut k = Known { stamp, key, full: HashSet::new(), lens: BTreeSet::new(), starts: HashSet::new(), start_lens: BTreeSet::new() };
+        for e in crate::ext::vault(db) {
+            let totp = if e.totp { crate::host::secret_get(&format!("vault:{}:totp", e.name)) } else { None };
+            for v in crate::host::secret_get(&format!("vault:{}", e.name)).into_iter().chain(totp) {
+                if v.chars().count() < MIN_LOGIN {
+                    continue;
+                }
+                k.full.insert(keyed(&k.key, v.as_bytes()));
+                k.lens.insert(v.len());
+                for (i, _) in v.char_indices().skip(3) {
+                    k.starts.insert(keyed(&k.key, &v.as_bytes()[..i]));
+                    k.start_lens.insert(i);
+                }
+            }
+        }
+        *known = Some(k);
+    }
+    known.as_ref().map(f)
+}
+
+/// Where saved logins' values are in `text`.
+fn logins(db: &Db, text: &str) -> Vec<Range<usize>> {
+    with_known(db, |k| {
+        let mut out = vec![];
+        for &len in &k.lens {
+            for (i, _) in text.char_indices() {
+                let end = i + len;
+                if end > text.len() {
+                    break;
+                }
+                if text.is_char_boundary(end) && k.full.contains(&keyed(&k.key, &text.as_bytes()[i..end])) {
+                    out.push(i..end);
+                }
+            }
+        }
+        out
+    })
+    .unwrap_or_default()
+}
+
+/// Where `text` ends in the beginning of a saved login's value (it may be on its way).
+fn login_tail(db: &Db, text: &str) -> Option<usize> {
+    with_known(db, |k| k.start_lens.iter().rev().map(|l| text.len().saturating_sub(*l)).find(|&s| text.is_char_boundary(s) && s < text.len() && k.starts.contains(&keyed(&k.key, &text.as_bytes()[s..])))).flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db(name: &str) -> Db {
+        let p = std::env::temp_dir().join(format!("mimir-redact-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        Db::open(&p).unwrap()
+    }
+
+    /// Ordinary things a reply says pass untouched; secrets of every shape are hidden, and say what they were.
+    #[test]
+    fn hides_secrets_and_nothing_else() {
+        let d = db("table");
+        let fine = [
+            "That's €1,299.00 incl. VAT, or $49.99 a month.",
+            "Call +31 6 12345678 or (555) 123-4567.",
+            "Order #112-3456789-1234567 shipped; tracking 1Z999AA10123456784.",
+            "Order W123456789 and booking ref XK7P2Q.",
+            "Fixed in a3f5c9e (3f2a9c1e5b7d4f6a8c0e2b4d6f8a0c2e4b6d8f0a).",
+            "Your id is 123e4567-e89b-12d3-a456-426614174000.",
+            "See https://example.com/path?id=123&ref=abc#top and www.example.org.",
+            "let password = std::env::var(\"DB_PASSWORD\")?;",
+            "const password = process.env.DB_PASSWORD;",
+            "if (password.length < 8) { return false; }",
+            "def check_password(pw: str) -> bool:",
+            "password: String,",
+            "Your password must be 8-64 characters long.",
+            "The password is incorrect; reset it at https://acme.example/reset?token=42.",
+            "Forgot your password? We sent a link to sam@example.com.",
+            "Send pair 3F9A0C12BE to the bot, or open t.me/mimir_bot?start=3F9A0C12BE.",
+            "Your sign-in code is 482910.",
+            "Dentist is Dr. Lee; sk-ip the queue on Tuesdays",
+            "Prefers AKIA-style naming? no",
+            "when will they come home",
+            "Set up your authenticator app: open it and scan the code.",
+            "IBAN NL91ABNA0417164300, VIN WDB2030461A234567.",
+            "`git log --oneline | head -5`",
+            "fn main() { println!(\"hi\"); }",
+            "The ASIAN-CUISINE-RESTAURANTS list, and hf_hub_download_helper_function.",
+        ];
+        for t in fine {
+            let m = mask(&d, t);
+            assert_eq!(m.text, t, "changed: {t}");
+            assert!(m.hidden.is_empty() && shaped(t).is_none(), "{t}: {:?}", m.hidden);
+        }
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+        let secret = [
+            ("my key is sk-proj-abcdefghijklmnopqrstuvwx", "sk-proj", KEY),
+            ("token: ghp_1234567890abcdefghijABCDEFGHIJ.", "ghp_", KEY), // gitleaks:allow (a made-up key)
+            ("Slack bot: `xoxb-made-up-for-this-test-only`", "xoxb-", KEY),
+            ("AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE", KEY),
+            ("bot token 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawz", "AAHdq", KEY),
+            (&format!("Authorization: Bearer {jwt}"), "eyJhbGci", JWT),
+            ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\nThat's it.", "b3BlbnNz", PRIVATE_KEY),
+            ("Your app password is: abcd efgh ijkl mnop", "efgh", APP_PASSWORD),
+            ("Apple app-specific password abcd-efgh-ijkl-mnop.", "efgh", APP_PASSWORD),
+            ("The wifi password is GuestNet-2024.", "GuestNet", PASSWORD),
+            ("Wachtwoord: Tr0ub4dor&3", "Tr0ub4dor", PASSWORD),
+            ("password = \"hunter22\"", "hunter22", PASSWORD),
+            ("Authenticator setup key: jbsw y3dp ehpk 3pxp", "y3dp", OTP),
+            ("2FA secret JBSWY3DPEHPK3PXP", "JBSWY3DP", OTP),
+            ("otpauth://totp/Acme:sam?secret=JBSWY3DPEHPK3PXP&issuer=Acme", "JBSWY3DP", OTP),
+        ];
+        for (t, part, why) in secret {
+            let m = mask(&d, t);
+            assert!(!m.text.contains(part) && m.text.contains(placeholder()), "{t} → {}", m.text);
+            assert_eq!(m.hidden, [why], "{t}");
+            assert!(shaped(t).is_some(), "{t}");
+        }
+        // What's around a secret stays.
+        assert_eq!(mask(&d, "The wifi password is GuestNet-2024.").text, format!("The wifi password is {}.", placeholder()));
+        assert_eq!(mask(&d, "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nok").text, format!("{}\nok", placeholder()));
+        // A certificate is public.
+        let cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
+        assert_eq!(mask(&d, cert).text, cert);
+    }
+
+    /// A saved login's value is hidden wherever it shows up, its user name isn't, and a change of password is seen.
+    #[test]
+    fn saved_logins_are_hidden_by_hash() {
+        let d = db("logins");
+        crate::host::install_secrets(std::sync::Arc::new(crate::host::DbSecrets(d.clone())));
+        let entry = |name: &str| crate::ext::VaultEntry { name: name.into(), domains: vec!["acme.example".into()], bot: None, totp: false, user: true };
+        crate::ext::vault_save(&d, entry("ACME_REDACT"), Some("correct horse 9"), None).unwrap();
+        crate::host::secret_set("vault:ACME_REDACT:user", "sam.lee").unwrap();
+        // A passphrase on its way, in a draft: its beginning waits.
+        assert_eq!(draft(&d, "It's correct horse "), "It's ");
+        let m = mask(&d, "Signed in as sam.lee with correct horse 9, done.");
+        assert_eq!(m.text, format!("Signed in as sam.lee with {}, done.", placeholder()));
+        assert_eq!(m.hidden, [LOGIN]);
+        crate::ext::vault_save(&d, entry("ACME_REDACT"), Some("n3w-Secret"), None).unwrap();
+        assert_eq!(mask(&d, "now n3w-Secret").text, format!("now {}", placeholder()));
+        assert_eq!(mask(&d, "old correct horse 9").text, "old correct horse 9", "the old one isn't a secret any more");
+        // In a draft, the beginning of one waits for the rest.
+        assert_eq!(draft(&d, "Your password: n3w-Se"), "Your password");
+        assert_eq!(draft(&d, "Here it is: n3w-"), "Here it is: ");
+        assert_eq!(draft(&d, "Here it is: n3w-Secret and more "), format!("Here it is: {} and more ", placeholder()));
+        crate::ext::vault_delete(&d, "ACME_REDACT").unwrap();
+    }
+
+    /// A secret that arrives over several chunks never shows in part: each draft along the way is a beginning of
+    /// the final, masked reply.
+    #[test]
+    fn a_secret_split_over_chunks_never_flashes() {
+        let d = db("draft");
+        let reply = "Found it.\nThe key is sk-proj-abcdefghijklmnopqrstuvwx and the app password is abcd efgh ijkl mnop\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----\nBye now.";
+        let done = mask(&d, reply).text;
+        for n in (1..=reply.len()).filter(|n| reply.is_char_boundary(*n)) {
+            let shown = draft(&d, &reply[..n]);
+            for part in ["sk-p", "abcd", "efgh", "ijkl", "mnop", "MIIE", "-----BEGIN"] {
+                assert!(!shown.contains(part), "{n}: {shown}");
+            }
+            assert!(done.starts_with(&shown), "{n}: {shown:?} isn't a beginning of {done:?}");
+        }
+        assert_eq!(draft(&d, "Hello there, how are"), "Hello there, how ");
+        // Stopped: the words written stay, but not a key cut short.
+        assert_eq!(stopped(&d, "Checking courts"), "Checking courts");
+        assert_eq!(stopped(&d, "Your key is sk-proj-abc"), "Your key is ");
+        assert_eq!(stopped(&d, "The wifi password is Gue"), "The wifi password");
+    }
+
+    /// The AI repeats a key planted in what it read: the reply, the saved conversation the app shows, the run log and a
+    /// webhook out all have it hidden; the run log says a secret was hidden, and what kind.
+    #[tokio::test]
+    async fn a_planted_key_echoed_by_the_ai_is_hidden_everywhere() {
+        let d = db("echo");
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let body = r#"{"choices":[{"message":{"role":"assistant","content":"The email says your key is sk-proj-PLANTED1234567890abcdef, for order #112-3456789."}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#;
+            while let Ok((mut s, _)) = l.accept().await {
+                let _ = s.read(&mut vec![0u8; 1 << 20]).await;
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+            }
+        });
+        let provider = crate::provider::Provider::new("openai", Some("m".into()), Some(format!("http://{addr}/v1")), Some("k".into()), std::env::temp_dir()).unwrap();
+        let ctx = crate::tools::ToolCtx::new(d.clone(), 1, 0);
+        let reply = crate::turn(&provider, &ctx, crate::Trigger::Message("what's in that email?")).await.unwrap();
+        assert!(!reply.contains("PLANTED") && reply.contains(placeholder()) && reply.contains("#112-3456789"), "{reply}");
+        let saved = d.recent(1, ctx.conv, 4).unwrap();
+        assert!(saved.iter().any(|(role, t)| role == "assistant" && t.contains(placeholder())) && !saved.iter().any(|(_, t)| t.contains("PLANTED")), "{saved:?}");
+        let run = &d.runs(None, 1).unwrap()[0];
+        assert!(!run.reply.clone().unwrap_or_default().contains("PLANTED"));
+        let calls = d.tool_calls(run.id).unwrap();
+        let note = calls.iter().find(|c| c.tool == "secret_hidden").expect("the run log says so");
+        assert_eq!(note.summary, "Hid a secret from the reply: what looks like an API key or token");
+        d.set_setting("webhook_out_events", "reply_sent").unwrap();
+        d.set_setting("webhook_out_text", "on").unwrap();
+        let (_, body) = crate::hooks::body(&d, 1, 0, &crate::hooks::Event::Reply { text: "your key is sk-proj-PLANTED1234567890abcdef" }).unwrap();
+        assert!(!body.contains("PLANTED") && body.contains("••••"), "{body}");
+    }
+
+    #[test]
+    fn sites_only() {
+        assert_eq!(site("https://calendar.google.com/calendar/ical/me/private-abc/basic.ics"), "https://calendar.google.com");
+        assert_eq!(site("http://127.0.0.1:8080/mcp/KEY/sse"), "http://127.0.0.1:8080");
+        assert_eq!(site("not a url"), "that address");
+    }
+}

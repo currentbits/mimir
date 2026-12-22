@@ -45,7 +45,7 @@ pub fn body(db: &Db, bot: i64, chat: i64, ev: &Event) -> Option<(String, String)
         "bot": {"id": bot, "name": bot_name}, "chat": {"id": chat, "title": chat_title},
     });
     if with_text {
-        b["text"] = Value::from(crate::tools::truncate(text, 4_000));
+        b["text"] = Value::from(crate::tools::truncate(&crate::redact::mask(db, text).text, 4_000));
     }
     Some((name.into(), b.to_string()))
 }

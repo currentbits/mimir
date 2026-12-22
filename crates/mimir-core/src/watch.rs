@@ -107,7 +107,8 @@ async fn look(db: &Db, watch: &str, bot: i64) -> Result<String> {
     if let Some(c) = cookies(bot, watch) {
         req = req.header(reqwest::header::COOKIE, c);
     }
-    let res = req.send().await?.error_for_status()?;
+    // A watched address can hold a key (a private feed): reqwest's errors name it, so they go without.
+    let res = req.send().await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url())?;
     let markup = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_none_or(|t| t.contains("html") || t.contains("xml"));
     let body = crate::tools::capped_text(res, crate::tools::PAGE_MAX).await?;
     let text = match json_lines(&body) {
@@ -244,7 +245,8 @@ pub async fn gate(db: &Db, r: &Routine) -> Option<Gate> {
     let now = match look(db, &r.watch, r.bot_id).await {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("routine #{}: couldn't look at {}: {e:#}", r.id, r.watch);
+            let what = if r.watch == "mail" { "your inbox".into() } else { crate::redact::site(&r.watch) };
+            eprintln!("routine #{}: couldn't look at {what}: {e:#}", r.id);
             return None;
         }
     };
@@ -425,6 +427,17 @@ mod tests {
         assert!(json_lines("<html>").is_none() && json_lines("42").is_none());
         assert!(valid("mail").is_ok() && valid("https://example.com/x").is_ok());
         assert!(valid("http://192.168.1.1/").is_err() && valid("ftp://x").is_err() && valid("file:///etc/passwd").is_err());
+    }
+
+    /// #237: a watched address can hold a key (a private feed): a look that fails says so without it.
+    #[tokio::test]
+    async fn a_failed_look_keeps_the_address_out_of_its_error() {
+        let p = std::env::temp_dir().join(format!("mimir-look-key-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let d = Db::open(&p).unwrap();
+        // A public name that doesn't resolve: reqwest's error names the whole address.
+        let e = format!("{:#}", look(&d, "https://nothing-here.invalid/feed?key=FEED-SECRET", 1).await.unwrap_err());
+        assert!(!e.contains("FEED-SECRET"), "{e}");
     }
 
     /// A name that resolves to this computer isn't fetched, even though only the literal host is checked before; and a

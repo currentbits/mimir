@@ -485,6 +485,7 @@ impl WhatsApp {
             bail!("it's over 20 MB");
         }
         let url = v["url"].as_str().context("WhatsApp gave no address for the file")?;
+        // The address is signed (anyone holding it can fetch the file for a while): kept out of errors, as everywhere.
         let mut resp = self.http.get(url).bearer_auth(&self.token).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url())?;
         let mut bytes = vec![];
         while let Some(c) = resp.chunk().await.map_err(|e| e.without_url())? {
@@ -544,6 +545,32 @@ impl Drop for Hook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #381: Meta's file address is signed (anyone holding it can fetch the file for a while): a failed download
+    /// doesn't carry it into the logs.
+    #[tokio::test]
+    async fn a_signed_file_address_stays_out_of_errors() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let body = format!(r#"{{"url": "http://{addr}/file?sig=SIGNED-SECRET"}}"#);
+                let reply = if String::from_utf8_lossy(&buf[..n]).starts_with("GET /555 ") {
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                } else {
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = s.write_all(reply.as_bytes()).await;
+            }
+        });
+        let mut w = WhatsApp::new("100", "tok", "sec").unwrap();
+        w.api = format!("http://{addr}");
+        let e = format!("{:#}", w.download("555".into()).await.unwrap_err());
+        assert!(!e.contains("SIGNED-SECRET"), "{e}");
+    }
 
     fn value(messages: Value) -> Value {
         json!({"metadata": {"phone_number_id": "100"}, "contacts": [{"wa_id": "3161", "profile": {"name": "Ana"}}], "messages": messages})

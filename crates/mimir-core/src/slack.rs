@@ -193,7 +193,8 @@ impl Slack {
         let (Some(url), Some(id)) = (v["upload_url"].as_str(), v["file_id"].as_str()) else {
             bail!("slack files.getUploadURLExternal: {}", v["error"].as_str().unwrap_or("unknown error"));
         };
-        self.http.post(url).body(bytes).send().await?.error_for_status()?;
+        // A signed upload address: kept out of errors.
+        self.http.post(url).body(bytes).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url())?;
         let mut done = json!({"files": [{"id": id, "title": name}], "channel_id": channel});
         if let Some(ts) = self.post(channel, json!({})).get("thread_ts") {
             done["thread_ts"] = ts.clone();
@@ -557,13 +558,13 @@ impl Slack {
         if u.scheme() != "https" || u.host_str() != Some("files.slack.com") {
             bail!("that file isn't on Slack's file host");
         }
-        let r = self.http.get(u).bearer_auth(&self.bot_token).send().await?.error_for_status()?;
+        let r = self.http.get(u).bearer_auth(&self.bot_token).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url())?;
         // Without the files:read scope Slack answers with its sign-in page instead of the file.
         let html = r.headers().get(reqwest::header::CONTENT_TYPE).and_then(|t| t.to_str().ok()).is_some_and(|t| t.starts_with("text/html"));
         if html && !mime.contains("html") {
             bail!("Slack didn't hand over the file: add the files:read scope to the Slack app and reinstall it");
         }
-        Ok(r.bytes().await?.to_vec())
+        Ok(r.bytes().await.map_err(|e| e.without_url())?.to_vec())
     }
 
     async fn on_button(&self, me: &Chan, core: &Arc<Core>, p: &Value) -> Result<()> {

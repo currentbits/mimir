@@ -700,7 +700,7 @@ impl Client {
                     let sse = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/event-stream"));
                     if !sse {
                         let mut body = vec![];
-                        while let Some(chunk) = res.chunk().await? {
+                        while let Some(chunk) = res.chunk().await.map_err(|e| e.without_url())? {
                             body.extend_from_slice(&chunk);
                             if body.len() > MAX_REPLY {
                                 bail!("{method}: the server's answer is too big");
@@ -710,7 +710,7 @@ impl Client {
                     }
                     // ponytail: no resuming a dropped stream (Last-Event-ID); the call just fails.
                     let mut buf = vec![];
-                    while let Some(chunk) = res.chunk().await? {
+                    while let Some(chunk) = res.chunk().await.map_err(|e| e.without_url())? {
                         buf.extend_from_slice(&chunk);
                         if buf.len() > MAX_REPLY {
                             bail!("{method}: the server's answer is too big");
@@ -804,7 +804,7 @@ impl Http {
             if let Some(v) = &self.version {
                 req = req.header("MCP-Protocol-Version", v);
             }
-            let res = req.send().await.with_context(|| format!("couldn't reach {}", self.url))?;
+            let res = req.send().await.map_err(|e| e.without_url()).with_context(|| format!("couldn't reach {}", crate::redact::site(&self.url)))?;
             // The access token was refused before it ran out (revoked, rotated): refresh once and try again.
             if res.status() == reqwest::StatusCode::UNAUTHORIZED
                 && !retried
@@ -819,13 +819,15 @@ impl Http {
         if let Some(s) = res.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
             self.session = Some(s.into());
         }
+        // Named by its site only: some hosted servers put their key in the path (…/mcp/<key>/sse).
+        let site = crate::redact::site(&self.url);
         match res.status() {
             s if s.is_success() => Ok(res),
-            s @ reqwest::StatusCode::UNAUTHORIZED if self.oauth.is_some() => bail!("{} refused the sign-in ({s}); sign in again in Settings → Tool servers", self.url),
+            s @ reqwest::StatusCode::UNAUTHORIZED if self.oauth.is_some() => bail!("{site} refused the sign-in ({s}); sign in again in Settings → Tool servers"),
             // The UI offers Sign in on "wants you to sign in".
-            s @ reqwest::StatusCode::UNAUTHORIZED => bail!("{} wants you to sign in ({s}), or a token in a header (Authorization: Bearer …)", self.url),
-            s @ reqwest::StatusCode::FORBIDDEN => bail!("{} refused the request ({s}); the token or sign-in doesn't allow it", self.url),
-            s => bail!("{} answered {s}: {}", self.url, crate::tools::truncate(&res.text().await.unwrap_or_default(), 300)),
+            s @ reqwest::StatusCode::UNAUTHORIZED => bail!("{site} wants you to sign in ({s}), or a token in a header (Authorization: Bearer …)"),
+            s @ reqwest::StatusCode::FORBIDDEN => bail!("{site} refused the request ({s}); the token or sign-in doesn't allow it"),
+            s => bail!("{site} answered {s}: {}", crate::tools::truncate(&res.text().await.unwrap_or_default(), 300)),
         }
     }
 }
@@ -1387,6 +1389,31 @@ pub async fn call(ctx: &ToolCtx, full: &str, args: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #237: some hosted tool servers put their key in the path (…/mcp/<key>/sse): errors name the server's site only,
+    /// as they reach the bot's tool results, the run log and stderr.
+    #[tokio::test]
+    async fn a_tool_servers_address_stays_out_of_errors() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut n = 0;
+            while let Ok((mut s, _)) = l.accept().await {
+                let _ = s.read(&mut [0; 4096]).await;
+                n += 1;
+                let status = if n % 2 == 1 { "403 Forbidden" } else { "500 Internal Server Error" };
+                let _ = s.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await;
+            }
+        });
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        for host in [addr, addr, closed] {
+            let url = format!("http://{host}/mcp/KEY-IN-PATH/sse");
+            let mut h = Http { client: reqwest::Client::new(), url, headers: vec![], session: None, version: None, oauth: None };
+            let e = format!("{:#}", h.post(&json!({})).await.unwrap_err());
+            assert!(!e.contains("KEY-IN-PATH") && e.contains(&host.to_string()), "{e}");
+        }
+    }
 
     #[test]
     fn page_url_only_from_the_page_section() {

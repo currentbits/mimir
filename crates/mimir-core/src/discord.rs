@@ -28,6 +28,8 @@ const INTENTS: u64 = (1 << 9) | (1 << 12) | (1 << 15);
 #[derive(Clone)]
 pub(crate) struct Discord {
     http: reqwest::Client,
+    /// The REST API's address (API; a test's own server).
+    base: String,
     token: String,
     /// Channel → the @-mention waiting for an answer: the bot's next message there replies to it.
     mentions: Arc<Mutex<HashMap<String, String>>>,
@@ -58,7 +60,7 @@ pub(crate) fn message_for_bot(d: &Value, my_id: &str) -> Option<String> {
 
 impl Discord {
     pub(crate) fn new(token: &str) -> Result<Self> {
-        Ok(Discord { http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?, token: token.trim().into(), mentions: Default::default(), threads: Default::default(), parents: Default::default(), lanes: Default::default() })
+        Ok(Discord { http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?, base: API.clone(), token: token.trim().into(), mentions: Default::default(), threads: Default::default(), parents: Default::default(), lanes: Default::default() })
     }
 
     /// A new message in `channel`; the first one after an @-mention is a reply to it, so it's clear who it answers.
@@ -128,20 +130,21 @@ impl Discord {
         let mut tries = 0;
         loop {
             tries += 1;
-            let mut req = self.http.request(method.clone(), format!("{}{path}", *API)).header("Authorization", format!("Bot {}", self.token));
+            let mut req = self.http.request(method.clone(), format!("{}{path}", self.base)).header("Authorization", format!("Bot {}", self.token));
             if let Some(b) = &body {
                 req = req.json(b);
             }
-            let resp = req.send().await?;
+            // reqwest's errors name the address, and an interaction's holds its token: neither goes into an error.
+            let resp = req.send().await.map_err(|e| anyhow::anyhow!("discord {}: {}", shown(path), e.without_url()))?;
             let status = resp.status();
-            let text = resp.text().await?;
+            let text = resp.text().await.map_err(|e| e.without_url())?;
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS && tries == 1 {
                 let wait = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["retry_after"].as_f64()).unwrap_or(1.0);
                 tokio::time::sleep(Duration::from_secs_f64(wait.clamp(0.1, RETRY_CAP))).await;
                 continue;
             }
             if !status.is_success() {
-                bail!("discord {path}: {status} {}", crate::tools::truncate(&text, 200));
+                bail!("discord {}: {status} {}", shown(path), crate::tools::truncate(&text, 200));
             }
             return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
         }
@@ -156,7 +159,7 @@ impl Discord {
         let to = self.dest(channel);
         let payload = json!({"attachments": [{"id": 0, "filename": name}], "allowed_mentions": {"parse": []}});
         let form = reqwest::multipart::Form::new().text("payload_json", payload.to_string()).part("files[0]", reqwest::multipart::Part::bytes(bytes).file_name(name.to_string()));
-        let resp = self.http.post(format!("{}/channels/{to}/messages", *API)).header("Authorization", format!("Bot {}", self.token)).multipart(form).send().await?;
+        let resp = self.http.post(format!("{}/channels/{to}/messages", self.base)).header("Authorization", format!("Bot {}", self.token)).multipart(form).send().await?;
         let status = resp.status();
         if !status.is_success() {
             bail!("discord upload: {status} {}", crate::tools::truncate(&resp.text().await.unwrap_or_default(), 200));
@@ -481,7 +484,7 @@ impl Discord {
         if !double && (u.scheme() != "https" || !matches!(u.host_str(), Some("cdn.discordapp.com" | "media.discordapp.net"))) {
             bail!("that file isn't on Discord's file host");
         }
-        Ok(self.http.get(u).send().await?.error_for_status()?.bytes().await?.to_vec())
+        Ok(self.http.get(u).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url())?.bytes().await.map_err(|e| e.without_url())?.to_vec())
     }
 
     async fn on_button(&self, me: &Chan, core: &Arc<Core>, d: &Value) -> Result<()> {
@@ -511,6 +514,15 @@ impl Discord {
         self.api(reqwest::Method::POST, &path, Some(body)).await?;
         Ok(())
     }
+}
+
+/// A REST path as an error may show it: an interaction's (or its webhook's) token is left out, since it can post as the
+/// app for 15 minutes.
+fn shown(path: &str) -> String {
+    if !(path.starts_with("/interactions/") || path.starts_with("/webhooks/")) {
+        return path.to_string();
+    }
+    path.split('/').enumerate().map(|(i, p)| if i == 3 { "…" } else { p }).collect::<Vec<_>>().join("/")
 }
 
 /// The smallest Discord id at a unix time (ids start with milliseconds since 2015).
@@ -592,6 +604,29 @@ mod tests {
         assert_eq!(d.at("C1", "55"), ("C1".to_string(), "55"));
         // Discord's own example id: 175928847299117063 was made at 1462015105796 ms.
         assert!(snowflake_at(1_462_015_105) <= 175928847299117063 && 175928847299117063 < snowflake_at(1_462_015_106));
+    }
+
+    /// #381: an interaction's callback path holds its token (it can post as the app for 15 minutes): a failed callback
+    /// says which call failed without it, whether Discord answered or couldn't be reached.
+    #[tokio::test]
+    async fn an_interaction_token_stays_out_of_errors() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut s, _)) = l.accept().await {
+                let _ = s.read(&mut [0; 4096]).await;
+                let _ = s.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops").await;
+            }
+        });
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let mut d = Discord::new("t").unwrap();
+        for base in [format!("http://{addr}"), format!("http://{closed}")] {
+            d.base = base;
+            let e = d.api(reqwest::Method::POST, "/interactions/77/SECRET-TOKEN/callback", Some(json!({"type": 4, "data": {}}))).await.unwrap_err();
+            let e = format!("{e:#}");
+            assert!(!e.contains("SECRET-TOKEN") && e.contains("/interactions/77/"), "{e}");
+        }
     }
 
     #[test]

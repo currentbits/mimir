@@ -281,10 +281,12 @@ async fn ics() -> Result<String> {
 }
 
 /// The calendar's text, up to 10 MB (a calendar is far smaller; a link that keeps sending isn't one).
+/// The link is the secret (it reads the whole calendar), and reqwest's errors name it: they go without, since they reach
+/// the bot's tool results, the run log and stderr.
 async fn fetch(url: &str) -> Result<String> {
-    let mut resp = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?.get(url).send().await?.error_for_status()?;
+    let mut resp = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?.get(url).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url())?;
     let mut bytes = vec![];
-    while let Some(chunk) = resp.chunk().await? {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
         bytes.extend_from_slice(&chunk);
         if bytes.len() > 10_000_000 {
             anyhow::bail!("that calendar is over 10 MB, too big to be a calendar link");
@@ -367,6 +369,26 @@ mod tests {
 
     fn at(s: &str) -> i64 {
         DateTime::parse_from_rfc3339(s).unwrap().timestamp()
+    }
+
+    /// #237: the private iCal link reads the whole calendar: a calendar that's down (or a link that can't be reached)
+    /// gives an error without it, since the error goes to the bot, the run log and stderr.
+    #[tokio::test]
+    async fn a_failed_fetch_keeps_the_link_out_of_its_error() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut s, _)) = l.accept().await {
+                let _ = s.read(&mut [0; 4096]).await;
+                let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            }
+        });
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        for host in [addr, closed] {
+            let e = format!("{:#}", fetch(&format!("http://{host}/calendar/ical/me/private-KEY123/basic.ics")).await.unwrap_err());
+            assert!(!e.contains("private-KEY123"), "{e}");
+        }
     }
 
     #[test]

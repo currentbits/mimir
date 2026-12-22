@@ -294,6 +294,10 @@ async fn claude(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str
     std::fs::create_dir_all(&workdir)?;
 
     let system_file = Private::write(home, system)?;
+    // This turn's photos, in a folder of their own: the CLI reads them and nothing else in the media folder, which holds
+    // every chat's photos and scans (a guest's turn mustn't reach the household's).
+    let photos = Photos::of(home, &ctx.images)?;
+    let read = photos.files.iter().map(|f| format!(",Read(/{})", f.display())).collect::<String>();
     let mut cmd = tokio::process::Command::new(std::env::var("MIMIR_CLAUDE_BIN").unwrap_or_else(|_| "claude".into()));
     cmd.current_dir(&workdir)
         // stream-json + partial messages: text arrives as it's written; the final `result` line has the same shape as --output-format json.
@@ -311,8 +315,8 @@ async fn claude(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str
         // taint the turn; side effects go through our policy-gated MCP tools.
         // (A WebSearch marks the run as having read outside content: see searched_web.)
         .args(["--tools", if ctx.tools_off { "" } else if ctx.images.is_empty() { "WebSearch" } else { "WebSearch,Read" }])
-        // With a photo attached, Read is allowed for Mimir's media folder only (nothing else on disk).
-        .args(["--allowedTools", &if ctx.tools_off { String::new() } else if ctx.images.is_empty() { "mcp__mimir,WebSearch".to_string() } else { format!("mcp__mimir,WebSearch,Read(/{}/**)", home.join("media").display()) }])
+        // With a photo attached, Read is allowed for exactly this turn's photos (nothing else on disk).
+        .args(["--allowedTools", &if ctx.tools_off { String::new() } else { format!("mcp__mimir,WebSearch{read}") }])
         // Our tools can legitimately take minutes (waiting on an approval, a handed-over task).
         .env("MCP_TOOL_TIMEOUT", (TURN_TIMEOUT.as_millis() as u64).to_string())
         // No fork subagents (on by default since 2.1.302): one process per turn, and the turn's usage is what it shows.
@@ -324,9 +328,9 @@ async fn claude(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str
     if let Some(m) = model {
         cmd.args(["--model", m]);
     }
-    if !ctx.images.is_empty() {
-        // The media folder sits outside the CLI's working directory; make it reachable (Read-only, per the rule above).
-        cmd.arg("--add-dir").arg(home.join("media"));
+    if let Some(dir) = &photos.dir {
+        // Outside the CLI's working directory; reachable (Read-only, per the rules above), and holding only these photos.
+        cmd.arg("--add-dir").arg(dir);
     }
     if let Some(s) = session {
         cmd.args(["--resume", s]);
@@ -343,7 +347,7 @@ async fn claude(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str
     let mut child = cmd.spawn().context("failed to start `claude` — is Claude Code installed and logged in?")?;
     // Prompt via stdin so it can't be mistaken for a flag value.
     let mut stdin = child.stdin.take();
-    let user = with_image_note(user, &ctx.images);
+    let user = with_image_note(user, &photos.files);
     stdin.as_mut().context("no stdin")?.write_all(json!({"type": "user", "message": {"role": "user", "content": user}}).to_string().as_bytes()).await?;
     stdin.as_mut().context("no stdin")?.write_all(b"\n").await?;
 
@@ -863,6 +867,45 @@ impl Private {
 impl Drop for Private {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A turn's photos for a CLI that opens them itself: linked (or copied) into a folder of the turn's own, only this
+/// account can open, removed when dropped. None without photos.
+struct Photos {
+    dir: Option<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+impl Photos {
+    fn of(home: &std::path::Path, images: &[PathBuf]) -> Result<Photos> {
+        if images.is_empty() {
+            return Ok(Photos { dir: None, files: vec![] });
+        }
+        let dir = home.join("tmp").join(format!("photos-{}", crate::random_hex(8)?));
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b.create(&dir)?;
+        let mut p = Photos { dir: Some(dir.clone()), files: vec![] };
+        for (i, img) in images.iter().enumerate() {
+            let ext = img.extension().and_then(|e| e.to_str()).filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("jpg");
+            let to = dir.join(format!("photo-{}.{ext}", i + 1));
+            if std::fs::hard_link(img, &to).is_err() {
+                std::fs::copy(img, &to)?;
+            }
+            p.files.push(to);
+        }
+        Ok(p)
+    }
+}
+
+impl Drop for Photos {
+    fn drop(&mut self) {
+        if let Some(d) = &self.dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }
 
@@ -1666,6 +1709,60 @@ mod tests {
         assert_eq!(v["choices"][0]["message"]["content"], "Hello");
         assert_eq!(v["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"], "{\"query\":\"rust\"}");
         assert_eq!((v["usage"]["prompt_tokens"].as_i64(), v["model"].as_str()), (Some(12), Some("gpt-x")));
+    }
+
+    /// #381: a photo turn on the Claude CLI may read that turn's photos and nothing else: not the media folder, which
+    /// holds every chat's photos and scans (a guest's turn mustn't reach the household's), neither by a Read rule nor
+    /// by --add-dir (whose folder the CLI reads without asking).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_photo_turn_reads_only_its_own_photos() {
+        use std::os::unix::fs::PermissionsExt;
+        let _cli = crate::tests::FAKE_CLI.lock().await;
+        let dir = std::env::temp_dir().join(format!("mimir-photo-turn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let media = dir.join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        let (mine, theirs) = (media.join("1700000000-10-aaaa.jpg"), media.join("1700000001-10-bbbb.jpg"));
+        std::fs::write(&mine, "my photo").unwrap();
+        std::fs::write(&theirs, "another chat's photo").unwrap();
+        let (fake, log) = (dir.join("claude"), dir.join("log"));
+        // Notes every argument, what each --add-dir folder holds and the message, then answers.
+        std::fs::write(
+            &fake,
+            format!(
+                r#"#!/bin/sh
+log={}
+while [ $# -gt 0 ]; do
+  echo "arg $1" >> "$log"
+  if [ "$1" = --add-dir ]; then ls -A "$2" | sed 's/^/holds /' >> "$log"; fi
+  shift
+done
+head -n 1 | sed 's/^/user /' >> "$log"
+echo '{{"type":"result","result":"seen","session_id":"s1","usage":{{"input_tokens":1,"output_tokens":1}}}}'
+"#,
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: tests that start claude or grok hold FAKE_CLI.
+        unsafe { std::env::set_var("MIMIR_CLAUDE_BIN", &fake) };
+        let db = crate::db::Db::open(&dir.join("mimir.db")).unwrap();
+        let p = Provider::new("claude", None, None, None, dir.clone()).unwrap();
+        let mut ctx = ToolCtx::new(db, 1, 0);
+        ctx.images = vec![mine.clone()];
+        assert_eq!(p.run(&ctx, "sys", &[], "what's this?", None).await.unwrap().text, "seen");
+        let log = std::fs::read_to_string(&log).unwrap();
+        let media = media.display().to_string();
+        assert!(!log.lines().any(|l| l.starts_with("arg ") && l.contains(&media)), "nothing in the media folder is named: {log}");
+        assert!(!log.contains("bbbb") && !log.contains("**"), "no other chat's photo, no wildcard: {log}");
+        let holds: Vec<&str> = log.lines().filter_map(|l| l.strip_prefix("holds ")).collect();
+        assert_eq!(holds.len(), 1, "the folder it may read holds this turn's photo only: {log}");
+        let rule = log.lines().find_map(|l| l.strip_prefix("arg ").filter(|a| a.contains("Read(")).map(String::from)).unwrap();
+        assert!(rule.contains(&format!("{})", holds[0])) && rule.matches("Read(").count() == 1, "one Read rule, for that photo: {rule}");
+        assert!(log.lines().any(|l| l.starts_with("user ") && l.contains(holds[0])), "the message points at the photo it may read: {log}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #204: the plan says no, so the same run goes again on the Anthropic API key, when the bot's page says so; a

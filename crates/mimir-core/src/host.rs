@@ -64,6 +64,10 @@ pub fn secret_try_get(name: &str) -> Result<Option<String>> {
 }
 
 pub fn secret_set(name: &str, value: &str) -> Result<()> {
+    // A saved login changed: replies are checked against the new value (redact.rs keeps hashes, made again on this).
+    if name.starts_with("vault:") {
+        crate::redact::logins_changed();
+    }
     SECRETS.get().context("no secret store in this process")?.set(name, value)
 }
 
@@ -461,7 +465,8 @@ impl Host {
             let (h, asked) = running.remove(&(bot, chat)).expect("just seen");
             (h, asked, reply)
         };
-        let partial = crate::live::get(bot, chat).unwrap_or_default();
+        // Cut off mid-word, maybe mid-secret: kept as a draft would show it (redact.rs).
+        let partial = crate::redact::stopped(&self.db, &crate::live::get(bot, chat).unwrap_or_default());
         let steered = crate::live::steered(bot, chat);
         handle.abort();
         crate::live::end(bot, chat);
@@ -1580,7 +1585,8 @@ impl Host {
                     .collect::<Vec<_>>())
             }
             // The reply being written right now (streams while send_local is running).
-            "draft" => ok(crate::live::get(arg(a, "bot_id")?, arg(a, "chat_id")?)),
+            // Secrets in it hidden as they arrive, as in the chat apps (redact.rs).
+            "draft" => ok(crate::live::get(arg(a, "bot_id")?, arg(a, "chat_id")?).map(|d| crate::redact::draft(&self.db, &d))),
             // A reply in progress: the text so far, what it's doing now, the steps it has finished, and its checklist.
             "live" => {
                 let (bot, chat): (i64, i64) = (arg(a, "bot_id")?, arg(a, "chat_id")?);
@@ -1590,7 +1596,7 @@ impl Host {
                     None => vec![],
                 };
                 let checklist: Vec<Value> = crate::tools::progress(&self.db, bot, chat).into_iter().map(|(step, done)| json!({"step": step, "done": done})).collect();
-                ok(json!({"draft": crate::live::get(bot, chat), "step": crate::live::step(bot, chat), "done": done, "checklist": checklist, "computer": self.computer_now(bot, chat)?}))
+                ok(json!({"draft": crate::live::get(bot, chat).map(|d| crate::redact::draft(&self.db, &d)), "step": crate::live::step(bot, chat), "done": done, "checklist": checklist, "computer": self.computer_now(bot, chat)?}))
             }
             // Stop from the Runs list or Running now, for exactly this run: a reply in a messaging app (it records itself as
             // stopped and says so there), or one in the app (below). False when it isn't running any more, or isn't a

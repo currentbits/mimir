@@ -95,6 +95,7 @@ static NL: &[(&str, &str)] = &[
     ("Paired ✅ Talk to me normally. Commands: /memory, /routines, /new, /stop, /undo, /why", "Gekoppeld ✅ Praat gewoon met me. Commando's: /memory, /routines, /new, /stop, /undo, /why"),
     ("Wrong pairing code. Too many tries: try again in an hour.", "Verkeerde koppelcode. Te vaak geprobeerd: probeer het over een uur opnieuw."),
     ("Wrong pairing code.", "Verkeerde koppelcode."),
+    ("•••• (a secret, not shown)", "•••• (een geheim, niet getoond)"),
     ("this bot", "deze bot"),
     (
         "Hi! I'm {name}, a private assistant. If you set me up, send pair followed by the code shown on my page in the Mimir app.",

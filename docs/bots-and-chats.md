@@ -161,7 +161,8 @@ a `/command`, even with privacy mode off. A family group's bot answers every mes
 
 Only chats you've paired can talk to your bot. Send it `pair <CODE>` (the code is on the bot's page, or printed by
 `mimir serve`), or on Telegram tap the `t.me/<bot>?start=CODE` link. A code pairs one chat, then the bot makes a new
-one (the page shows it), so a code someone else saw can't be reused; after 5 wrong codes, a chat's tries are ignored
+one (the page shows it; with `mimir serve`, restart it for a new one: codes aren't written to the log after
+startup), so a code someone else saw can't be reused; after 5 wrong codes, a chat's tries are ignored
 for an hour. The bot answers **only the person who paired it**: in a group, channel or server, other members' messages
 are ignored and only you can press its Approve / Deny buttons. (A group paired before this rule asks to be paired once
 more.) Only a person writing as themselves can pair it (not an anonymous group admin or a channel), and wrong codes

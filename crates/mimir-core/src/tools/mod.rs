@@ -632,7 +632,7 @@ pub(crate) const PAGE_MAX: usize = 2_000_000;
 pub(crate) async fn capped_text(mut res: reqwest::Response, max: usize) -> Result<String> {
     let mut bytes = vec![];
     while bytes.len() < max
-        && let Some(chunk) = res.chunk().await?
+        && let Some(chunk) = res.chunk().await.map_err(|e| e.without_url())?
     {
         bytes.extend_from_slice(&chunk);
     }
@@ -697,14 +697,13 @@ fn html_text(html: &str, lines: bool) -> String {
     out.lines().map(flat).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-/// Passwords, tokens and keys don't belong in memory. Checks the vault's own values and common key shapes.
+/// Passwords, tokens and keys don't belong in memory. Checks the vault's own values and the shapes replies are masked
+/// for (redact.rs: keys and tokens, private keys, app passwords, authenticator keys, a password given as one).
 pub(crate) fn looks_secret(db: &Db, text: &str) -> Option<&'static str> {
     if crate::ext::vault_values(db).iter().any(|(_, v)| v.len() >= 4 && text.contains(v.as_str())) {
         return Some("one of your saved logins");
     }
-    const KEY_PREFIXES: [&str; 9] = ["sk-", "sk_live_", "xoxb-", "xoxp-", "xapp-", "ghp_", "github_pat_", "AKIA", "AIza"];
-    let keyish = text.split(|c: char| c.is_whitespace() || "\"'`,;()<>".contains(c)).any(|w| w.len() >= 20 && KEY_PREFIXES.iter().any(|p| w.starts_with(p)));
-    keyish.then_some("what looks like an API key or token")
+    crate::redact::shaped(text)
 }
 
 #[cfg(test)]

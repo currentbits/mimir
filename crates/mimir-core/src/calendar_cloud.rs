@@ -325,14 +325,14 @@ async fn get(http: &reqwest::Client, provider: Provider, key: &str, u: url::Url)
         if provider == Provider::Microsoft {
             req = req.header("Prefer", "outlook.timezone=\"UTC\"");
         }
-        let mut resp = req.send().await.with_context(|| format!("couldn't reach {}", provider.name()))?;
+        let mut resp = req.send().await.map_err(|e| e.without_url()).with_context(|| format!("couldn't reach {}", provider.name()))?;
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED && !again {
             crate::oauth::forget_access(key);
             continue;
         }
         let mut bytes = vec![];
-        while let Some(chunk) = resp.chunk().await? {
+        while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
             bytes.extend_from_slice(&chunk);
             if bytes.len() > MAX_PAGE_BYTES {
                 bail!("{} sent too much for one page of a calendar", provider.name());
