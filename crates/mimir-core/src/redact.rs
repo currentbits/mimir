@@ -79,14 +79,14 @@ fn settled(db: &Db, text: &str, writing: bool) -> String {
     // The word at the end, if it's a key's beginning. While it's being written the first letter of one counts too ("s"
     // may become "sk-…"); once stopped, only what is clearly one.
     let word = text.rfind(splits).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
-    let (last, key) = (&text[word..], text[word..].trim_start_matches(['_', '.']));
+    let (last, key) = (&text[word..], &text[word + lead(text, word)..]);
     let begins = |w: &str, p: &str| w.starts_with(p) || (writing && !w.is_empty() && p.starts_with(w));
     if KEY_PREFIXES.iter().chain(&["eyJ", "SG.", "otpauth"]).any(|p| begins(key, p)) || begins(last, "-----BEGIN") {
         cut = word;
     }
     // An authenticator link, up to a space; a Telegram token, from its number and colon on.
     let run = text.rfind(char::is_whitespace).unwrap_or(0);
-    if let Some(i) = text[run..].find("otpauth:") {
+    if let Some(i) = ["otpauth:", "otpauth-"].iter().filter_map(|p| text[run..].find(p)).min() {
         cut = cut.min(run + i);
     }
     if text[..word].ends_with(':')
@@ -100,7 +100,7 @@ fn settled(db: &Db, text: &str, writing: bool) -> String {
         cut = cut.min(b);
     }
     let line = text.rfind('\n').map_or(0, |i| i + 1);
-    let (after_password, after_otp) = text[..line].trim_end().rsplit('\n').next().map_or((false, false), label);
+    let (after_password, after_otp) = text[..line].rsplit('\n').find(|l| !between(l)).map_or((false, false), label);
     if let Some(from) = if after_otp { Some(0) } else { keyword_end(&text[line..], OTP_WORDS) } {
         // Being written: the rest of the line waits. Stopped: only an end that looks like (part of) a key is left off.
         if writing {
@@ -111,6 +111,11 @@ fn settled(db: &Db, text: &str, writing: bool) -> String {
     }
     if let Some(start) = app_password_tail(&text[line..], after_password, writing) {
         cut = cut.min(line + start);
+    }
+    // What it is may only be said after it ("JBSW… is your 2FA secret"): what has the shape of one waits for its line.
+    let shape = base32_key(&text[line..]).into_iter().chain(app_password(&text[line..], false)).map(|r| r.start).min();
+    if let Some(i) = shape.or_else(|| if writing { capitals_tail(&text[line..]).or_else(|| dashed_tail(&text[line..], false)) } else { None }) {
+        cut = cut.min(line + i);
     }
     if let Some(start) = login_tail(db, text) {
         cut = cut.min(start);
@@ -173,7 +178,7 @@ fn shapes(text: &str) -> Vec<(Range<usize>, &'static str)> {
         }
     }
     // An authenticator link, all of it (its key is in the query).
-    for (i, _) in text.match_indices("otpauth://") {
+    for (i, _) in text.match_indices("otpauth").filter(|(i, m)| ["://", "-migration://"].iter().any(|p| text[i + m.len()..].starts_with(p))) {
         let end = text[i..].find(|c: char| c.is_whitespace() || "\"'`<>)]".contains(c)).map_or(text.len(), |e| i + e);
         out.push((i..end, OTP));
     }
@@ -202,7 +207,7 @@ fn shapes(text: &str) -> Vec<(Range<usize>, &'static str)> {
         {
             out.push((start + r.start..start + r.end, OTP));
         }
-        if !line.trim().is_empty() {
+        if !between(line) {
             after = label(line);
         }
         start += line.len();
@@ -216,6 +221,11 @@ fn label(line: &str) -> (bool, bool) {
     (l.ends_with(':') && keyword_end(l, PASSWORD_WORDS).is_some(), l.ends_with(':') && keyword_end(l, OTP_WORDS).is_some())
 }
 
+/// A line that can stand between a label and what it gives: an empty one, or the fence of a code block.
+fn between(line: &str) -> bool {
+    line.trim().is_empty() || line.trim_start().starts_with("```")
+}
+
 /// Where the 8 to 10 digits right before the colon at `colon` start (a Telegram bot's number).
 fn bot_number(text: &str, colon: usize) -> Option<usize> {
     let n = text[..colon].bytes().rev().take_while(u8::is_ascii_digit).count();
@@ -227,6 +237,18 @@ fn splits(c: char) -> bool {
     !(c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
+/// How much of the word at `at` comes before a key in it: markdown's "_", and what's left of an escape ("%3Dghp_…" in an
+/// address, "\\nghp_…" in JSON).
+fn lead(text: &str, at: usize) -> usize {
+    let w = &text[at..];
+    let escape = match text[..at].chars().next_back() {
+        Some('%') if w.len() >= 2 && w.bytes().take(2).all(|b| b.is_ascii_hexdigit()) => 2,
+        Some('\\') if w.starts_with(['n', 't', 'r']) => 1,
+        _ => 0,
+    };
+    w.len() - w[escape..].trim_start_matches(['_', '.']).len()
+}
+
 /// Words of `text`, without what ends a sentence or is markdown's around them.
 fn words(text: &str) -> Vec<Range<usize>> {
     let mut out = vec![];
@@ -236,7 +258,9 @@ fn words(text: &str) -> Vec<Range<usize>> {
             (None, false) => start = Some(i),
             (Some(s), true) => {
                 let w = text[s..i].trim_end_matches('.');
-                let lead = w.len() - w.trim_start_matches(['_', '.']).len();
+                let lead = lead(text, s);
+                // The closing one of markdown's _…_ isn't the key's.
+                let w = if w.starts_with('_') { w.trim_end_matches('_') } else { w };
                 if lead < w.len() {
                     out.push(s + lead..s + w.len());
                 }
@@ -321,7 +345,8 @@ fn line_start(line: &str) -> usize {
 }
 
 /// Google's and Apple's app passwords: four groups of four letters. With spaces ("abcd efgh ijkl mnop") only right where
-/// the password is given, with dashes ("abcd-efgh-ijkl-mnop") anywhere on the line. `after`: the line before said it.
+/// the password is given, with dashes ("abcd-efgh-ijkl-mnop") anywhere on the line. `after`: the line before
+/// said it.
 fn app_password(line: &str, after: bool) -> Option<Range<usize>> {
     let b = line.as_bytes();
     let at = |i: usize, sep: u8| {
@@ -344,14 +369,23 @@ fn app_password_tail(line: &str, after: bool, writing: bool) -> Option<usize> {
     if !after && keyword_end(line, PASSWORD_WORDS).is_none() {
         return None;
     }
-    let part = |i: usize, sep: char| {
-        let groups: Vec<&str> = line[i..].trim_end().split(sep).collect();
-        let n = groups.len();
-        let lower = groups.iter().all(|g| g.len() <= 4 && g.bytes().all(|b| b.is_ascii_lowercase()) && !EVERYDAY.contains(g));
-        lower && !groups[0].is_empty() && n <= 4 && (n > 1 || writing) && groups[..n - 1].iter().all(|g| g.len() == 4)
-    };
-    let dashed = line.rfind(|c: char| !(c.is_ascii_lowercase() || c == '-')).map_or(0, |i| i + line[i..].chars().next().map_or(1, char::len_utf8));
-    password_starts(line).into_iter().chain(after.then(|| line_start(line))).find(|&i| part(i, ' ')).or_else(|| part(dashed, '-').then_some(dashed))
+    let starts = password_starts(line).into_iter().chain(after.then(|| line_start(line)));
+    starts.into_iter().find(|&i| groups(&line[i..], ' ', writing)).or_else(|| dashed_tail(line, !writing))
+}
+
+/// Where the last word starts if it's the beginning of an app password with dashes; `second`: only with a second group.
+fn dashed_tail(line: &str, second: bool) -> Option<usize> {
+    let i = line.rfind(|c: char| !(c.is_ascii_lowercase() || c == '-')).map_or(0, |i| i + line[i..].chars().next().map_or(1, char::len_utf8));
+    (line[i..].contains('-') || !second).then_some(i).filter(|&i| groups(&line[i..], '-', !second))
+}
+
+/// Whether `s` can be the beginning of an app password: one (if `first` will do) to four groups, all but the last whole.
+fn groups(s: &str, sep: char, first: bool) -> bool {
+    // Five are too many already: no need to look at the rest of a long line.
+    let groups: Vec<&str> = s.trim_end().split(sep).take(5).collect();
+    let n = groups.len();
+    let lower = groups.iter().all(|g| g.len() <= 4 && g.bytes().all(|b| b.is_ascii_lowercase()) && !EVERYDAY.contains(g));
+    lower && !groups[0].is_empty() && n <= 4 && (n > 1 || first) && groups[..n - 1].iter().all(|g| g.len() == 4)
 }
 
 /// Letters and digits of base32, as an authenticator key has them.
@@ -404,19 +438,38 @@ fn base32_key(line: &str) -> Option<Range<usize>> {
     None
 }
 
-/// Where an authenticator key cut short starts at the end of `line`: base32 with letters and digits mixed.
-fn base32_tail(line: &str) -> Option<usize> {
+/// The runs at the end of `line` that can be an authenticator key's groups so far, all in the same case ("scan code
+/// QR2345" is only its last).
+fn key_tail(line: &str) -> Vec<Range<usize>> {
     let runs = runs(line);
-    let last = runs.len().checked_sub(1)?;
-    if !b32(&line[runs[last].clone()]) {
-        return None;
-    }
-    let mut i = last;
+    let Some(last) = runs.len().checked_sub(1).filter(|&l| b32(&line[runs[l].clone()])) else { return vec![] };
+    // (Has small letters, has capitals.)
+    let case = |r: &Range<usize>| (line[r.clone()].bytes().any(|b| b.is_ascii_lowercase()), line[r.clone()].bytes().any(|b| b.is_ascii_uppercase()));
+    let (mut i, mut seen) = (last, case(&runs[last]));
     while i > 0 && runs[i - 1].len() == 4 && b32(&line[runs[i - 1].clone()]) && joined(line, &runs[i - 1], &runs[i]) {
+        let c = case(&runs[i - 1]);
+        seen = (seen.0 || c.0, seen.1 || c.1);
+        if seen == (true, true) {
+            break;
+        }
         i -= 1;
     }
-    let all = &runs[i..];
-    (all.iter().map(|r| r.len()).sum::<usize>() >= 6 && all.iter().any(|r| mixed(&line[r.clone()]))).then(|| runs[i].start)
+    runs[i..].to_vec()
+}
+
+/// Where an authenticator key cut short starts at the end of `line`: base32 with letters and digits mixed.
+fn base32_tail(line: &str) -> Option<usize> {
+    let all = key_tail(line);
+    (all.iter().map(|r| r.len()).sum::<usize>() >= 8 && all.iter().any(|r| mixed(&line[r.clone()]))).then(|| all[0].start)
+}
+
+/// Where what may become an authenticator key starts at the end of a line being written: capitals (and digits) so far, in
+/// the word being written or in whole groups of four.
+fn capitals_tail(line: &str) -> Option<usize> {
+    let all = key_tail(line);
+    let last = all.last()?;
+    let open = last.end == line.len() || last.len() == 4;
+    (open && all.iter().all(|r| line[r.clone()].bytes().all(|b| !b.is_ascii_lowercase())) && line.as_bytes()[all[0].start].is_ascii_uppercase()).then(|| all[0].start)
 }
 
 // ---------------- saved logins, by keyed hash ----------------
@@ -621,6 +674,13 @@ mod tests {
             ("Authenticator (JBSWY3DPEHPK3PXP)", "JBSWY3DP", OTP),
             ("**Setup key:**\n\n`JBSW Y3DP EHPK 3PXP`", "Y3DP", OTP),
             ("Your app password:\n\n`abcd efgh ijkl mnop`", "efgh", APP_PASSWORD),
+            ("Setup key:\n```\nJBSWY3DPEHPK3PXP\n```", "JBSWY3DP", OTP),
+            ("Your app password:\n\n```text\nabcd efgh ijkl mnop\n```", "efgh", APP_PASSWORD),
+            ("JBSWY3DPEHPK3PXP is your 2FA secret.", "JBSWY3DP", OTP),
+            ("abcd-efgh-ijkl-mnop is your Apple app password.", "efgh", APP_PASSWORD),
+            ("otpauth-migration://offline?data=CjEKCkhlbGxvId6tvu8", "CjEK", OTP),
+            ("https://acme.example/?next=%3Dghp_1234567890abcdefghijABCDEFGHIJ", "ghp_", KEY), // gitleaks:allow (a made-up key)
+            (r#"{"text": "hi\nghp_1234567890abcdefghijABCDEFGHIJ"}"#, "ghp_", KEY), // gitleaks:allow (a made-up key)
             ("otpauth://totp/Acme:sam?secret=JBSWY3DPEHPK3PXP&issuer=Acme", "JBSWY3DP", OTP),
         ];
         for (t, part, why) in secret {
@@ -632,6 +692,7 @@ mod tests {
         // What's around a secret stays.
         assert_eq!(mask(&d, "Your app password is abcd efgh ijkl mnop.").text, format!("Your app password is {}.", placeholder()));
         assert_eq!(mask(&d, "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nok").text, format!("{}\nok", placeholder()));
+        assert_eq!(mask(&d, "It's _sk-proj-abcdefghijklmnopqrstuvwx_ ok").text, format!("It's _{}_ ok", placeholder()));
         // A certificate is public.
         let cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
         assert_eq!(mask(&d, cert).text, cert);
@@ -665,7 +726,7 @@ mod tests {
     #[test]
     fn a_secret_split_over_chunks_never_flashes() {
         let d = db("draft");
-        let reply = "Found it.\nThe key is sk-proj-abcdefghijklmnopqrstuvwx and the app password is abcd efgh ijkl mnop\nApple app-specific password abcd-efgh-ijkl-mnop.\nBot https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawz/getMe\nSetup key:\n`JBSW Y3DP EHPK 3PXP`\notpauth://totp/Acme:sam?secret=JBSWY3DPEHPK3PXP&issuer=Acme ok\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----\nBye now.";
+        let reply = "Found it.\nThe key is sk-proj-abcdefghijklmnopqrstuvwx and the app password is abcd efgh ijkl mnop\nApple app-specific password abcd-efgh-ijkl-mnop.\nBot https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawz/getMe\nSetup key:\n`JBSW Y3DP EHPK 3PXP`\notpauth://totp/Acme:sam?secret=JBSWY3DPEHPK3PXP&issuer=Acme ok\nJBSWY3DPEHPK3PXP is your 2FA secret.\nabcd-efgh-ijkl-mnop (your app password)\nSetup key:\n```\nJBSW Y3DP EHPK 3PXP\n```\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----\nBye now.";
         let done = mask(&d, reply).text;
         for n in (1..=reply.len()).filter(|n| reply.is_char_boundary(*n)) {
             let shown = draft(&d, &reply[..n]);
@@ -684,6 +745,7 @@ mod tests {
         assert_eq!(stopped(&d, "Your app password is abcd ef"), "Your app password is ");
         assert_eq!(stopped(&d, "Apple app-specific password abcd-efgh-ij"), "Apple app-specific password ");
         assert_eq!(stopped(&d, "Your 2FA key is JBSW Y3DP EH"), "Your 2FA key is ");
+        assert_eq!(stopped(&d, "Turn on 2FA, then scan code QR2345"), "Turn on 2FA, then scan code QR2345");
         assert_eq!(stopped(&d, "Turn on 2FA in your account's settings"), "Turn on 2FA in your account's settings");
         assert_eq!(stopped(&d, "Your password must have more than"), "Your password must have more than");
     }
@@ -756,10 +818,12 @@ mod tests {
     #[test]
     fn a_long_line_stays_quick() {
         let d = db("long");
-        let t = format!("2fa app password: {}", "abcd ".repeat(20_000));
-        let at = Instant::now();
-        let _ = (draft(&d, &t), mask(&d, &t).text);
-        assert!(at.elapsed() < Duration::from_secs(5), "{:?}", at.elapsed());
+        for again in ["abcd ", "is ", "a: ", "ABCD ", "abcd-", "1:", "otpauth "] {
+            let t = format!("2fa app password: {}", again.repeat(20_000));
+            let at = Instant::now();
+            let _ = (draft(&d, &t), mask(&d, &t).text);
+            assert!(at.elapsed() < Duration::from_secs(5), "{again}: {:?}", at.elapsed());
+        }
     }
 
     #[test]
