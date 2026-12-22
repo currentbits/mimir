@@ -77,6 +77,7 @@ pub mod oauth;
 pub mod openrouter;
 mod discord;
 mod imessage;
+mod lanes;
 mod signal;
 mod slack;
 mod telegram;

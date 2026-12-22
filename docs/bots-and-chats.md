@@ -183,14 +183,15 @@ Replies stream on all three: a message appears as soon as the bot starts and is 
 chats use Telegram's own streaming, with a native stop button). A message answered 10+ minutes late (the computer was
 asleep) starts with "Sorry for the slow reply". Messages sent while Mimir was off are picked up when it reconnects,
 up to a day back: Telegram keeps them for it; on Slack your DMs and @-mentions in paired channels (with the
-`channels:history` and `groups:history` scopes; not replies inside threads), on Discord your paired DMs and channels. A failed reply says why in plain words and what to do.
+`channels:history` and `groups:history` scopes; not replies inside threads), on Discord your paired DMs and channels. Slack reconnects by itself when its connection has been silent for two minutes (after the computer slept, or the network changed). A failed reply says why in plain words and what to do.
 If Mimir stops in the middle of a reply, it says so in that chat once it's back: the message it was answering, that
 some steps may already have happened (and which, if it had sent or booked something), and to send it again if you
 still need it. It doesn't answer it again by itself. A half-written streamed draft stays above that note. On Telegram,
 a message still waiting its turn when Mimir stopped (behind another reply or a routine) is answered after the restart,
 once.
 
-A bot does one thing at a time per chat; its other chats don't wait. A message sent while it's writing you a reply
+A bot does one thing at a time per chat; its other chats don't wait, even while it transcribes a long voice note or
+reads a scan in one, and on Slack and Discord `/stop` gets through while it's still busy with a file you sent. A message sent while it's writing you a reply
 **steers** that reply: the draft says *Changing course…* and one reply answers both. With Claude the message goes into
 the run in progress (the answer so far stays in its session); the other AI accounts can't take a message mid-run, so
 that run stops and starts over with your new message added (anything it already did, like a saved memory, stays done).

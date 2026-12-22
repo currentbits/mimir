@@ -5,7 +5,8 @@
 // ponytail: no RESUME — on any gateway hiccup we reconnect and re-IDENTIFY
 
 use crate::db::Approval;
-use crate::runtime::{Chan, Core, File, Row, Sender, Slot, card_text, parse_decision, verdict_for};
+use crate::lanes::Lanes;
+use crate::runtime::{Chan, Command, Core, File, Row, Sender, Slot, card_text, parse_command, parse_decision, verdict_for};
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -34,6 +35,9 @@ pub(crate) struct Discord {
     threads: Arc<Mutex<HashMap<String, (String, Instant)>>>,
     /// Channel id → its parent channel if it's a thread (None if it isn't), so a thread uses its channel's pairing.
     parents: Arc<Mutex<HashMap<String, Option<String>>>>,
+    /// Each paired chat's messages (a thread's go with its channel's), in order, beside the others' (kept across
+    /// reconnects, so a chat's order holds then too).
+    lanes: Lanes,
 }
 
 /// How long a mention's thread stays the place to answer (later posts, e.g. routines, go to the channel).
@@ -54,7 +58,7 @@ pub(crate) fn message_for_bot(d: &Value, my_id: &str) -> Option<String> {
 
 impl Discord {
     pub(crate) fn new(token: &str) -> Result<Self> {
-        Ok(Discord { http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?, token: token.trim().into(), mentions: Default::default(), threads: Default::default(), parents: Default::default() })
+        Ok(Discord { http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?, token: token.trim().into(), mentions: Default::default(), threads: Default::default(), parents: Default::default(), lanes: Default::default() })
     }
 
     /// A new message in `channel`; the first one after an @-mention is a reply to it, so it's clear who it answers.
@@ -262,9 +266,10 @@ impl Discord {
 
         let mut heartbeat = tokio::time::interval(Duration::from_millis(every));
         heartbeat.tick().await;
-        // Messages are handled one at a time, in order, beside the gateway: heartbeats keep going while one waits on
-        // Discord's API, the AI or a download. What came while away (READY) goes first. A tap is answered on its own,
-        // within the 3 s Discord gives. The worker ends once this connection does and it's done.
+        // Messages are handed to their chat's lane beside the gateway: heartbeats keep going while one waits on
+        // Discord's API, the AI or a download, and one chat's voice note doesn't hold up another. What came while away
+        // (READY) goes first. A tap is answered on its own, within the 3 s Discord gives. This hand-off ends once the
+        // connection does and it's done.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(bool, Value)>();
         let (dc, me2, core2) = (self.clone(), me.clone(), core.clone());
         tokio::spawn(async move {
@@ -273,8 +278,8 @@ impl Discord {
                 if ready {
                     my_id = d["user"]["id"].as_str().unwrap_or("").to_string();
                     dc.catch_up(&me2, &core2, &my_id).await;
-                } else if let Err(e) = dc.on_message(&me2, &core2, &d, &my_id).await {
-                    eprintln!("discord event: {e:#}");
+                } else {
+                    dc.hand_on(&me2, &core2, d, &my_id).await;
                 }
             }
         });
@@ -349,6 +354,33 @@ impl Discord {
         d["content"].as_str().map(|c| c.trim().to_string()).filter(|c| !c.is_empty())
     }
 
+    /// A live message to its chat's lane: a thread's goes with its channel's, since they share what's been seen. "stop"
+    /// for the reply being written there is done at once, not behind a file the chat is still busy with; it's still
+    /// marked seen in its turn (marking it now would make that file's message look already seen).
+    async fn hand_on(&self, me: &Chan, core: &Arc<Core>, d: Value, my_id: &str) {
+        let raw = d["channel_id"].as_str().unwrap_or("");
+        let said = message_for_bot(&d, my_id);
+        // Chatter in a server, and not in the thread the bot follows: nothing to do (no lookup of where it is either).
+        if said.is_none() && (d["guild_id"].is_null() || !self.threads.lock().unwrap().values().any(|(t, _)| t == raw)) {
+            return;
+        }
+        let home = if d["guild_id"].is_null() { raw.to_string() } else { self.home(me, core, raw).await };
+        let id = d["id"].as_str().and_then(|i| i.parse::<u128>().ok());
+        let stopped = id.is_some_and(|k| core.seen(me, &home).is_none_or(|s| s < k))
+            && said.is_some_and(|t| matches!(parse_command(&t), Command::Stop(_)))
+            && core.stop(me, &home, Sender { id: d["author"]["id"].as_str().unwrap_or(""), dm: d["guild_id"].is_null() }).unwrap_or(false);
+        let (dc, me, core, my_id) = (self.clone(), me.clone(), core.clone(), my_id.to_string());
+        self.lanes.push(&home.clone(), async move {
+            if stopped {
+                if let Some(k) = id {
+                    core.mark_seen(&me, &home, k);
+                }
+            } else if let Err(e) = dc.on_message(&me, &core, &d, &my_id).await {
+                eprintln!("discord event: {e:#}");
+            }
+        });
+    }
+
     /// A message (live, or fetched on reconnect): text, or attachments with it.
     async fn on_message(&self, me: &Chan, core: &Arc<Core>, d: &Value, my_id: &str) -> Result<()> {
         let Some(t) = (match message_for_bot(d, my_id) {
@@ -398,7 +430,8 @@ impl Discord {
         core.incoming(me, ch, from, &title, &t, sent).await
     }
 
-    /// What came in the paired chats while Mimir was away (the gateway doesn't replay it), up to a day back.
+    /// What came in the paired chats while Mimir was away (the gateway doesn't replay it), up to a day back. Each goes to
+    /// its chat's lane before anything live does.
     async fn catch_up(&self, me: &Chan, core: &Arc<Core>, my_id: &str) {
         let day_ago = snowflake_at(crate::db::now() - crate::runtime::CATCH_UP_SECS);
         for (ch, dm) in core.paired_on(me) {
@@ -423,11 +456,14 @@ impl Discord {
                     if !dm {
                         m["guild_id"] = json!("?");
                     }
-                    if let Err(e) = self.on_message(me, core, &m, my_id).await {
-                        eprintln!("discord catch-up {ch}: {e:#}");
-                    }
-                    // Chatter not meant for the bot is seen too, so the next catch-up starts after it.
-                    core.mark_seen(me, &ch, id);
+                    let (dc, me, core, ch, my_id) = (self.clone(), me.clone(), core.clone(), ch.clone(), my_id.to_string());
+                    self.lanes.push(&ch.clone(), async move {
+                        if let Err(e) = dc.on_message(&me, &core, &m, &my_id).await {
+                            eprintln!("discord catch-up {ch}: {e:#}");
+                        }
+                        // Chatter not meant for the bot is seen too, so the next catch-up starts after it.
+                        core.mark_seen(&me, &ch, id);
+                    });
                     after = after.max(id);
                 }
                 if !full {
@@ -440,7 +476,9 @@ impl Discord {
     /// An attachment someone sent, from Discord's own file hosts.
     async fn download(&self, url: String) -> Result<Vec<u8>> {
         let u = url::Url::parse(&url)?;
-        if u.scheme() != "https" || !matches!(u.host_str(), Some("cdn.discordapp.com" | "media.discordapp.net")) {
+        // (Or the test double's, scripts/mock-discord.py: no token goes with a download.)
+        let double = std::env::var_os("MIMIR_DISCORD_API").is_some() && url.starts_with(&format!("{}/files/", *API));
+        if !double && (u.scheme() != "https" || !matches!(u.host_str(), Some("cdn.discordapp.com" | "media.discordapp.net"))) {
             bail!("that file isn't on Discord's file host");
         }
         Ok(self.http.get(u).send().await?.error_for_status()?.bytes().await?.to_vec())
