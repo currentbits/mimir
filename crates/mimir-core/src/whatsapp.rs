@@ -710,6 +710,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_same_words_in_two_runs_never_mark_the_wrong_one() {
+        let db = temp_db("same-words");
+        let (ana, ben) = (db.pair_external("whatsapp", "3161", "Ana").unwrap(), db.pair_external("whatsapp", "3162", "Ben").unwrap());
+        let run = |chat| {
+            let r = db.run_start(1, chat, "routine", None, "m").unwrap();
+            db.run_delivered(r, "sent to whatsapp").unwrap();
+            r
+        };
+        let delivered = |r: i64| db.c().query_row("SELECT delivered FROM runs WHERE id=?1", [r], |x| x.get::<_, String>(0)).unwrap();
+        // Each send gets its own message id.
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let api = graph(|_| ("200 OK", format!(r#"{{"messages": [{{"id": "wamid.S{}"}}]}}"#, N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)).into_bytes())).await;
+        let w = WhatsApp { api, ..WhatsApp::new("303", "t", "s").unwrap().serving(db.clone(), 1) };
+        let fail = |id: String| json!({"id": id, "status": "failed", "errors": [{"code": 131047}]});
+        let last = || format!("wamid.S{}", N.load(std::sync::atomic::Ordering::SeqCst) - 1);
+        // Two chats, the same words: Ana's failure marks Ana's run only.
+        let (ra, rb) = (run(ana), run(ben));
+        let oa = db.outbox_add(1, ana, "whatsapp", "3161", None, "Nothing new today", "[]", "[]", Some(ra)).unwrap();
+        db.outbox_add(1, ben, "whatsapp", "3162", None, "Nothing new today", "[]", "[]", Some(rb)).unwrap();
+        w.finish("3161", None, "Nothing new today", &[], &mut 0).await.unwrap();
+        w.failed(&fail(last()));
+        assert!(delivered(ra).starts_with("not sent"), "{}", delivered(ra));
+        assert_eq!(delivered(rb), "sent to whatsapp", "Ben's run, same words, untouched");
+        db.outbox_sent(oa).unwrap();
+        // One chat, two runs saying the same at once: which one failed can't be told, so neither is marked.
+        let (r1, r2) = (run(ana), run(ana));
+        db.outbox_add(1, ana, "whatsapp", "3161", None, "Nothing new today", "[]", "[]", Some(r1)).unwrap();
+        let o2 = db.outbox_add(1, ana, "whatsapp", "3161", None, "Nothing new today", "[]", "[]", Some(r2)).unwrap();
+        w.finish("3161", None, "Nothing new today", &[], &mut 0).await.unwrap();
+        w.failed(&fail(last()));
+        assert_eq!((delivered(r1), delivered(r2)), ("sent to whatsapp".into(), "sent to whatsapp".into()));
+        // An earlier run's message waiting to be tried again (its claim gone stale) isn't the one being sent now.
+        db.c().execute("UPDATE outbox SET claimed_at = claimed_at - 3600 WHERE id <> ?1", [o2]).unwrap();
+        w.finish("3161", None, "Nothing new today", &[], &mut 0).await.unwrap();
+        w.failed(&fail(last()));
+        assert_eq!(delivered(r1), "sent to whatsapp");
+        assert!(delivered(r2).starts_with("not sent"), "{}", delivered(r2));
+    }
+
+    #[tokio::test]
     async fn a_download_stops_at_20_mb() {
         let api = graph(|path| match path {
             "/7" => ("200 OK", br#"{"url": "BASE/big", "file_size": 30000000}"#.to_vec()),

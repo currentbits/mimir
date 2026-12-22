@@ -731,7 +731,8 @@ mod tests {
         // A half-open socket: open, but nothing ever comes.
         let mut dead = futures_util::stream::pending::<u8>();
         let t = Instant::now();
-        assert!(next_frame(&mut dead, s.quiet).await.is_err(), "reconnects instead of waiting on TCP");
+        let gave_up = tokio::time::timeout(Duration::from_secs(2), next_frame(&mut dead, s.quiet)).await;
+        assert!(gave_up.is_ok_and(|r| r.is_err()), "reconnects instead of waiting on TCP");
         assert!(t.elapsed() < Duration::from_secs(2));
         // A live one (a ping counts) goes on.
         let mut live = futures_util::stream::iter([1u8]);
