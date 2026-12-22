@@ -6,7 +6,8 @@ schedule, use your email, calendar and the web, and ask before they act. Mimir h
 Website: [heymimir.app](https://heymimir.app).
 
 - **Today.** See what needs a decision, what your bots are doing now, what’s scheduled and what finished while
-  you were away. Opening the page uses no AI calls.
+  you were away. Personalize your morning, evening and weekly briefings, or opt into suggestions
+  for commitments that need attention. Opening the page uses no AI calls.
 - **Bots that know you, and learn.** They remember facts, preferences and tasks (shared by all your bots or kept for
   one, plus a household everyone shares; all visible and correctable), search your earlier conversations, and learn
   skills: from tasks that went well, from your corrections, when you say "save that as a skill", from a link or
@@ -66,6 +67,7 @@ TELEGRAM_BOT_TOKEN=123:abc mimir serve         # or one bot from the command lin
 | [What you can do with it](docs/examples.md) | Everyday jobs, step by step: briefings, inbox, calendar, watching pages, research |
 | [Connect email, calendar and search](docs/connect.md) | App passwords, calendar links, search keys, provider by provider |
 | [Tasks and projects](docs/tasks-and-projects.md) | Commitments, deadlines, project memory and team handoffs |
+| [Briefings and automation](docs/briefings-and-automation.md) | Personalize Today, review suggestions, understand runs and budget usage |
 | [Bots and chats](docs/bots-and-chats.md) | Bots, Telegram / Slack / Discord, quick ask, incognito, hand-offs |
 | [AI accounts](docs/ai-accounts.md) | Claude, ChatGPT, Grok, OpenRouter, local models, any API |
 | [Memory](docs/memory.md) | What bots remember, the tidy-up, files |

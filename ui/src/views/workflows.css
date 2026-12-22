@@ -1,0 +1,92 @@
+/* Guided workflows: the gallery under "Add a routine", the two-column setup (inputs | live plan), and the banners over
+   a draft made from a workflow or a suggestion. Single column on phones; touch targets at least 36px there. */
+
+.wf { margin-top: 8px; container-type: inline-size; }
+.wf-lead { margin: -4px 0 12px; max-width: 620px; }
+.wf-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.wf-grid > li { display: grid; }
+.wf-card {
+  text-align: left; display: grid; align-content: start; gap: 5px; padding: 14px 16px 15px; border: 0; border-radius: 12px;
+  background: var(--surface); box-shadow: var(--shadow-sm); color: var(--text);
+  transition: box-shadow 160ms ease, transform 90ms ease;
+}
+.wf-card:hover:not([aria-disabled]) { box-shadow: var(--shadow-md); transform: translateY(-1px); }
+.wf-card:active:not([aria-disabled]) { transform: scale(0.985); }
+.wf-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.wf-card[aria-disabled] { cursor: not-allowed; opacity: 0.72; }
+.wf-card b { font-size: 13.5px; }
+.wf-card-icon { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); margin-bottom: 4px; flex: none; }
+.wf-card-blurb { font-size: 12.5px; color: var(--text-2); line-height: 1.45; text-wrap: pretty; }
+.wf-card-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.wf-level, .wf-own {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 99px;
+  font-size: 11px; font-weight: 600; background: var(--live-soft); color: var(--live); white-space: nowrap;
+}
+.wf-own { background: var(--selected); color: var(--text-2); }
+.wf-why { font-size: 12px; color: var(--text-3); line-height: 1.45; }
+
+/* ---------- setup ---------- */
+.wf-setup { display: grid; gap: 14px; padding: 18px 20px; container-type: inline-size; animation: wf-in 220ms ease both; }
+.wf-setup-head { display: flex; gap: 12px; align-items: flex-start; }
+.wf-setup-head h2 { margin: 0 0 2px; font: 600 21px/1.2 var(--serif); letter-spacing: -0.01em; }
+.wf-setup-head h2:focus { outline: none; }
+.wf-setup-head h2:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.wf-setup-head .hint { margin: 0; }
+.wf-kicker, .rf-banner-kicker { margin: 0 0 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); }
+.wf-setup-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 18px; align-items: start; }
+.wf-inputs { border: 0; margin: 0; padding: 0; display: grid; gap: 12px; min-width: 0; }
+.wf-inputs legend, .wf-plan h3 { padding: 0; margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.wf-field label { font-size: 12px; font-weight: 600; color: var(--text-2); }
+.wf-field .input, .wf-field .select, .wf-field .textarea { width: 100%; min-width: 0; }
+.wf-num { max-width: 160px; }
+.wf-toggle { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; font-size: 13px; cursor: pointer; min-height: 28px; }
+.wf-toggle input { width: 17px; height: 17px; margin: 1px 0 0; accent-color: var(--accent-fill); }
+.wf-toggle small { display: block; color: var(--text-3); font-size: 12px; margin-top: 2px; }
+
+.wf-plan { display: grid; gap: 12px; padding: 14px 16px; border-radius: 12px; background: var(--sunken, var(--hover)); min-width: 0; }
+.wf-plan-row { display: grid; gap: 2px; }
+.wf-plan h3 { display: flex; align-items: center; gap: 6px; }
+.wf-plan h3 .icon { color: var(--text-3); }
+.wf-plan p, .wf-plan ol, .wf-plan ul { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.wf-plan ol, .wf-plan ul { padding-left: 18px; display: grid; gap: 3px; }
+.wf-approval { display: grid; gap: 6px; padding: 10px 12px; border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
+.wf-approval .wf-level { justify-self: start; }
+.wf-approval.drafts .wf-level { background: var(--pending-soft); color: var(--pending); }
+.wf-approval.messages .wf-level { background: var(--accent-soft); color: var(--accent); }
+.wf-approval p { font-size: 12.5px; color: var(--text-2); }
+.wf-after { margin: 0; }
+.wf-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.wf-actions .btn-primary { display: inline-flex; align-items: center; gap: 4px; }
+
+.wf-next { margin-right: -4px; }
+
+/* ---------- banners over a draft, and the "added" note ---------- */
+.rf-banner { display: grid; gap: 4px; margin: 0 0 14px; padding: 12px 14px; border-radius: 10px; background: var(--accent-soft); color: var(--text); font-size: 13px; line-height: 1.5; }
+.rf-banner:focus { outline: none; }
+.rf-banner:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.rf-banner-title { font-size: 14px; overflow-wrap: anywhere; }
+.rf-banner p { margin: 0; color: var(--text-2); }
+.rf-banner-change { margin: 2px 0; padding-left: 18px; overflow-wrap: anywhere; }
+.rf-banner .linkish { justify-self: start; }
+.textarea.rf-long { min-height: 220px; font-size: 13px; line-height: 1.5; }
+
+.rf-added { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; margin: 0 0 16px; padding: 12px 14px;
+  border-radius: 12px; background: var(--live-soft); color: var(--text); font-size: 13px; line-height: 1.5; }
+.rf-added > .icon { color: var(--live); }
+.rf-added-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.rf-added-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+
+@container (max-width: 640px) {
+  .wf-setup-body { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .wf-setup { padding: 14px; }
+  .wf-grid { grid-template-columns: minmax(0, 1fr); }
+  .wf-actions .btn, .rf-added-actions .btn { flex: 1 1 auto; justify-content: center; min-height: 40px; }
+  .rf-added { grid-template-columns: auto minmax(0, 1fr); }
+  .rf-added-actions { grid-column: 1 / -1; }
+  .wf-num { max-width: none; }
+}
+
+@keyframes wf-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .wf-setup { animation: none; } .wf-card { transition: none; } }

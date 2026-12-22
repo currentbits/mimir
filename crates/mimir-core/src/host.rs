@@ -1919,6 +1919,9 @@ impl Host {
                 ok(boxed(|| self.db.project_ask(id, bot, &prompt, parent, revision)).await?)
             }
             "today" => ok(self.db.today(arg(a, "since")?, arg(a, "until")?)?),
+            "briefing" => ok(self.db.briefing(a)?),
+            "opportunities" => ok(self.db.opportunities(a)?),
+            "forecast" => ok(self.db.forecast(a)?),
             "runs" => ok(self.db.activity(arg(a, "chat_id")?, arg(a, "run_id")?)?),
             // Last 30 days for one chat.
             // What other bots did for a run (tasks it handed over): their runs with each step.

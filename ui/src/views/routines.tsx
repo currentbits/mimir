@@ -1,16 +1,15 @@
-import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { inDesktop, invoke, remoteServer } from '../api'
 import { ahead, fullDay, fullTime, IDLE, schedule, tok, untilText, usd } from '../format'
 import { ask, Avatar, Empty, Icon, Switch } from '../ui'
 import { RulePreview } from './whynow'
 import { dueOf, SaveTask, titleOf } from './capture'
 import { Menu, Paused, pausedText } from './chat'
-import { RUN_DOT, skillSlug, useLoad, Bots, when, RehearsalResult } from '../shared'
-import type { Run, Delivery, Bot, Skill, Routine, Rehearsed } from '../types'
+import { RUN_DOT, skillSlug, useLoad, Bots, when, RehearsalResult, LOCAL } from '../shared'
+import type { Run, Delivery, Bot, Skill, Routine, Rehearsed, Chat } from '../types'
+import { adviseRoutines, RoutineAdvice, type Advice, type RoutinePatch, type RoutineStats } from './routine-advice'
+import { WorkflowGallery, WorkflowSetup, type Workflow, type WorkflowDraft } from './workflows'
 import './forms.css'
-
-/** A routine's last 30 days and its last runs, newest first. */
-type RoutineStats = { id: number; runs: number; tokens: number; cost_usd: number | null; failed: number; missed: number; unchanged?: number; ignored?: string[]; last: { status: Run['status']; at: number; tokens: number }[] }
 
 const RUN_WORD: Record<Run['status'], string> = { ok: 'Ran', error: 'Failed', missed: 'Missed', running: 'Running', unchanged: 'Nothing changed, so no AI run' }
 
@@ -166,8 +165,10 @@ function Summary({ draft, cron, bot, at, problem }: { draft: RoutineDraft; cron:
   )
 }
 
-function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills = [] }: {
+function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills = [], banner }: {
   draft: RoutineDraft; setDraft: (d: RoutineDraft) => void; bots: Bot[]; onCancel: () => void; onSave: () => Promise<unknown>; inline?: Routine; skills?: Skill[]
+  /** Where this draft came from (a suggestion, a workflow) and what it changes, above the form. */
+  banner?: ReactNode
 }) {
   const runnable = skills.filter(k => k.status === 'active' && (k.bot_id === draft.botId || k.bot_id === 0))
   const w = draft.when
@@ -212,10 +213,12 @@ function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills =
   const id = useId()
   const deliveryHint = draft.delivery === 'now' ? 'A message (and a notification) as soon as it runs.' : draft.delivery === 'digest' ? 'Collected into one message a day, at the time set in Settings.' : draft.delivery === 'card' ? 'Nothing is sent: it rewrites a card pinned at the top of the chat (a list, bills due). Tick items there yourself.' : 'Nothing is sent; see what it found in Activity.'
   return (
-    <form className={(inline ? 'routine-inline' : 'editor-card') + ' editor routine-form rf'} aria-label={inline ? 'Edit routine' : 'New routine'} data-routine={inline?.id} tabIndex={inline ? -1 : undefined} onSubmit={e => { e.preventDefault(); void save() }}>
+    <form className={(inline ? 'routine-inline' : 'editor-card') + ' editor routine-form rf'} aria-label={inline ? 'Edit routine' : 'New routine'} data-routine={inline?.id} tabIndex={inline ? -1 : undefined} onSubmit={e => { e.preventDefault(); void save() }}
+      data-testid={inline ? 'routine-edit-form' : 'routine-form'}>
+      {banner}
       <fieldset className="rf-step">
         <legend><span className="rf-num" aria-hidden="true">1</span>What should it do?</legend>
-        <textarea className="textarea" autoFocus aria-label="What should it do?" aria-describedby={`${id}-what`} value={draft.prompt} placeholder="e.g. Send me the top 3 tech headlines, one line each, with links."
+        <textarea className={'textarea' + (draft.prompt.length > 400 ? ' rf-long' : '')} autoFocus={!banner} aria-label="What should it do?" aria-describedby={`${id}-what`} value={draft.prompt} placeholder="e.g. Send me the top 3 tech headlines, one line each, with links."
           onChange={e => setDraft({ ...draft, prompt: e.target.value })} />
         <span className="hint" id={`${id}-what`}>Write it as you’d ask the bot in a chat.</span>
         {(runnable.length > 0 || (bots.length > 1 && !inline)) && <div className="rf-pair">
@@ -354,7 +357,7 @@ function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills =
       {error && <div role="alert" className="error">{error}</div>}
       <div className="er rf-actions">
         <button type="button" className="btn btn-ghost" disabled={saving} onClick={onCancel}>Cancel</button>
-        <button className="btn btn-primary" disabled={saving || !draft.prompt.trim() || !valid} aria-describedby={problem ? `${id}-why` : undefined}>{saving ? 'Saving…' : inline ? 'Save' : 'Add routine'}</button>
+        <button className="btn btn-primary" disabled={saving || !draft.prompt.trim() || !valid} aria-describedby={problem ? `${id}-why` : undefined} data-testid="routine-save">{saving ? 'Saving…' : inline ? 'Save' : 'Add routine'}</button>
         {problem && <span id={`${id}-why`} className="rf-sr">{problem}</span>}
       </div>
     </form>
@@ -375,6 +378,32 @@ function WebhookAddress({ chatId, id }: { chatId: number; id: number }) {
   )
 }
 
+/** A saved routine as an editor draft. */
+const draftOf = (r: Routine): RoutineDraft => ({ prompt: r.prompt, quiet: r.quiet, botId: r.bot_id, when: toWhen(r.cron), delivery: r.delivery ?? 'now', watch: r.watch ?? '', urgent: r.urgent ?? '', onlyWhen: r.only_when ?? '', until: dayOf(r.ends) })
+
+/** A suggestion's change on top of a routine's draft (nothing is saved here). */
+function patched(r: Routine, p: RoutinePatch): RoutineDraft {
+  const d = draftOf(r)
+  return {
+    ...d, ...(p.cron !== undefined && { when: toWhen(p.cron) }), ...(p.delivery && { delivery: p.delivery }),
+    ...(p.quiet !== undefined && { quiet: p.quiet }), ...(p.watch !== undefined && { watch: p.watch, quiet: true }), ...(p.only_when !== undefined && { onlyWhen: p.only_when }),
+  }
+}
+
+/** A banner over a draft: it takes focus when it appears, so a screen reader hears where the draft came from first. */
+function DraftBanner({ kicker, title, children, testId, onBack, back }: { kicker: string; title: string; children: ReactNode; testId: string; onBack?: () => void; back?: string }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => { ref.current?.focus({ preventScroll: false }) }, [])
+  return (
+    <div className="rf-banner" role="note" tabIndex={-1} ref={ref} data-testid={testId} aria-label={`${kicker}: ${title}`}>
+      <p className="rf-banner-kicker">{kicker}</p>
+      <b className="rf-banner-title">{title}</b>
+      {children}
+      {onBack && <button type="button" className="linkish" onClick={onBack}>{back}</button>}
+    </div>
+  )
+}
+
 /** `initialRoutine`: a routine to bring into view once the list loads (from Today, say): scrolled to, lit and focused. */
 export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number; bots: Bot[]; initialRoutine?: number }) {
   const rows = useLoad(() => invoke<Routine[]>('routines', { chatId }), [chatId])
@@ -383,7 +412,18 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
   const pausedOf = useContext(Paused)
   const [err, setErr] = useState<string | null>(null)
   const [draft, setDraft] = useState<RoutineDraft | null>(null)
-  const [editing, setEditing] = useState<{ id: number; draft: RoutineDraft } | null>(null)
+  const [editing, setEditing] = useState<{ id: number; draft: RoutineDraft; advice?: Advice } | null>(null)
+  // A workflow being set up (step 1), and the workflow a new draft came from (step 2, in the routine editor).
+  const [setup, setSetup] = useState<{ workflow: Workflow; values?: Record<string, string> } | null>(null)
+  const [origin, setOrigin] = useState<{ workflow: Workflow; values: Record<string, string> } | null>(null)
+  // A routine just added from a workflow: offered for a rehearsal before its first real run.
+  const [added, setAdded] = useState<{ id: number; title: string; after?: string } | null>(null)
+  const [pausing, setPausing] = useState<number | null>(null)
+  const runs = useLoad(() => invoke<Run[]>('runs', { chatId }), [chatId], 60000)
+  const chats = useLoad(() => invoke<Chat[]>('chats'), [], 60000)
+  // Email and calendar triggers (and workflows that read them) are only for your own private chat, never a guest's or a group.
+  const here = chats.data?.find(c => c.chat_id === chatId)
+  const ownChat: boolean | null = chatId === LOCAL ? true : !chats.data ? null : !!here && !!here.private && !here.guest && !here.family
   const [runningId, setRunningId] = useState<number | null>(null)
   const [rehearsal, setRehearsal] = useState<{ id: number; r: Rehearsed | null } | null>(null)
   // A routine's less-used actions (rehearse, edit, delete), behind its ⋯ button.
@@ -391,6 +431,7 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
   const rehearse = (id: number) => { setRehearsal({ id, r: null }); invoke<Rehearsed>('rehearse', { chatId, routineId: id }).then(r => setRehearsal({ id, r }), e => { setRehearsal(null); setErr(String(e)) }) }
   const skillRows = useLoad(() => invoke<Skill[]>('skills', { chatId }), [chatId])
   const list = rows.data ?? []
+  const advice = useMemo(() => rows.data && stats.data ? adviseRoutines(rows.data, stats.data, runs.data ?? []) : [], [rows.data, stats.data, runs.data])
   // Bring the asked-for routine into view once, when the list has loaded; say so if it's gone.
   const listRef = useRef<HTMLDivElement>(null)
   const shown = useRef<number | undefined>(undefined)
@@ -431,28 +472,78 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
   }
   const start = (cron: string, prompt: string, quiet: boolean, w = '') => {
     setErr(null)
+    setOrigin(null)
+    setSetup(null)
     setDraft({ prompt, quiet, botId: bots[0]?.id ?? 1, when: toWhen(cron), delivery: 'now', watch: w, urgent: '', onlyWhen: '', firstOnly: false, until: '' })
+  }
+  /** Step 1 done: the workflow becomes an ordinary draft in the editor, to change, preview and add. Nothing is saved yet. */
+  const fromWorkflow = (workflow: Workflow, d: WorkflowDraft, values: Record<string, string>) => {
+    setErr(null)
+    setSetup(null)
+    setOrigin({ workflow, values })
+    setDraft({ prompt: d.prompt, quiet: d.quiet, botId: draft?.botId ?? bots[0]?.id ?? 1, when: toWhen(d.cron), delivery: d.delivery, watch: d.watch, urgent: d.urgent, onlyWhen: d.onlyWhen, firstOnly: d.firstOnly ?? false, until: d.until })
   }
   const add = async () => {
     if (!draft) return
-    await invoke('save_routine', {
+    const saved = await invoke<Routine | null>('save_routine', {
       chatId, botId: draft.botId, ...formValues(draft), firstOnly: firstMatch(draft),
       at: draft.when.mode === 'once' ? Math.floor(new Date(draft.when.dateTime).getTime() / 1000) : null,
     })
+    if (origin && saved?.id) { setAdded({ id: saved.id, title: origin.workflow.title, after: origin.workflow.after }); setLit(saved.id) }
     setDraft(null)
+    setOrigin(null)
     setErr(null)
     rows.reload()
+  }
+  /** A suggestion to pause: asked first; the routine stays and can be turned back on. */
+  const pauseFor = (a: Advice) => {
+    const r = list.find(x => x.id === a.routineId)
+    if (!r) return
+    void ask(`Pause “${clip(r.prompt, 60)}”? It stays in the list, and you can turn it back on any time.`, 'Pause it').then(ok => {
+      if (!ok) return
+      setPausing(r.id)
+      update(r, { paused: true }).catch(e => setErr(String(e))).finally(() => { setPausing(null); stats.reload() })
+    })
+  }
+  /** A suggestion to change: the routine's editor opens with the change filled in; only Save saves it. */
+  const review = (a: Advice) => {
+    const r = list.find(x => x.id === a.routineId)
+    if (!r || a.accept.kind !== 'edit') return
+    setErr(null)
+    setEditing({ id: r.id, draft: patched(r, a.accept.patch), advice: a })
   }
   return (
     <>
       <div className="page-head"><div><h1 className="display">Routines</h1>
         <p className="lead">What your bots do on a schedule, and what they keep an eye on for you.</p></div>
-        {!draft && <button className="btn btn-primary head-action" onClick={() => start('0 8 * * *', '', false)}><Icon name="plus" size={14} />New routine</button>}</div>
-      {err && <p className="error">{err}</p>}
+        {!draft && !setup && <button className="btn btn-primary head-action" onClick={() => start('0 8 * * *', '', false)}><Icon name="plus" size={14} />New routine</button>}</div>
+      {err && <p className="error" role="alert">{err}</p>}
+      {added && (
+        <div className="rf-added" role="status" data-testid="workflow-added">
+          <Icon name="check" size={15} />
+          <div>
+            <b>{added.title} is added.</b>{' '}
+            <span>Rehearse it to see what it would do on real input: anything it would send or change is only described.{added.after ? ` ${added.after}` : ''}</span>
+          </div>
+          <div className="rf-added-actions">
+            <button type="button" className="btn btn-sm" data-testid="workflow-added-rehearse" disabled={rehearsal?.id === added.id && !rehearsal.r}
+              onClick={() => { const id = added.id; setAdded(null); setLit(id); rehearse(id) }}><Icon name="play" size={13} />Rehearse now</button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAdded(null)}>Dismiss</button>
+          </div>
+        </div>
+      )}
+      {!draft && !setup && <RoutineAdvice key={chatId} chatId={chatId} items={advice} routines={list} busy={pausing}
+        onReview={review} onPause={pauseFor} onRehearse={id => { setLit(id); rehearse(id); listRef.current?.querySelector<HTMLElement>(`[data-routine="${id}"]`)?.scrollIntoView({ block: 'nearest' }) }} />}
       {gone && <p className="hint rf-gone" role="status">That routine isn’t here any more: it may have finished or been deleted.{' '}
         <button type="button" className="linkish" onClick={() => setGoneFor(undefined)}>Dismiss</button></p>}
-      {draft && <RoutineForm skills={skillRows.data ?? []} draft={draft} setDraft={setDraft} bots={bots} onCancel={() => setDraft(null)} onSave={add} />}
-      {list.length === 0 ? !draft && (
+      {setup && <WorkflowSetup key={setup.workflow.id} workflow={setup.workflow} values={setup.values} ownChat={ownChat} onCancel={() => setSetup(null)}
+        onContinue={(d, values) => fromWorkflow(setup.workflow, d, values)} />}
+      {draft && <RoutineForm skills={skillRows.data ?? []} draft={draft} setDraft={setDraft} bots={bots} onCancel={() => { setDraft(null); setOrigin(null) }} onSave={add}
+        banner={origin && <DraftBanner kicker="Guided workflow · step 2 of 2" title={`Review “${origin.workflow.title}”`} testId="workflow-draft"
+          onBack={() => { setSetup({ workflow: origin.workflow, values: origin.values }); setOrigin(null); setDraft(null) }} back="Back to its setup">
+          <p>Check the instructions, schedule and delivery before adding this routine. It starts on its next trigger. Turning off Quiet check allows the bot to use its usual action permissions.</p>
+        </DraftBanner>} />}
+      {list.length === 0 ? !draft && !setup && (
         <Empty icon="clock" title="Nothing scheduled">
           Ask a bot for something recurring — “every weekday at 7:30, send me the top 3 tech headlines” — or to keep an eye on something and only speak up when it matters.
         </Empty>
@@ -464,8 +555,12 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
               const b = botOf(r.bot_id)
               const held = pausedOf(r.bot_id)
               if (editing?.id === r.id) return (
-                <RoutineForm key={r.id} inline={r} skills={skillRows.data ?? []} draft={editing.draft} setDraft={d => setEditing({ id: r.id, draft: d })} bots={bots} onCancel={() => setEditing(null)}
-                  onSave={() => update(r, formValues(editing.draft))} />
+                <RoutineForm key={r.id} inline={r} skills={skillRows.data ?? []} draft={editing.draft} setDraft={d => setEditing({ ...editing, draft: d })} bots={bots} onCancel={() => setEditing(null)}
+                  onSave={() => update(r, formValues(editing.draft))}
+                  banner={editing.advice && <DraftBanner kicker="Suggested change" title={editing.advice.title} testId="advice-draft">
+                    <ul className="rf-banner-change">{editing.advice.change.map(c => <li key={c.field}><b>{c.field}:</b> {c.from} → {c.to}</li>)}</ul>
+                    <p>Filled in below. Check it, change it if you like, and press Save; Cancel leaves the routine as it was.</p>
+                  </DraftBanner>} />
               )
               return (
                 <div className={'routine' + (r.paused || held !== undefined || r.goal_held ? ' paused' : '') + (lit === r.id ? ' rf-lit' : '')} key={r.id}
@@ -503,10 +598,10 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
       {more && (() => { const r = list.find(x => x.id === more.id); return r && <Menu at={more} name="Routine" onClose={() => setMore(null)} items={[
                       ['play', 'Rehearse', () => { setMore(null); rehearse(r.id) }],
                       // A one-off has no schedule to edit: change its words by asking the bot, or delete it.
-                      ...(r.once ? [] : [['pencil', 'Edit', () => { setMore(null); setEditing({ id: r.id, draft: { prompt: r.prompt, quiet: r.quiet, botId: r.bot_id, when: toWhen(r.cron), delivery: r.delivery ?? 'now', watch: r.watch ?? '', urgent: r.urgent ?? '', onlyWhen: r.only_when ?? '', until: dayOf(r.ends) } }) }] as [string, string, () => void]]),
+                      ...(r.once ? [] : [['pencil', 'Edit', () => { setMore(null); setEditing({ id: r.id, draft: draftOf(r) }) }] as [string, string, () => void]]),
                       ['trash', 'Delete…', () => { setMore(null); void ask('Delete this routine?', 'Delete', true).then(ok => { if (ok) void invoke('delete_routine', { chatId, id: r.id }).then(rows.reload, e => setErr(String(e))) }) }],
                     ]} /> })()}
-      {!draft && <>
+      {!draft && !setup && <>
         <div className="section-title"><h2>Add a routine</h2></div>
         <p className="hint" style={{ margin: '-4px 0 12px' }}>Anything a bot should do on a schedule. Quiet ones only message you when something needs your attention.</p>
         <div className="presets four">
@@ -516,6 +611,7 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
             </button>
           ))}
         </div>
+        <WorkflowGallery ownChat={ownChat} onPick={workflow => { setErr(null); setAdded(null); setSetup({ workflow }) }} />
       </>}
     </>
   )

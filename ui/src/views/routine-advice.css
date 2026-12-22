@@ -1,0 +1,54 @@
+/* Routine suggestions: a calm list above the routines, each with what was seen, what would change and its actions.
+   The app's tokens do colour and type, so light and dark follow the system. Usable down to 320px. */
+
+.ra { margin: 0 0 22px; container-type: inline-size; }
+.ra-head { display: grid; gap: 2px; margin: 0 0 10px; }
+.ra-toggle {
+  display: inline-flex; align-items: center; gap: 8px; justify-self: start; min-height: 32px; padding: 2px 6px 2px 0;
+  border: 0; background: none; color: var(--text); border-radius: 8px;
+}
+.ra-toggle > .icon:first-child { color: var(--accent); }
+.ra-toggle h2 { margin: 0; font: 600 19px/1.2 var(--serif); letter-spacing: -0.01em; }
+.ra-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ra-chev { color: var(--text-3); transform: rotate(0deg); transition: transform 160ms ease; }
+.ra-chev.open { transform: rotate(90deg); }
+.ra-sub { margin: 0; font-size: 12.5px; color: var(--text-3); line-height: 1.5; }
+
+.ra-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ra-item {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; padding: 13px 16px 14px;
+  border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-sm);
+  animation: ra-in 220ms ease both;
+}
+.ra-item.warn { box-shadow: var(--shadow-sm), inset 3px 0 0 var(--danger); }
+.ra-icon { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+.ra-item.warn .ra-icon { background: var(--danger-soft); color: var(--danger); }
+.ra-body { min-width: 0; display: grid; gap: 8px; }
+.ra-title { margin: 4px 0 0; font-size: 14px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; text-wrap: pretty; }
+.ra-why { margin: 0; padding-left: 16px; display: grid; gap: 3px; font-size: 13px; color: var(--text-2); line-height: 1.5; overflow-wrap: anywhere; }
+.ra-why li::marker { color: var(--text-3); }
+
+.ra-change { margin: 0; display: grid; gap: 4px; padding: 8px 10px; border-radius: 9px; background: var(--sunken, var(--hover)); font-size: 12.5px; }
+.ra-change > div { display: grid; grid-template-columns: minmax(70px, auto) minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.ra-change dt { color: var(--text-3); font-weight: 600; }
+.ra-change dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; overflow-wrap: anywhere; }
+.ra-change s { color: var(--text-3); text-decoration-color: color-mix(in srgb, var(--text-3) 60%, transparent); }
+.ra-change b { color: var(--text); font-weight: 600; }
+.ra-arrow { color: var(--text-3); flex: none; }
+
+.ra-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ra-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+.ra-more { margin: 10px 0 0 2px; }
+.ra .linkish { font: inherit; font-size: 13px; font-weight: 500; background: none; border: 0; padding: 4px 0; min-height: 32px; cursor: pointer; color: var(--text-2);
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
+.ra .linkish:hover { color: var(--text); text-decoration-color: currentColor; }
+
+@container (max-width: 420px) {
+  .ra-item { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 14px; }
+  .ra-icon { width: 26px; height: 26px; }
+  .ra-change > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .ra-actions .btn { flex: 1 1 auto; justify-content: center; min-height: 36px; }
+}
+
+@keyframes ra-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .ra-item { animation: none; } .ra-chev { transition: none; } }

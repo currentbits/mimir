@@ -34,6 +34,8 @@ pub struct Run {
     pub status: String,
     pub error: Option<String>,
     pub started_at: i64,
+    /// Cron uses the scheduler's wall clock, which can differ from the viewer's.
+    pub server_hour: Option<u32>,
     pub ended_at: Option<i64>,
     pub tokens_in: i64,
     pub tokens_out: i64,
@@ -553,6 +555,7 @@ impl Db {
                     status: r.get(6)?,
                     error: r.get(7)?,
                     started_at: r.get(8)?,
+                    server_hour: Local.timestamp_opt(r.get(8)?, 0).single().map(|t| chrono::Timelike::hour(&t)),
                     ended_at: r.get(9)?,
                     tokens_in: r.get(10)?,
                     tokens_out: r.get(11)?,

@@ -204,8 +204,19 @@ pub type DigestItem = (i64, i64, Option<i64>, String, bool);
 /// no sensitive mark, whichever way that one went (a one-off done, its bot deleted).
 fn fresh_id(c: &rusqlite::Connection, id: i64) -> Result<()> {
     c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)", [crate::tools::routine_private_key(id), crate::tools::drift_key(id), running_key(id), slot_key(id)])?;
+    // A routine deleted along with its bot leaves these behind: a new routine on its id starts with no budget of its
+    // own, no "let it go on today" and no hold.
+    c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)", [routine_cap_key(id), format!("cap_waived:own:{id}"), format!("cap_waived:routine:{id}"), format!("hold:routine:{id}")])?;
     Ok(())
 }
+
+/// One routine's own daily cap in tokens (Settings → Limits, Usage forecast): it can only be tighter than "Each routine".
+pub(crate) fn routine_cap_key(id: i64) -> String {
+    format!("routine_cap:{id}")
+}
+
+/// Most a routine's own cap may be: a trillion tokens, far past any plan.
+const ROUTINE_CAP_MAX: i64 = 1_000_000_000_000;
 
 /// A routine's run that has started its AI turn and isn't over: what it was told of what came (the newest event's id,
 /// 0 for none). Still there on a later pass, the run was cut off (a crash, or the bot restarted mid-run).
@@ -704,6 +715,7 @@ impl Db {
             c.execute("DELETE FROM routines WHERE id=?1", [r.id])?;
             c.execute("DELETE FROM routine_events WHERE routine_id=?1", [r.id])?;
             c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)", [format!("webhook:{}", r.id), crate::tools::routine_private_key(r.id), crate::tools::drift_key(r.id), slot_key(r.id)])?;
+            c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [routine_cap_key(r.id), format!("cap_waived:own:{}", r.id), format!("cap_waived:routine:{}", r.id)])?;
         } else {
             c.execute("UPDATE routines SET retries=0 WHERE id=?1", [r.id])?;
             c.execute("DELETE FROM settings WHERE key=?1", [slot_key(r.id)])?;
@@ -871,6 +883,54 @@ impl Db {
         Ok([get(CAPS[0])?, get(CAPS[1])?, get(CAPS[2])?, get(CAPS[3])?])
     }
 
+    /// A routine's own daily cap (None: it only has "Each routine"). One left by a routine that's gone doesn't count.
+    pub fn routine_cap(&self, id: i64) -> Result<Option<i64>> {
+        let own = self.setting(&routine_cap_key(id))?.and_then(|v| v.parse::<i64>().ok()).filter(|n| *n > 0);
+        Ok(match own {
+            Some(n) if self.c().query_row("SELECT 1 FROM routines WHERE id=?1", [id], |_| Ok(())).optional()?.is_some() => Some(n),
+            _ => None,
+        })
+    }
+
+    /// Give a routine a daily cap of its own, tighter than "Each routine" (None or 0: take it off). Only for your own
+    /// chats' routines. A higher budget can release its own hold, never another limit or a failed one-off.
+    pub fn routine_cap_set(&self, id: i64, cap: Option<i64>) -> Result<Option<i64>> {
+        let mut c = self.c();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !tx.prepare(&format!("SELECT 1 FROM routines WHERE {} AND id=?2", today::OWN_CHATS))?.exists([crate::INCOGNITO_CHAT, id])? {
+            bail!("choose an existing routine in one of your own chats");
+        }
+        let cap = cap.filter(|n| *n != 0);
+        match cap {
+            None => {
+                tx.execute("DELETE FROM settings WHERE key=?1", [routine_cap_key(id)])?;
+            }
+            Some(n) if n < 0 => bail!("a routine's cap is a number of tokens above 0"),
+            Some(n) if n > ROUTINE_CAP_MAX => bail!("that cap is too large"),
+            Some(n) => {
+                let global = tx.query_row("SELECT CAST(value AS INTEGER) FROM settings WHERE key=?1", [CAPS[0]], |r| r.get::<_, i64>(0)).optional()?;
+                if let Some(global) = global.filter(|g| *g > 0 && n > *g) {
+                    bail!("a routine's own cap can only be tighter than Each routine ({} tokens a day)", k(global));
+                }
+                tx.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![routine_cap_key(id), n.to_string()])?;
+            }
+        }
+        let hold_key = format!("hold:routine:{id}");
+        let held = tx.query_row("SELECT value FROM settings WHERE key=?1", [&hold_key], |r| r.get::<_, String>(0)).optional()?;
+        if let Some(h) = held.and_then(|s| serde_json::from_str::<Hold>(&s).ok())
+            && h.waive == Some(format!("cap_waived:own:{id}"))
+        {
+            let used: i64 = tx.query_row(&format!("SELECT coalesce(sum({WEIGHED}), 0) FROM runs WHERE routine_id=?1 AND started_at>=?2"),
+                [id, crate::day_start()], |r| r.get(0))?;
+            if cap.is_none_or(|n| n > used) {
+                tx.execute("DELETE FROM settings WHERE key=?1", [hold_key])?;
+            }
+        }
+        tx.commit()?;
+        Ok(cap)
+    }
+
     /// A person's replies today went over their daily allowance (#171): the hold for Needs you ("hold:person:<their
     /// chat>"), whose Allow more today lets them go over it for the rest of the day. None: under it, no cap, or allowed.
     pub fn over_allowance(&self, person: i64, day_start: i64) -> Result<Option<(String, Hold)>> {
@@ -895,8 +955,12 @@ impl Db {
             Ok(self.c().query_row(&format!("SELECT coalesce(sum({WEIGHED}), 0) FROM runs WHERE started_at >= ?1 AND {sql}"), params![day_start, p], |r| r.get(0))?)
         };
         let [per_routine, per_bot, per_day, _] = self.caps()?;
+        // Permission to exceed a small personal budget does not waive the shared ceiling.
+        let used = tokens("routine_id = ?2", r.id)?;
+        let own = self.routine_cap(r.id)?.filter(|n| per_routine.is_none_or(|g| *n < g));
         let checks = [
-            (per_routine, format!("cap_waived:routine:{}", r.id), format!("hold:routine:{}", r.id), tokens("routine_id = ?2", r.id)?, "this routine"),
+            (own, format!("cap_waived:own:{}", r.id), format!("hold:routine:{}", r.id), used, "this routine's own budget"),
+            (per_routine, format!("cap_waived:routine:{}", r.id), format!("hold:routine:{}", r.id), used, "this routine"),
             (per_bot, format!("cap_waived:bot:{}", r.bot_id), format!("hold:{}", r.bot_id), tokens("bot_id = ?2", r.bot_id)?, "this bot"),
             (per_day, "cap_waived:day".to_string(), format!("hold:{}", r.bot_id), tokens("?2 = ?2", 0)?, "all your bots together"),
         ];
@@ -1017,6 +1081,7 @@ impl Db {
                 format!("hold:routine:{id}"), format!("webhook:{id}"), format!("webhook-seen:{id}"),
                 crate::tools::routine_private_key(id), crate::tools::drift_key(id), running_key(id), slot_key(id),
             ])?;
+            tx.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [routine_cap_key(id), format!("cap_waived:own:{}", id), format!("cap_waived:routine:{id}")])?;
             tx.execute("DELETE FROM routine_events WHERE routine_id=?1", [id])?;
         }
         tx.commit()?;

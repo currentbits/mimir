@@ -1,0 +1,279 @@
+import { useMemo, useState } from 'react'
+import { fullTime, schedule, tok } from '../format'
+import { Icon } from '../ui'
+import type { Delivery, Routine, Run } from '../types'
+import './routine-advice.css'
+
+/** A routine's last 30 days and its last runs, newest first (as `routine_stats` gives it). */
+export type RoutineStats = { id: number; runs: number; tokens: number; cost_usd: number | null; failed: number; missed: number; unchanged?: number; ignored?: string[]; last: { status: Run['status']; at: number; tokens: number }[] }
+
+/** The fields a suggestion would change, in a routine's own names. Nothing here is applied until it is reviewed and saved. */
+export type RoutinePatch = { cron?: string; delivery?: Delivery; quiet?: boolean; watch?: string; only_when?: string }
+
+export type AdviceKind = 'failing' | 'missed' | 'noisy' | 'repeats' | 'watch' | 'silent' | 'unchanged' | 'overlap'
+
+/** One suggestion: what was seen (from the routine's own record), what would change, and how to accept it. */
+export type Advice = {
+  /** Stable for this routine and kind; `sig` changes when the evidence does, so a dismissed one comes back only with new evidence. */
+  key: string; sig: string
+  kind: AdviceKind; routineId: number; tone: 'warn' | 'tip'
+  title: string
+  /** The evidence, in plain sentences. */
+  why: string[]
+  /** What saving would change: field, before, after. */
+  change: { field: string; from: string; to: string }[]
+  /** pause: confirmed, then the routine is paused (it stays, and can be turned back on). edit: opens the editor with the change filled in; nothing is saved until Save. */
+  accept: { kind: 'pause'; label: string } | { kind: 'edit'; label: string; patch: RoutinePatch }
+  /** Offer a rehearsal (nothing sent or changed) to see what goes wrong or what it would say. */
+  rehearse?: boolean
+}
+
+const DELIVERY_WORD: Record<Delivery, string> = { now: 'Right away', digest: 'In the daily digest', card: 'Updates a card', log: 'Just logged' }
+const HOURS = [1, 2, 3, 4, 6, 8, 12]
+
+const clip = (t: string, n = 70) => { const s = t.trim().replace(/\s+/g, ' '); return s.length > n ? s.slice(0, n - 1) + '…' : s }
+const hostOf = (u: string) => { try { return new URL(u).host } catch { return u } }
+/** Did this run's result reach you as a message (not the digest, the log or a card)? */
+const spoke = (r: Run) => !!r.reply?.trim() && !!r.delivered && !/^(in the digest|only in the log|on its card)/.test(r.delivered)
+/** A reply reduced to its words, numbers and links left out, to compare two replies' substance. */
+const words = (t: string) => new Set(t.toLowerCase().replace(/https?:\/\/\S+/g, ' ').replace(/[\d.,:/-]+/g, ' ').split(/[^\p{L}]+/u).filter(w => w.length > 3))
+function alike(a: Set<string>, b: Set<string>) {
+  if (!a.size || !b.size) return 0
+  let n = 0
+  for (const w of a) if (b.has(w)) n++
+  return n / (a.size + b.size - n)
+}
+const STOP = new Set(['about', 'after', 'again', 'also', 'anything', 'because', 'before', 'check', 'could', 'each', 'every', 'from', 'have', 'into', 'just', 'like', 'look', 'more', 'only', 'other', 'otherwise', 'over', 'please', 'should', 'some', 'tell', 'than', 'that', 'them', 'then', 'there', 'they', 'this', 'what', 'when', 'which', 'with', 'would', 'your', 'nothing', 'something', 'say', 'send', 'give', 'line', 'short'])
+const topic = (t: string) => new Set([...words(t)].filter(w => !STOP.has(w)))
+const hourOf = (cron: string) => { const f = cron.trim().split(/\s+/); return f.length === 5 && /^\d+$/.test(f[0]) && /^\d+$/.test(f[1]) ? { m: +f[0], h: +f[1], rest: f.slice(2) } : null }
+const everyHours = (cron: string) => { const m = cron.trim().match(/^0 \*\/(\d+) \* \* \*$/); return m ? +m[1] : null }
+const pad = (n: number) => String(n).padStart(2, '0')
+const commonest = (xs: string[]) => { const n = new Map<string, number>(); for (const x of xs) n.set(x, (n.get(x) ?? 0) + 1); return [...n].sort((a, b) => b[1] - a[1])[0] }
+
+/**
+ * Suggestions for this chat's routines, from what they actually did: their 30-day stats and their recent runs in
+ * Activity. Each one is explainable (the evidence is listed) and actionable (a concrete change, reviewed before it's
+ * saved). Paused routines, one-offs and follow-ups get none: they're already settled or about to go.
+ */
+export function adviseRoutines(routines: Routine[], stats: RoutineStats[], runs: Run[]): Advice[] {
+  const out: Advice[] = []
+  const active = routines.filter(r => !r.paused && !r.goal_held && !r.once && !r.followup)
+  const byRoutine = new Map<number, Run[]>()
+  for (const run of runs) {
+    if (run.trigger !== 'routine' || run.routine_id == null) continue
+    const l = byRoutine.get(run.routine_id) ?? []
+    l.push(run)
+    byRoutine.set(run.routine_id, l)
+  }
+  for (const l of byRoutine.values()) l.sort((a, b) => b.started_at - a.started_at)
+
+  for (const r of active) {
+    const s = stats.find(x => x.id === r.id)
+    const rr = byRoutine.get(r.id) ?? []
+    const done = rr.filter(x => x.status === 'ok')
+    const name = clip(r.prompt, 50)
+
+    // 1. It keeps failing.
+    if (s) {
+      let streak = 0
+      for (const m of s.last) { if (m.status === 'error') streak++; else if (m.status !== 'running') break }
+      const rate = s.runs ? s.failed / s.runs : 0
+      if (streak >= 2 || (s.failed >= 3 && rate >= 0.4)) {
+        const errors = rr.filter(x => x.status === 'error' && x.error).map(x => clip(x.error!, 140))
+        const top = commonest(errors)
+        const lastOk = s.last.find(m => m.status === 'ok') ?? (done[0] && { at: done[0].started_at })
+        const why = [
+          streak >= 2 ? `Its last ${streak} runs failed in a row.` : `${s.failed} of its ${s.runs} runs in the last 30 days failed.`,
+          top ? `${top[1] > 1 ? `The same error ${top[1]} times` : 'The latest error'}: “${top[0]}”` : 'Activity has the details of each failed run.',
+          lastOk ? `It last ran fine ${fullTime(lastOk.at)}.` : 'It hasn’t run fine in the runs Mimir still has.',
+        ]
+        out.push({ key: `failing:${r.id}`, sig: String(s.last.find(m => m.status === 'error')?.at ?? s.failed), kind: 'failing', routineId: r.id, tone: 'warn',
+          title: `“${name}” keeps failing`, why,
+          change: [{ field: 'Runs', from: 'On its schedule', to: 'Paused until you turn it back on' }],
+          accept: { kind: 'pause', label: 'Pause it…' }, rehearse: true })
+        continue // a failing routine's other numbers say little
+      }
+    }
+
+    // 2. Its time keeps coming while Mimir isn't running.
+    const at = hourOf(r.cron)
+    if (s && at && s.missed >= 3 && s.missed >= 0.3 * (s.runs + s.missed)) {
+      // When Mimir was running: the hours of this chat's runs in Activity.
+      const hours = new Map<number, number>()
+      for (const { status, server_hour: h } of runs) {
+        if (h == null || status === 'missed' || status === 'running') continue
+        hours.set(h, (hours.get(h) ?? 0) + 1)
+      }
+      const best = [...hours].filter(([, n]) => n >= 5).sort((a, b) => b[1] - a[1])[0]
+      if (best && Math.abs(best[0] - at.h) >= 2) {
+        const cron = `0 ${best[0]} ${at.rest.join(' ')}`
+        out.push({ key: `missed:${r.id}`, sig: String(s.missed), kind: 'missed', routineId: r.id, tone: 'tip',
+          title: `Move “${name}” to a time Mimir is usually on`,
+          why: [`It missed ${s.missed} of ${s.runs + s.missed} runs in 30 days: scheduled for ${pad(at.h)}:${pad(at.m)} on the server.`,
+            `Mimir was most active around ${pad(best[0])}:00 server time (${best[1]} runs in this chat’s Activity).`],
+          change: [{ field: 'When', from: schedule(r.cron), to: schedule(cron) }],
+          accept: { kind: 'edit', label: 'Review the new time', patch: { cron } } })
+        continue
+      }
+    }
+
+    // 3. It messages you every time, and says much the same thing.
+    const recent = done.slice(0, 8)
+    if (r.delivery === 'now' && recent.length >= 5 && recent.every(spoke)) {
+      const sets = recent.map(x => words(x.reply ?? ''))
+      let same = 0
+      for (let i = 1; i < sets.length; i++) if (alike(sets[i - 1], sets[i]) >= 0.75) same++
+      const perWeek = s ? Math.round((s.runs / 30) * 7) : 0
+      if (same >= Math.min(4, sets.length - 1)) {
+        out.push({ key: `repeats:${r.id}`, sig: String(recent[0].id), kind: 'repeats', routineId: r.id, tone: 'tip',
+          title: `“${name}” sends nearly the same message each time`,
+          why: [`Its last ${recent.length} results all came to you as messages, and ${same} of them were almost the same as the one before.`,
+            'A card pinned at the top of the chat is rewritten in place instead, so there’s one current version, not a pile of messages.'],
+          change: [{ field: 'Delivery', from: DELIVERY_WORD.now, to: DELIVERY_WORD.card }],
+          accept: { kind: 'edit', label: 'Review as a card', patch: { delivery: 'card' } }, rehearse: true })
+        continue
+      }
+      if (perWeek >= 7 && !r.quiet) {
+        out.push({ key: `noisy:${r.id}`, sig: String(recent[0].id), kind: 'noisy', routineId: r.id, tone: 'tip',
+          title: `“${name}” messages you about ${perWeek} times a week`,
+          why: [`All of its last ${recent.length} results came to you right away (${s!.runs} runs in 30 days).`,
+            'In the daily digest they come together once a day. You can still have it come through right away for what’s urgent.'],
+          change: [{ field: 'Delivery', from: DELIVERY_WORD.now, to: DELIVERY_WORD.digest }],
+          accept: { kind: 'edit', label: 'Review digest delivery', patch: { delivery: 'digest' } } })
+        continue
+      }
+    }
+
+    // 4. A quiet check reads the same page each time with the AI, where a watch would look first for free.
+    const url = r.prompt.match(/https?:\/\/[^\s)>\]"']+/)?.[0]
+    if (r.quiet && !r.watch && url && s && s.runs >= 3 && !r.cron.includes(':')) {
+      const each = s.runs ? Math.round(s.tokens / s.runs) : 0
+      out.push({ key: `watch:${r.id}`, sig: String(s.runs >= 10 ? 10 : s.runs), kind: 'watch', routineId: r.id, tone: 'tip',
+        title: `Let Mimir look at ${hostOf(url)} first`,
+        why: [`The AI ran all ${s.runs} times in 30 days${each ? `, about ${tok(each)} tokens each` : ''}, to read a page it names.`,
+          'With a watch, Mimir loads the page itself and the AI runs only when it changed. Unchanged looks cost nothing.'],
+        change: [{ field: 'Watch', from: 'Nothing', to: url }],
+        accept: { kind: 'edit', label: 'Review the watch', patch: { watch: url } } })
+      continue
+    }
+
+    // 5. A quiet check that never has anything to say, often.
+    const n = everyHours(r.cron)
+    if (n && n < 12 && s) {
+      const slower = HOURS.find(h => h >= n * 2) ?? 12
+      const silentRuns = done.filter(x => !x.reply?.trim()).length
+      if ((r.quiet || r.only_when) && done.length >= 8 && silentRuns === done.length) {
+        out.push({ key: `silent:${r.id}`, sig: String(done.length >= 20 ? 20 : done.length), kind: 'silent', routineId: r.id, tone: 'tip',
+          title: `“${name}” hasn’t needed to speak up`,
+          why: [`Its last ${done.length} AI runs found nothing to tell you${s.tokens ? `, using ${tok(s.tokens)} tokens in 30 days` : ''}.`,
+            `Checking every ${slower} hours would halve that; it still speaks up when something comes up.`],
+          change: [{ field: 'When', from: schedule(r.cron), to: schedule(`0 */${slower} * * *`) }],
+          accept: { kind: 'edit', label: 'Review the schedule', patch: { cron: `0 */${slower} * * *` } } })
+        continue
+      }
+      // 6. A watch that never changes.
+      if (r.watch && (s.unchanged ?? 0) >= 30 && s.runs === 0 && n <= 3) {
+        out.push({ key: `unchanged:${r.id}`, sig: String(Math.floor((s.unchanged ?? 0) / 30)), kind: 'unchanged', routineId: r.id, tone: 'tip',
+          title: `${r.watch === 'mail' ? 'Your inbox watch' : hostOf(r.watch)} hasn’t changed in ${s.unchanged} looks`,
+          why: [`In 30 days, Mimir looked ${s.unchanged} times and nothing changed, so the AI never ran.`,
+            'Unchanged looks are free, but if it rarely changes, looking less often keeps Activity readable. Or check the watch still points at the right page.'],
+          change: [{ field: 'When', from: schedule(r.cron), to: schedule(`0 */${slower} * * *`) }],
+          accept: { kind: 'edit', label: 'Review the schedule', patch: { cron: `0 */${slower} * * *` } } })
+        continue
+      }
+    }
+  }
+
+  // 7. Two routines doing the same job: the newer one is offered for pausing; the older keeps its record.
+  for (let i = 0; i < active.length; i++) for (let j = i + 1; j < active.length; j++) {
+    const [a, b] = active[i].id < active[j].id ? [active[i], active[j]] : [active[j], active[i]]
+    if (out.some(x => x.routineId === b.id && x.kind === 'overlap')) continue
+    const sameWatch = !!a.watch && a.watch === b.watch
+    const sameEvent = a.cron === b.cron && a.cron.includes(':')
+    const t = alike(topic(a.prompt), topic(b.prompt))
+    if (!(sameWatch || (sameEvent && t >= 0.35) || t >= 0.6)) continue
+    const why = [
+      sameWatch ? `Both watch ${a.watch === 'mail' ? 'your inbox' : hostOf(a.watch!)}.` : sameEvent ? `Both run on the same trigger: ${schedule(a.cron)}.` : `They ask for much the same thing (${Math.round(t * 100)}% of their key words match).`,
+      `Older: “${clip(a.prompt, 80)}”, ${schedule(a.cron)}.`,
+      `Newer: “${clip(b.prompt, 80)}”, ${schedule(b.cron)}.`,
+    ]
+    out.push({ key: `overlap:${a.id}:${b.id}`, sig: `${a.prompt.length}:${b.prompt.length}:${a.cron}:${b.cron}`, kind: 'overlap', routineId: b.id, tone: 'tip',
+      title: 'Two routines seem to do the same job', why,
+      change: [{ field: 'Newer one', from: 'Runs as well', to: 'Paused; the older one carries on' }],
+      accept: { kind: 'pause', label: 'Pause the newer one…' } })
+  }
+  // Problems first.
+  return out.sort((x, y) => (x.tone === y.tone ? 0 : x.tone === 'warn' ? -1 : 1))
+}
+
+const KIND_ICON: Record<AdviceKind, string> = { failing: 'alert', missed: 'clock', noisy: 'inbox', repeats: 'copy', watch: 'eye', silent: 'moon', unchanged: 'eye', overlap: 'branch' }
+const SHOWN = 3
+
+/** Dismissed suggestions, per chat: key → the evidence it was dismissed on. */
+const store = (chatId: number) => `mimir.routine-advice.${chatId}`
+function readDismissed(chatId: number): Record<string, string> {
+  try { return JSON.parse(localStorage.getItem(store(chatId)) ?? '{}') ?? {} } catch { return {} }
+}
+
+/**
+ * The suggestions above the routine list. Nothing changes from here by itself: Review opens the routine's editor with
+ * the change filled in (saved only with Save); Pause asks first; Not now hides it until the evidence changes.
+ */
+export function RoutineAdvice({ chatId, items, routines, busy, onReview, onPause, onRehearse }: {
+  chatId: number; items: Advice[]; routines: Routine[]; busy?: number | null
+  onReview: (a: Advice) => void; onPause: (a: Advice) => void; onRehearse: (routineId: number) => void
+}) {
+  const [dismissed, setDismissed] = useState(() => readDismissed(chatId))
+  const [all, setAll] = useState(false)
+  const [open, setOpen] = useState(true)
+  const live = useMemo(() => items.filter(a => dismissed[a.key] !== a.sig), [items, dismissed])
+  if (!live.length) return null
+  const dismiss = (a: Advice) => {
+    const next = { ...dismissed, [a.key]: a.sig }
+    // Only keep entries for suggestions that still exist, so the list doesn't grow forever.
+    for (const k of Object.keys(next)) if (!items.some(i => i.key === k)) delete next[k]
+    setDismissed(next)
+    try { localStorage.setItem(store(chatId), JSON.stringify(next)) } catch { /* private mode: dismissed for this visit */ }
+  }
+  const shown = all ? live : live.slice(0, SHOWN)
+  const warn = live.filter(a => a.tone === 'warn').length
+  return (
+    <section className="ra" aria-labelledby={`ra-h-${chatId}`} data-testid="routine-advice">
+      <div className="ra-head">
+        <button type="button" className="ra-toggle" aria-expanded={open} aria-controls={`ra-list-${chatId}`} onClick={() => setOpen(!open)}>
+          <Icon name="wand" size={15} />
+          <h2 id={`ra-h-${chatId}`}>Suggestions</h2>
+          <span className={'badge' + (warn ? ' danger' : '')} data-testid="routine-advice-count">{live.length}</span>
+          <Icon name="chevron" size={14} className={'ra-chev' + (open ? ' open' : '')} />
+        </button>
+        <p className="ra-sub">From how your routines actually ran. Nothing changes until you review it and save.</p>
+      </div>
+      {open && <ul className="ra-list" id={`ra-list-${chatId}`}>
+        {shown.map(a => {
+          const r = routines.find(x => x.id === a.routineId)
+          return (
+            <li key={a.key} className={'ra-item ' + a.tone} data-testid={`advice-${a.kind}-${a.routineId}`} data-advice={a.kind}>
+              <span className="ra-icon" aria-hidden="true"><Icon name={KIND_ICON[a.kind]} size={16} /></span>
+              <div className="ra-body">
+                <h3 className="ra-title">{a.title}</h3>
+                <ul className="ra-why" aria-label="What Mimir saw">{a.why.map((w, i) => <li key={i} className="selectable">{w}</li>)}</ul>
+                <dl className="ra-change" aria-label="What would change">
+                  {a.change.map(c => <div key={c.field}><dt>{c.field}</dt><dd><s aria-label={`from ${c.from}`}>{c.from}</s><Icon name="chevron" size={12} className="ra-arrow" /><b aria-label={`to ${c.to}`}>{c.to}</b></dd></div>)}
+                </dl>
+                <div className="ra-actions">
+                  {a.accept.kind === 'edit'
+                    ? <button type="button" className="btn btn-sm btn-primary" disabled={!r} onClick={() => onReview(a)} data-testid="advice-review">{a.accept.label}</button>
+                    : <button type="button" className="btn btn-sm" disabled={!r || busy === a.routineId} onClick={() => onPause(a)} data-testid="advice-pause"><Icon name="pause" size={13} />{a.accept.label}</button>}
+                  {a.rehearse && <button type="button" className="btn btn-sm btn-ghost" disabled={!r} title="Run it once without sending or changing anything" onClick={() => onRehearse(a.routineId)} data-testid="advice-rehearse"><Icon name="play" size={13} />Rehearse</button>}
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => dismiss(a)} data-testid="advice-dismiss">Not now</button>
+                </div>
+              </div>
+            </li>
+          )
+        })}
+      </ul>}
+      {open && live.length > SHOWN && <button type="button" className="linkish ra-more" aria-expanded={all} onClick={() => setAll(!all)} data-testid="routine-advice-more">
+        {all ? 'Show fewer' : `Show ${live.length - SHOWN} more`}</button>}
+    </section>
+  )
+}

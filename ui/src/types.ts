@@ -31,7 +31,7 @@ export type ComputerStatus = { available: boolean; enabled: boolean; running: bo
 
 export type Run = {
   id: number; bot_id: number; chat_id: number; reply?: string | null; parent_run?: number | null; trigger: 'message' | 'project' | 'routine' | 'rehearsal' | 'tidy' | 'delegated' | 'reported' | 'import' | 'know_me' | 'check' | 'catch_up'; routine_id: number | null; provider: string; model: string | null
-  status: 'running' | 'ok' | 'error' | 'missed' | 'unchanged'; error: string | null; started_at: number; ended_at: number | null
+  status: 'running' | 'ok' | 'error' | 'missed' | 'unchanged'; error: string | null; started_at: number; server_hour?: number | null; ended_at: number | null
   tokens_in: number; tokens_out: number; cost_usd: number | null; tool_calls: number
   delivered?: string | null; repeats?: number; cache_read?: number; cache_write?: number; estimated?: boolean
 }

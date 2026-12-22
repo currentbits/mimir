@@ -1,0 +1,164 @@
+/* Briefings on Today. Scoped under .brief; the app's tokens (colour, type, shadows, motion) do the rest, so light and
+   dark follow the system as everywhere else. */
+
+.brief {
+  --brief-accent: var(--accent);
+  margin-bottom: var(--today-gap, 28px); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-sm);
+  overflow: hidden; container-type: inline-size;
+}
+.brief.kind-evening { --brief-accent: #7A5BC7; }
+.brief.kind-weekly { --brief-accent: var(--live); }
+
+.brief-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---------------- head ---------------- */
+
+.brief-head { display: flex; align-items: flex-start; gap: 12px; padding: 14px 14px 12px 16px; }
+.brief.collapsed .brief-head { align-items: center; padding-bottom: 14px; }
+.brief-mark {
+  flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 9px;
+  background: color-mix(in srgb, var(--brief-accent) 12%, transparent); color: var(--brief-accent);
+}
+.brief-titles { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.brief-title { margin: 0; font: 600 17px/1.25 var(--serif); letter-spacing: -0.01em; }
+.brief-headline { margin: 0; color: var(--text-2); font-size: 14px; line-height: 1.45; text-wrap: pretty; }
+.brief-tools { flex: none; display: flex; align-items: center; gap: 6px; }
+
+.brief-icon-btn {
+  width: 30px; height: 30px; display: inline-grid; place-items: center; flex: none; padding: 0;
+  border: 0; border-radius: 8px; background: none; color: var(--text-3);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.brief-icon-btn.sm { width: 24px; height: 24px; }
+.brief-icon-btn:hover { background: var(--hover); color: var(--text); }
+.brief-icon-btn.on { background: var(--selected); color: var(--text); }
+.brief-icon-btn svg { transition: transform 200ms var(--ease-out, ease); }
+.brief-icon-btn .up { transform: rotate(180deg); }
+
+/* ---------------- body ---------------- */
+
+.brief-body { display: grid; gap: 12px; padding: 0 16px 16px; border-top: 1px solid var(--line); padding-top: 14px; }
+
+.brief-sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 10px; }
+
+.brief-sec {
+  min-width: 0; display: flex; flex-direction: column; border-radius: 11px; padding: 10px 6px 6px;
+  background: color-mix(in srgb, var(--surface) 96%, var(--text)); border: 1px solid var(--line);
+  animation: brief-in 260ms var(--ease-out, ease) both;
+}
+.brief-sec.pref-less { opacity: 0.86; }
+.brief-sec.pref-always, .brief-sec.pref-useful { border-color: color-mix(in srgb, var(--brief-accent) 30%, var(--line)); }
+@keyframes brief-in { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { .brief-sec { animation: none; } .brief-icon-btn svg { transition: none; } }
+
+.brief-sec-head { display: flex; align-items: flex-start; gap: 6px; min-height: 28px; padding: 0 4px 0 8px; margin-bottom: 4px; }
+.brief-sec-head > * { margin-top: 5px; }
+.brief-sec-head > .brief-feedback { margin-top: 0; }
+.brief-sec-head h3 { margin: 0; min-width: 0; font-size: 13px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; text-wrap: balance; }
+.brief-sec-icon { color: var(--text-3); display: inline-grid; }
+.tone-blocked > .brief-sec-head .brief-sec-icon { color: var(--danger); }
+.tone-waiting > .brief-sec-head .brief-sec-icon { color: var(--status-waiting, var(--pending)); }
+.tone-done > .brief-sec-head .brief-sec-icon { color: var(--live); }
+.brief-count {
+  min-width: 18px; height: 18px; padding: 0 5px; display: inline-grid; place-items: center;
+  border-radius: 99px; background: var(--selected); color: var(--text-2); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.brief-pref-tag { color: var(--text-3); font-size: 11px; font-weight: 500; }
+@container (max-width: 940px) { .brief-pref-tag { display: none; } }
+
+/* Feedback: quiet until you look at the section (always there for keyboard and touch). */
+.brief-feedback { margin-left: auto; display: inline-flex; gap: 1px; flex: none; }
+.brief-fb {
+  width: 26px; height: 26px; padding: 0; display: inline-grid; place-items: center; border: 0; border-radius: 7px;
+  background: none; color: var(--text-2); opacity: 0.8; transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.brief-sec:hover .brief-fb, .brief-sec:focus-within .brief-fb, .brief-fb.on { opacity: 1; }
+.brief-fb:hover { background: var(--hover); color: var(--text); }
+.brief-fb.on { background: color-mix(in srgb, var(--brief-accent) 14%, transparent); color: var(--brief-accent); }
+.brief-fb:disabled { cursor: default; }
+@media (hover: none) { .brief-fb { opacity: 1; width: 32px; height: 32px; } }
+
+.brief-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.brief-item {
+  width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 9px;
+  padding: 7px 8px; border: 0; border-radius: 8px; background: none; color: inherit; text-align: left;
+  transition: background-color 140ms ease;
+}
+.brief-item:hover { background: var(--hover); }
+.brief-item:active { background: var(--selected); }
+.brief-item:focus-visible { outline-offset: -2px; }
+.brief-dot { width: 6px; height: 6px; margin: 0 8px 0 8px; border-radius: 50%; background: var(--line-strong); }
+.brief-item.tone-blocked .brief-dot { background: var(--danger); }
+.brief-item.tone-waiting .brief-dot { background: var(--pending); }
+.brief-item.tone-done .brief-dot { background: var(--live); }
+.brief-item-main { display: grid; gap: 1px; min-width: 0; }
+.brief-item-title {
+  font-size: 13.5px; font-weight: 500; line-height: 1.35; color: var(--text);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
+.brief-item-desc { color: var(--text-3); font-size: 12px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brief-when { font-variant-numeric: tabular-nums; }
+.brief-go { color: var(--text-3); opacity: 0; transition: opacity 140ms ease; }
+.brief-item:hover .brief-go, .brief-item:focus-visible .brief-go { opacity: 1; }
+
+.brief-empty { margin: 2px 8px 6px; color: var(--text-3); font-size: 12.5px; line-height: 1.45; }
+.brief-sec-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; padding: 4px 8px 2px; color: var(--text-3); font-size: 12px; }
+.brief-sec-foot .brief-text-btn { margin-left: auto; }
+
+.brief-text-btn {
+  display: inline-flex; align-items: center; gap: 3px; padding: 3px 6px; margin: -3px -6px; border: 0; border-radius: 6px;
+  background: none; color: var(--accent); font-size: 12.5px; font-weight: 500;
+}
+.brief-text-btn:hover { background: var(--accent-soft); }
+.brief-text-btn:disabled { opacity: 0.5; }
+
+/* ---------------- calm, notices, hidden ---------------- */
+
+.brief-calm { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: 13.5px; line-height: 1.45; }
+.brief-calm p { margin: 0; }
+.brief-calm-icon { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; background: var(--live-soft); color: var(--live); }
+
+.brief-notice, .brief-alert {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 10px; border-radius: 9px; font-size: 13px;
+}
+.brief-notice { background: var(--accent-soft); color: var(--text); }
+.brief-notice > svg { color: var(--accent); flex: none; }
+.brief-notice > span { flex: 1; min-width: 0; }
+.brief-alert { background: var(--danger-soft); color: var(--text); justify-content: space-between; }
+
+.brief-hidden { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; color: var(--text-3); font-size: 12.5px; }
+.brief-chip {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 0 9px; border: 1px dashed var(--line-strong); border-radius: 99px;
+  background: none; color: var(--text-2); font-size: 12px; font-weight: 500;
+}
+.brief-chip:hover { border-style: solid; background: var(--hover); color: var(--text); }
+
+/* ---------------- what briefings include ---------------- */
+
+.brief-custom { margin: 0; padding: 12px 12px 10px; border: 1px solid var(--line); border-radius: 11px; min-width: 0; }
+.brief-custom legend { padding: 0 4px; font-size: 13px; font-weight: 600; }
+.brief-custom-note { margin: 0 0 8px; color: var(--text-3); font-size: 12.5px; }
+.brief-custom ul { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 2px; }
+.brief-custom-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 5px 0; border-top: 1px solid var(--line); }
+.brief-custom-row:first-child { border-top: 0; }
+.brief-custom-name { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text); }
+.brief-custom-name svg { color: var(--text-3); }
+.brief-choice { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 8px; background: var(--hover); }
+.brief-choice button {
+  min-height: 26px; padding: 0 9px; border: 0; border-radius: 6px; background: none; color: var(--text-2); font-size: 12px; font-weight: 500;
+}
+.brief-choice button:hover { color: var(--text); }
+.brief-choice button.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+
+/* ---------------- narrow ---------------- */
+
+@container (max-width: 520px) {
+  .brief-head { flex-wrap: wrap; }
+  .brief-titles { flex-basis: calc(100% - 42px); }
+  .brief-tools { width: 100%; justify-content: flex-end; }
+  .brief-tools .segmented { margin-right: auto; }
+  .brief-body { padding-left: 12px; padding-right: 12px; }
+}
+
+/* Opportunities sit right after what needs you when the Today columns melt into one. */
+.today-col.primary > .today-opportunities { order: 2; min-width: 0; }

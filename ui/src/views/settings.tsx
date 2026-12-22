@@ -7,6 +7,7 @@ import { SignInChatGPT, SignInGrok, ConnectOpenRouter, SignInBrowser } from './a
 import { useLoad, Bots, SECRETS_AT, LOCAL } from '../shared'
 import type { Bot, ComputerStatus, Chat, Account, ToolServer, Grant, Preview } from '../types'
 import { DIRECTORY, type Listed } from '../directory'
+import { UsageForecast } from './forecast'
 import './forms.css'
 
 type VaultEntry = { name: string; domains: string[]; bot?: number; totp?: boolean }
@@ -22,6 +23,7 @@ const SETTING_WORDS: Record<string, string> = {
   'Scanned PDFs': 'ocr scan local model ollama dots.ocr vision photos pages private',
   'Daily digest': 'quiet hours notifications summary weekly review do not disturb',
   'Limits': 'cap budget tokens cost usage limit plan subscription quota five hour weekly cheaper model haiku',
+  'Usage forecast': 'budget forecast projection history trend tokens per routine cap estimate month spend warning',
   'Permissions': 'allow ask deny approve rules tools safety always',
   'Active access': 'grant grants revoke always allow task 24 hours expire exceptions don\'t ask me first hands off',
   'What would happen?': 'preview simulate check test permission would ask allow deny outside content sensitive email recipients',
@@ -498,13 +500,15 @@ function LimitsSettings() {
   const [msg, setMsg] = useState<string | null>(null)
   const [models, setModels] = useState<{ kind: string; model: string }[]>([])
   const [fresh, setFresh] = useState<number | null>(null)
+  // Each cap saved: the forecast below loads again against it.
+  const [capsSaved, setCapsSaved] = useState(0)
   useEffect(() => {
     invoke<{ kind: string; model: string }[]>('routine_model').then(setModels, () => {})
     invoke<Caps>('caps').then(setCaps, () => {})
     invoke<Windows | null>('ai_windows').then(setWin, () => {})
     invoke<number>('fresh_after_hours').then(setFresh, () => {})
   }, [])
-  const save = (k: keyof Caps, v: string) => invoke<Caps>('caps', { [k]: v.trim() ? Math.max(0, Math.round(Number(v) * 1000)) : 0 }).then(c => { setCaps(c); setMsg(null) }, e => setMsg(String(e)))
+  const save = (k: keyof Caps, v: string) => invoke<Caps>('caps', { [k]: v.trim() ? Math.max(0, Math.round(Number(v) * 1000)) : 0 }).then(c => { setCaps(c); setMsg(null); setCapsSaved(n => n + 1) }, e => setMsg(String(e)))
   const field = (k: keyof Caps, title: string, desc: string) => (
     <Row icon={<Icon name="activity" size={15} />} title={title} desc={desc}>
       {caps && <><input className="input mono" type="number" min={0} step={10} aria-label={title} placeholder="No cap" style={{ width: 96 }}
@@ -512,7 +516,8 @@ function LimitsSettings() {
     </Row>
   )
   return (
-    <Group title="Limits" note={msg ?? 'Caps on what routines and the people you share bots with use in a day. A routine that would go over pauses until midnight, and Needs you asks whether to let it go on today. Replies to your own messages are never stopped. Tokens read back from the AI’s cache count a tenth, as they’re billed; each routine shows what it uses on average.'}>
+    <>
+    <Group title="Limits" note={msg ?? 'Caps on what routines and the people you share bots with use in a day. After a run reaches a cap, the next routine waits until midnight or until you allow more in the Inbox. Replies to your own messages are never stopped. Tokens read back from the AI’s cache count a tenth, as they’re billed; each routine shows what it uses on average.'}>
       {field('routine', 'Each routine', 'What one routine may use in a day.')}
       {field('bot', 'Each bot', 'What one bot may use in a day, replies included; only its routines pause.')}
       {field('day', 'All bots together', 'Everything, every bot, in a day.')}
@@ -534,6 +539,8 @@ function LimitsSettings() {
           desc={`${win.windows.map(w => `${WINDOW_NAME[w.name] ?? w.name.replace(/_/g, ' ')}: ${Math.round(w.used * 100)}% used, resets ${fullTime(w.resets_at)}`).join(' · ')}. As Claude Code reported it ${ago(win.at)}; when a window is used up, routines wait until it resets.`} />
       )}
     </Group>
+    <UsageForecast version={capsSaved} />
+    </>
   )
 }
 

@@ -1,0 +1,100 @@
+/* Settings → Usage forecast. Scoped under .fc; the app's tokens do colour and type, so light and dark follow. */
+
+.fc { display: grid; gap: 16px; padding: 14px 16px 16px; container-type: inline-size; }
+.fc .sr-only, .fc-budget .sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.fc-loading { color: var(--text-3); font-size: 13px; }
+.fc ul, .fc ol { list-style: none; margin: 0; padding: 0; }
+.fc-h { margin: 0 0 8px; font-size: 12.5px; font-weight: 600; color: var(--text-2); display: grid; gap: 2px; }
+.fc-h-note { font-weight: 400; color: var(--text-3); font-size: 12px; line-height: 1.4; }
+
+/* ---- today ---- */
+.fc-today { display: grid; gap: 10px; }
+.fc-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.fc-stat { display: grid; gap: 1px; min-width: 0; }
+.fc-stat-v { font: 600 20px/1.15 var(--sans); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.fc-stat-l { color: var(--text-3); font-size: 12px; }
+.fc-split { margin: 0; color: var(--text-3); font-size: 12px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+
+/* ---- a cap bar: used (solid), projected (faint), cap (tick) ---- */
+.fc-bar {
+  --fc-tone: var(--accent-fill);
+  position: relative; height: 8px; border-radius: 99px; overflow: visible;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.fc-bar > span { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 99px; }
+.fc-bar-proj { background: color-mix(in srgb, var(--fc-tone) 28%, transparent); }
+.fc-bar-used { background: var(--fc-tone); }
+.fc-bar-cap { width: 2px; margin-left: -1px; top: -3px !important; bottom: -3px !important; border-radius: 1px !important; background: var(--text-2); }
+.fc-bar.s-near { --fc-tone: var(--status-waiting); }
+.fc-bar.s-will_reach, .fc-bar.s-over { --fc-tone: var(--danger); }
+.fc-bar.s-waived { --fc-tone: var(--text-3); }
+
+/* ---- warnings ---- */
+.fc-warnings { display: grid; gap: 6px; }
+.fc-warning {
+  display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 9px;
+  font-size: 12.5px; line-height: 1.45; background: color-mix(in srgb, var(--text) 4%, transparent); color: var(--text-2);
+}
+.fc-warning > .icon { flex: none; margin-top: 2px; }
+.fc-warning.l-warn { background: color-mix(in srgb, var(--status-waiting) 12%, transparent); color: var(--text); }
+.fc-warning.l-warn > .icon { color: var(--status-waiting); }
+.fc-warning.l-over { background: var(--danger-soft); color: var(--text); }
+.fc-warning.l-over > .icon { color: var(--danger); }
+
+/* ---- history ---- */
+.fc-history { display: grid; gap: 6px; }
+.fc-days { display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 3px; align-items: end; height: 64px; }
+.fc-day { height: 100%; display: flex; align-items: flex-end; border-radius: 3px; }
+.fc-day:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.fc-day-stack { display: flex; flex-direction: column; width: 100%; min-height: 2px; border-radius: 3px 3px 1px 1px; overflow: hidden; background: color-mix(in srgb, var(--text) 8%, transparent); }
+.fc-day-routines { background: var(--accent-fill); flex-basis: 0; }
+.fc-day-other { background: color-mix(in srgb, var(--accent-fill) 40%, transparent); flex-basis: 0; }
+.fc-day.today .fc-day-stack { outline: 1.5px solid var(--text-2); outline-offset: 1px; }
+.fc-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--text-3); font-size: 11.5px; }
+.fc-legend > span { display: inline-flex; align-items: center; gap: 5px; }
+.fc-legend-end { margin-left: auto; }
+.fc-key { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+.fc-key.routines { background: var(--accent-fill); }
+.fc-key.other { background: color-mix(in srgb, var(--accent-fill) 40%, transparent); }
+
+/* ---- bots ---- */
+.fc-bots ul { display: grid; gap: 8px; }
+.fc-bot { display: grid; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr) auto; gap: 10px; align-items: center; font-size: 12.5px; }
+.fc-bot-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-bot-nums { color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+/* ---- routines ---- */
+.fc-routines ul { display: grid; }
+.fc-routine { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; align-items: start; padding: 10px 0; }
+.fc-routine + .fc-routine { border-top: 0.5px solid var(--line); }
+.fc-routine-main { display: grid; gap: 5px; min-width: 0; }
+.fc-routine-title { font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-routine-meta { color: var(--text-3); font-size: 12px; }
+.fc-routine-nums { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.fc-pill { padding: 1px 7px; border-radius: 99px; font-size: 11.5px; background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text-2); }
+.fc-pill.s-near { background: color-mix(in srgb, var(--status-waiting) 14%, transparent); }
+.fc-pill.s-will_reach, .fc-pill.s-over { background: var(--danger-soft); color: var(--danger); }
+.fc-empty { margin: 0; color: var(--text-3); font-size: 12.5px; }
+
+.fc-budget { display: grid; grid-template-columns: auto auto; align-items: center; gap: 4px; justify-items: end; }
+.fc-budget-field { display: inline-flex; align-items: center; gap: 6px; }
+.fc-budget-field .input { width: 84px; }
+.fc-budget-field .input[aria-invalid="true"] { border-color: var(--danger); }
+.fc-budget-clear { min-width: 28px; min-height: 28px; }
+.fc-budget-err { grid-column: 1 / -1; margin: 0; max-width: 220px; color: var(--danger); font-size: 11.5px; line-height: 1.35; text-align: right; }
+
+@container (max-width: 520px) {
+  .fc-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fc-routine { grid-template-columns: minmax(0, 1fr); }
+  .fc-budget { justify-items: start; }
+  .fc-budget-err { text-align: left; }
+  .fc-bot { grid-template-columns: minmax(0, 1fr) auto; }
+  .fc-bot .fc-bar { grid-column: 1 / -1; grid-row: 2; }
+  .fc-days { gap: 2px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .fc-bar > span, .fc-day-stack { transition: width 240ms ease, height 240ms ease; }
+}

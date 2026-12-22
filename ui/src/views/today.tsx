@@ -1,6 +1,6 @@
 // Today: the landing page. What needs you, what's running, what's coming up later today and what finished while you
 // were away, each one a step from where it's handled. Everything here comes from the inbox, the statuses and the
-// `today` command: nothing is made up and nothing asks an AI.
+// `today` and `briefing` commands: nothing is made up and nothing asks an AI.
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { invoke } from '../api'
 import type { Task } from '../work'
@@ -12,6 +12,8 @@ import type { Bot, Chat, Inbox, Routine, Run, Tab } from '../types'
 import { RUN_TITLE } from './activity'
 import { failure } from './inbox'
 import { RunningNow } from './running'
+import { Briefing } from './briefing'
+import { Opportunities } from './opportunities'
 import './today.css'
 
 
@@ -238,6 +240,8 @@ export function TodayView(props: Props) {
         <Stat label="Quiet checks" value={data?.quiet} onClick={() => jump(ids.since)} testid="today-stat-quiet" />
       </nav>
 
+      <Briefing active={props.active} since={visit.since} botName={botName} openTasks={props.openTasks} openChat={openChat} openBot={openBot} openInbox={openInbox} />
+
       <div className="today-grid">
         <div className="today-col primary">
           <Section id={ids.needs} cls="attention" title="Needs your attention" count={needs?.length} testid="today-attention"
@@ -259,6 +263,10 @@ export function TodayView(props: Props) {
                 </button>
               )} keyOf={n => n.key} />}
           </Section>
+
+          <div className="today-opportunities" data-testid="today-opportunities">
+            <Opportunities active={props.active} open={props.openTasks} openChat={openChat} />
+          </div>
 
           <Section id={ids.since} cls="since" title="Since you were away" testid="today-since"
             note={visit.first ? 'In the last day' : sinceText(since)}

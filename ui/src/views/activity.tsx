@@ -6,8 +6,7 @@ import { Markdown } from '../markdown'
 import { ask, Avatar, Empty, Icon } from '../ui'
 import { when, useLoad, Bots, RUN_DOT } from '../shared'
 import type { Run, Routine } from '../types'
-
-type ToolCall = { id: number; tool: string; summary: string; decision: string; ok: boolean; result: string }
+import { explainRun, RunExplanation, type ToolCall } from './run-explanation'
 
 type Totals = { runs: number; errors: number; tokens_in: number; tokens_out: number; cost_usd: number }
 
@@ -53,15 +52,15 @@ export function ActivityView({ chatId, initialRun }: { chatId: number; initialRu
         {list.length > 0 && <div className="runhead" aria-hidden="true"><span /><span>Run</span><span>Bot</span><span className="num">Tokens in → out</span><span className="num">Cost</span><span className="num">Tools</span><span /></div>}
         {list.map(r => {
           const b = botOf(r.bot_id)
+          const routine = routines.data?.find(x => x.id === r.routine_id)
+          // A handed-over task names the bot that asked for it.
+          const asker = r.parent_run ? list.find(x => x.id === r.parent_run) : undefined
+          const title = asker ? `Task from ${botOf(asker.bot_id).name}` : runTitle(r, routine)
           return (
             <div key={r.id} className="run">
               <button ref={r.id === initialRun ? target : undefined} data-run={r.id} className="runrow" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
                 <span className={'dot ' + RUN_DOT[r.status]} />
-                <span className="run-t" title={routines.data?.find(x => x.id === r.routine_id)?.prompt}><b>{(() => {
-                  // A handed-over task names the bot that asked for it.
-                  const asker = r.parent_run ? list.find(x => x.id === r.parent_run) : undefined
-                  return asker ? `Task from ${botOf(asker.bot_id).name}` : runTitle(r, routines.data?.find(x => x.id === r.routine_id))
-                })()}</b>
+                <span className="run-t" title={routine?.prompt}><b>{title}</b>
                   <small>{ago(r.started_at)}{r.status === 'error' ? ' · failed' : r.status === 'missed' ? ' · missed' : r.status === 'unchanged' ? ' · unchanged, no AI run' : r.ended_at ? ` · ${r.ended_at - r.started_at}s` : ' · running'}{r.model && r.status !== 'unchanged' ? ` · ${r.model}` : ''}{r.delivered ? ` · ${r.delivered.startsWith('not sent') ? 'not sent' : r.delivered}` : ''}</small></span>
                 <span className="run-bot"><Avatar id={b.id} name={b.name} size={20} still /><span>{b.name}</span></span>
                 <span className="num">{r.status === 'running' ? '…' : r.status === 'error' || r.status === 'missed' || r.status === 'unchanged' ? '—' : <span title={r.estimated ? 'Estimated from the text: this AI doesn’t say what it used' : r.cache_read || r.cache_write ? `${tok(r.cache_read ?? 0)} of the input came from the AI’s cache, ${tok(r.cache_write ?? 0)} was written to it` : undefined}>{r.estimated ? '≈ ' : ''}{tok(r.tokens_in)} → {tok(r.tokens_out)}</span>}</span>
@@ -69,7 +68,7 @@ export function ActivityView({ chatId, initialRun }: { chatId: number; initialRu
                 <span className="num">{r.tool_calls ? `${r.tool_calls} ${r.tool_calls === 1 ? 'tool' : 'tools'}` : ''}</span>
                 <Icon name="chevron" size={14} />
               </button>
-              {open === r.id && <RunDetail run={r} />}
+              {open === r.id && <RunDetail run={r} title={title} routine={routine} routinesKnown={!!routines.data} asker={asker ? botOf(asker.bot_id).name : null} />}
             </div>
           )
         })}
@@ -94,12 +93,14 @@ function ClearHistory({ chatId, onDone }: { chatId: number; onDone: () => void }
   )
 }
 
-function RunDetail({ run }: { run: Run }) {
+function RunDetail({ run, title, routine, routinesKnown, asker }: { run: Run; title: string; routine?: Routine; routinesKnown: boolean; asker: string | null }) {
   const calls = useLoad(() => invoke<ToolCall[]>('tool_calls', { runId: run.id }), [run.id], 3000)
   const items = calls.data ?? []
   const [stop, setStop] = useState<string | null>(null)
+  const why = explainRun(run, { title, routine, routinesKnown, calls: calls.data ?? undefined, asker })
   return (
-    <div className="run-detail">
+    <div className="run-detail" data-testid="run-detail">
+      <RunExplanation run={run} explanation={why} />
       {run.status === 'running' && run.trigger === 'message' && (
         <div className="run-stop">
           <button className="btn btn-sm" disabled={stop === 'Stopping…'} onClick={() => { setStop('Stopping…'); invoke<unknown>('stop_run', { id: run.id }).then(r => setStop(r === false ? 'It had already finished.' : 'Stopped.'), e => setStop(String(e))) }}>
@@ -107,20 +108,18 @@ function RunDetail({ run }: { run: Run }) {
           {stop && stop !== 'Stopping…' && <span className="hint">{stop}</span>}
         </div>
       )}
-      {run.status === 'running' && items.length === 0 && <p className="hint" style={{ margin: '4px 0' }}>Working on it…</p>}
-      {run.error && <p className="error">{run.error}</p>}
-      {run.status === 'ok' && run.reply != null && (
-        run.reply.trim()
-          ? <div className="run-reply"><div className="run-reply-label">Replied</div><div className="msg-body"><Markdown text={run.reply} /></div></div>
-          : <p className="hint" style={{ margin: '4px 0' }}>Checked, and found nothing worth telling you.</p>
+      {/* The explanation says why it failed, missed or stopped; the log's own words are in its Details. */}
+      {run.status === 'ok' && run.reply?.trim() && (
+        <div className="run-reply" data-testid="run-reply"><div className="run-reply-label">{run.trigger === 'message' || run.trigger === 'project' ? 'Replied' : 'Said'}</div><div className="msg-body"><Markdown text={run.reply} /></div></div>
       )}
-      {items.length === 0 && !run.error && run.status !== 'running' && <p className="hint" style={{ margin: '4px 0' }}>No tools used — it answered directly.</p>}
+      {calls.error && <p role="alert" className="error">Couldn’t load its steps: {calls.error} <button className="btn btn-sm" onClick={calls.reload}>Retry</button></p>}
+      {items.length > 0 && <h4 className="run-steps-title">Steps</h4>}
       {items.length > 0 && (
-        <ol className="timeline">
+        <ol className="timeline" data-testid="run-steps">
           {items.map(c => (
             <li key={c.id} className={c.ok ? 'ok' : 'failed'}>
               <div className="tl-sum">{c.summary}{c.decision === 'plan' || c.decision === 'grant' ? <span className="badge">{c.decision === 'plan' ? 'In your plan' : 'Your grant'}</span>
-                : c.decision !== 'allow' && <span className={'badge ' + (c.decision === 'ask' || c.decision === 'loop' ? 'pending' : c.decision === 'rehearsal' ? '' : 'danger')}>{c.decision === 'ask' || c.decision === 'loop' ? 'Asked you' : c.decision === 'rehearsal' ? 'Rehearsal' : 'Blocked'}</span>}</div>
+                : c.decision !== 'allow' && <span className={'badge ' + (c.decision === 'ask' || c.decision === 'loop' || c.decision === 'approved later' ? 'pending' : c.decision === 'rehearsal' ? '' : 'danger')}>{c.decision === 'ask' || c.decision === 'loop' ? 'Asked you' : c.decision === 'approved later' ? 'Approved later' : c.decision === 'rehearsal' ? 'Rehearsal' : 'Blocked'}</span>}</div>
               <div className="tl-res">{c.result}</div>
             </li>
           ))}
