@@ -1,0 +1,35 @@
+/* Memory: search, filters and the "why it's here" lines. Built on the app's tokens, so light and dark follow the system. */
+
+.mem-searchbar { flex-wrap: wrap; row-gap: 8px; }
+.mem-searchbar .search { flex: 1 1 220px; min-width: 0; }
+.mem-filters-toggle .count { margin-left: 2px; min-width: 16px; padding: 0 5px; border-radius: 99px; font-size: 11px; line-height: 16px; text-align: center; background: var(--accent-soft); color: var(--text); }
+.mem-filters-toggle.on { color: var(--text); }
+
+.mem-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 10px; }
+.mem-filter { display: block; flex: 0 1 170px; min-width: 0; }
+.mem-filter .select { width: 100%; height: 32px; font-size: 13px; }
+.mem-filter.on .select { color: var(--text); border-color: var(--text-3); }
+
+.mem-when { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 10px; font-size: 13px; color: var(--text-2); }
+.mem-when .icon { color: var(--text-3); flex: none; }
+.mem-when b { color: var(--text); font-weight: 600; }
+.mem-when .linkish, .section-title .linkish, .empty .linkish { font: inherit; color: var(--text); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.mem-when .linkish:hover, .empty .linkish:hover { text-decoration-color: currentColor; }
+
+.mem-why { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 2px; font-size: 12.5px; line-height: 1.45; color: var(--text-2); }
+.mem-why li { position: relative; padding-left: 12px; overflow-wrap: anywhere; }
+.mem-why li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 4px; height: 4px; border-radius: 50%; background: var(--accent, var(--text-3)); opacity: .7; }
+
+.mem-about { display: grid; gap: 4px; margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--text) 3%, transparent); font-size: 12.5px; line-height: 1.45; }
+.mem-about > div { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px; }
+.mem-about dt { color: var(--text-3); }
+.mem-about dd { margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
+
+@media (max-width: 560px) {
+  .mem-searchbar .search { flex-basis: 100%; }
+  .mem-searchbar .segmented { margin-right: auto; }
+  .mem-filter { flex: 1 1 calc(50% - 6px); }
+  .mem-filter .select { height: 40px; }
+  .mem-about > div { grid-template-columns: 1fr; gap: 0; }
+  .mem-about dt { font-weight: 600; }
+}

@@ -16,6 +16,7 @@ import { MemoryView } from './views/memory'
 import { Onboarding } from './views/onboarding'
 import { Palette, type PaletteItem } from './palette'
 import { RoutinesView } from './views/routines'
+import { syncWebPush } from './views/web-push'
 import { SettingsView } from './views/settings'
 import { SkillsView } from './views/skills'
 import { TasksView } from './views/tasks'
@@ -254,6 +255,7 @@ function Main() {
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   // Tell the server where its web app is reached, for links in messages (only a server keeps it).
   useEffect(() => {
+    if (!inDesktop) void syncWebPush().catch(() => {})
     const at = inDesktop ? remoteServer()?.url : location.origin
     if (at && (!inDesktop || remoteServer())) invoke('public_url', { url: at }).catch(() => {})
   }, [])
@@ -641,7 +643,7 @@ function Main() {
           {household ? (
             // The household is memories only: nobody chats there.
             <div className="page" key={`household-${chat.chat_id}`}>
-              <div className="col fade-in"><MemoryView chatId={chat.chat_id} onChange={chats.reload} /></div>
+              <div className="col fade-in"><MemoryView key={chat.chat_id} chatId={chat.chat_id} onChange={chats.reload} /></div>
             </div>
           ) : (
             <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} message={jump?.tab === 'chat' ? jump : undefined} chat={chat} bots={botList} onTurn={chats.reload}
@@ -656,7 +658,7 @@ function Main() {
           <Sheet key={`${section ? 'section' : view}-${sectionId}-${botId}`} page={view} label={sheetLabel} onClose={closeSheet} wide={view === 'tasks' || view === 'settings' || view === 'computer'}
             nav={section && sectionChat?.channel !== 'household' ? <Segmented label="Sections" value={view as Tab} onChange={v => go(v, sheetChatId)} options={tools} /> : undefined}
             lead={sectionId === LOCAL ? `${LOCAL_NAME}: shared by all your bots` : sectionName}>
-            {view === 'memory' && <MemoryView chatId={sectionId} onChange={chats.reload} />}
+            {view === 'memory' && <MemoryView key={sectionId} chatId={sectionId} onChange={chats.reload} />}
             {view === 'skills' && <SkillsView chatId={sectionId} />}
             {view === 'routines' && <RoutinesView key={`routines-${jump?.tab === 'routines' ? jump.n : 0}`} chatId={sectionId} bots={botList} initialRoutine={jump?.tab === 'routines' ? jump.ref : undefined} />}
             {view === 'activity' && <ActivityView key={`activity-${jump?.tab === 'activity' ? jump.n : 0}`} chatId={sectionId} initialRun={jump?.tab === 'activity' ? jump.ref : undefined} />}

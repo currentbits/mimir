@@ -1,0 +1,107 @@
+/* Comparison tables: a Markdown table in a reply, with sorting, a shortlist, a filter and export. It keeps the plain
+   table's look (index.css .md table); the controls stay quiet until hovered or used, so a reply still reads as prose.
+   Narrow bubbles (phones, a pinned card) drop the action labels and let the filter take the row. */
+
+.cmp { container-type: inline-size; margin: 0.3em 0 0.8em; min-width: 0; }
+.md > .cmp:first-child { margin-top: 0; }
+.md > .cmp:last-child { margin-bottom: 0; }
+.cmp .cmp-scroll { margin: 0; }
+
+.cmp-sr {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+
+/* ---------------- toolbar ---------------- */
+
+.cmp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0 0 4px; min-height: 28px; }
+.cmp-grow { flex: 1; }
+.cmp-filter { position: relative; flex: 0 1 200px; min-width: 120px; display: block; }
+.cmp-filter .icon { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--text-3); pointer-events: none; }
+.cmp-filter .input { height: 28px; padding: 4px 8px 4px 28px; font-size: 12.5px; border-radius: 7px; }
+.cmp-count { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; padding: 0 2px; }
+
+.cmp-act.btn-sm { height: 28px; padding: 0 8px; gap: 5px; font-size: 12.5px; color: var(--text-3); }
+.cmp-act.btn-sm:hover:not(:disabled) { color: var(--text); }
+.cmp-act .icon { flex: none; }
+
+.cmp-chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; flex: none;
+  border: 0.5px solid var(--line-strong); border-radius: 99px; background: none; color: var(--text-2);
+  font-size: 12.5px; font-weight: 500; white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.cmp-chip:hover { background: var(--hover); color: var(--text); }
+.cmp-chip .cmp-star-icon { color: var(--pending); }
+.cmp-chip.on { background: var(--pending-soft); border-color: transparent; color: var(--text); }
+.cmp-n {
+  min-width: 17px; height: 17px; padding: 0 5px; border-radius: 99px; display: inline-grid; place-items: center;
+  background: var(--selected); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+
+/* ---------------- headers ---------------- */
+
+.md .cmp th { padding: 0; }
+.md .cmp th.cmp-pick, .md .cmp td.cmp-pick { width: 1px; padding: 0 4px 0 0; vertical-align: middle; }
+.cmp-sort {
+  display: inline-flex; align-items: center; gap: 5px; width: 100%; margin: 0; padding: 4px 14px 4px 0;
+  border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: inherit; cursor: pointer;
+  border-radius: 4px; transition: color 120ms ease;
+}
+.cmp-sort > span { min-width: 0; }
+.cmp-sort:hover, .cmp-sort.on { color: var(--text); }
+.cmp-sort:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.md .cmp th.num .cmp-sort { flex-direction: row-reverse; justify-content: flex-start; }
+
+.cmp-glyph { flex: none; color: var(--text-3); opacity: 0.35; transition: opacity 120ms ease, color 120ms ease; }
+.cmp-sort:hover .cmp-glyph, .cmp-sort:focus-visible .cmp-glyph { opacity: 0.8; }
+.cmp-glyph.asc, .cmp-glyph.desc { opacity: 1; color: var(--accent); }
+
+/* Numbers line up on their digits, so prices compare at a glance. */
+.md .cmp td.num, .md .cmp th.num { text-align: right; }
+
+/* ---------------- rows ---------------- */
+
+.cmp tbody tr { transition: background-color 160ms ease; }
+.cmp tbody tr:hover { background: var(--hover); }
+.cmp tbody tr.picked { background: var(--pending-soft); }
+
+.cmp-star {
+  display: inline-grid; place-items: center; width: 26px; height: 26px; margin: 0 0 0 -4px; padding: 0;
+  border: 0; border-radius: 6px; background: none; color: var(--text-3); cursor: pointer;
+  opacity: 0.45; transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+tr:hover .cmp-star, .cmp-star:focus-visible, .cmp-star[aria-pressed="true"] { opacity: 1; }
+.cmp-star:hover { background: var(--hover); color: var(--pending); }
+.cmp-star[aria-pressed="true"] { color: var(--pending); }
+.cmp-star:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+/* Touch has no hover: stars stay visible enough to find. */
+@media (hover: none) { .cmp-star { opacity: 0.7; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .cmp-star[aria-pressed="true"] .cmp-star-icon { animation: cmp-pop 260ms cubic-bezier(.3, 1.6, .5, 1); }
+  @keyframes cmp-pop { 0% { transform: scale(0.6); } 100% { transform: scale(1); } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cmp tbody tr, .cmp-star, .cmp-chip, .cmp-glyph, .cmp-sort { transition: none; }
+}
+
+.md .cmp td.cmp-empty { padding: 10px 0; color: var(--text-3); text-align: left; }
+.cmp-link {
+  border: 0; padding: 0; background: none; color: var(--accent); font: inherit; cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px; text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.cmp-link:hover { text-decoration-color: currentColor; }
+
+/* ---------------- narrow ---------------- */
+
+@container (max-width: 380px) {
+  .cmp-act-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .cmp-act.btn-sm { width: 28px; padding: 0; justify-content: center; }
+  .cmp-filter { flex: 1 1 100%; order: 10; }
+}
+
+@media (forced-colors: active) {
+  .cmp tbody tr.picked { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .cmp-glyph.asc, .cmp-glyph.desc { color: Highlight; }
+}

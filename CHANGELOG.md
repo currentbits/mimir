@@ -4,6 +4,13 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Personalization and integrations
+- **About you** groups preferences, people, facts and commitments. Search by date and inspect why a memory matched.
+- **Compare results** by sorting a table, filtering rows and starring a shortlist. Copy or save visible rows as CSV.
+- **Connect accounts** with Google sign-in for Gmail and separate read-only Google Calendar and Outlook sign-ins.
+- **Install Mimir on your phone** and opt in to private approval alerts from your server.
+- **Preview your first task** and rehearse it with sample data before choosing whether to start it.
+
 ### Tasks and projects
 - **Keep commitments in Tasks.** Save a reply, meeting promise or email as a task. Add steps and dependencies,
   reschedule work and see approaching deadlines on Today. Use `/tasks` in a paired private chat.

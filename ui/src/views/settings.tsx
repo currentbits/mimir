@@ -8,6 +8,8 @@ import { useLoad, Bots, SECRETS_AT, LOCAL } from '../shared'
 import type { Bot, ComputerStatus, Chat, Account, ToolServer, Grant, Preview } from '../types'
 import { DIRECTORY, type Listed } from '../directory'
 import { UsageForecast } from './forecast'
+import { CloudCalendar } from './cloud-calendar'
+import { WebPush, webPushSignOut } from './web-push'
 import './forms.css'
 
 type VaultEntry = { name: string; domains: string[]; bot?: number; totp?: boolean }
@@ -18,7 +20,9 @@ export type Rule = { tool: string; description: string; action: 'always' | 'allo
 const SETTING_WORDS: Record<string, string> = {
   'AI keys': 'api key token openai openrouter xai grok anthropic model provider chatgpt sign in plan',
   'Email': 'mail imap smtp gmail icloud fastmail inbox app password send draft',
-  'Calendar': 'caldav icloud fastmail nextcloud events schedule',
+  'Calendar': 'caldav icloud fastmail nextcloud events schedule google outlook microsoft',
+  'Read your calendar': 'google outlook microsoft 365 events schedule sign in',
+  'Browser notifications': 'web push approvals install mobile iphone android home screen',
   'Web search': 'brave searxng google internet search engine x twitter tweets posts bearer token',
   'Scanned PDFs': 'ocr scan local model ollama dots.ocr vision photos pages private',
   'Daily digest': 'quiet hours notifications summary weekly review do not disturb',
@@ -154,6 +158,7 @@ export function SettingsView({ onComputer, find = '' }: { onComputer: () => void
         {inDesktop && !remoteServer() && <AppSettings />}
         {inDesktop && <UpdateSettings />}
         <DigestSettings />
+        {!inDesktop && <WebPush />}
         <MainBotSettings />
         <LimitsSettings />
         <MoreSettings section="general" names={['Decisions', 'Language']}>
@@ -170,6 +175,7 @@ export function SettingsView({ onComputer, find = '' }: { onComputer: () => void
         </div>
         <div className="set-cat" data-cat="accounts">
         <EmailSettings />
+        <CloudCalendar />
         <CalendarSettings />
         <KnowMeSettings />
         <MoreSettings section="account" names={['Memory folder']}>
@@ -672,26 +678,31 @@ function ApiKeySettings() {
   )
 }
 
-type Mailbox = { user: string; host: string; smtp: string; smtp_port: number; outlook: boolean }
+type Mailbox = { user: string; host: string; smtp: string; smtp_port: number; outlook: boolean; gmail?: boolean }
+type MailSettings = { accounts: Mailbox[]; outlook_client_id: string; outlook_tenant: string; gmail_client_id?: string; gmail_client_secret_saved?: boolean }
 
-/** Your mailboxes for the bots (email_search, email_read, drafts, sending): IMAP with an app password, or Outlook with
- *  Microsoft's sign-in through your own app. Saving signs in once. */
+/** Your mailboxes for the bots (email_search, email_read, drafts, sending): IMAP with an app password, or Outlook / Gmail
+ *  with Microsoft's / Google's sign-in through your own app. Saving signs in once. */
 function EmailSettings() {
-  const st = useLoad(() => invoke<{ accounts: Mailbox[]; outlook_client_id: string; outlook_tenant: string }>('email_accounts'), [])
+  const st = useLoad(() => invoke<MailSettings>('email_accounts'), [])
   const tasks = useLoad(() => invoke<boolean>('email_tasks', {}), [])
   const disclose = useLoad(() => invoke<string>('email_disclose', {}), [])
   const [line, setLine] = useState<string | null>(null)
   const setDisclose = (l: string) => invoke('email_disclose', { line: l }).then(() => { setLine(null); return disclose.reload() }, e => setErr(String(e)))
   const empty = { host: '', port: '993', user: '', password: '', smtp: '', smtpPort: '' }
   const [d, setD] = useState(empty)
-  const [adding, setAdding] = useState<'password' | 'outlook' | null>(null)
+  const [adding, setAdding] = useState<'password' | 'outlook' | 'gmail' | null>(null)
   const [ms, setMs] = useState<{ clientId: string; tenant: string } | null>(null)
+  const [google, setGoogle] = useState<{ clientId: string; secret: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const list = st.data?.accounts ?? []
   const app = ms ?? { clientId: st.data?.outlook_client_id ?? '', tenant: st.data?.outlook_tenant ?? '' }
-  const added = (r: { user: string; messages: number }) => { setMsg(`${r.user} signed in · ${r.messages} messages in the inbox`); setAdding(null); setErr(null); return st.reload() }
+  const gApp = google ?? { clientId: st.data?.gmail_client_id ?? '', secret: '' }
+  // The kept secret is for the kept app only: a different client ID needs its own.
+  const gSecretKept = !!st.data?.gmail_client_secret_saved && gApp.clientId.trim() === (st.data?.gmail_client_id ?? '')
+  const added = (r: { user: string; messages: number }) => { setMsg(`${r.user} signed in · ${r.messages} messages in the inbox`); setAdding(null); setGoogle(null); setErr(null); return st.reload() }
   const save = () => {
     setBusy(true); setErr(null)
     invoke<{ user: string; messages: number }>('email_account_save', { host: d.host.trim(), port: Number(d.port) || 993, user: d.user.trim(), password: d.password, smtpHost: d.smtp.trim(), smtpPort: Number(d.smtpPort) || undefined })
@@ -705,7 +716,7 @@ function EmailSettings() {
     <Group title="Email" note={err ? <span className="error">{err}</span> : `Lets your bots search and read your email in a chat with you, never in a group, write drafts, and send an email when you approve it (every one asks you, at most 20 a day). Nothing is marked read, moved or deleted. Emails count as outside content. Passwords and sign-ins are stored in ${SECRETS_AT}.`}>
       {list.map(m => (
         <Row key={m.user} icon={<Icon name="inbox" size={15} />} title={m.user}
-          desc={m.outlook ? 'Outlook · signed in with Microsoft' : `Read through ${m.host}${m.smtp ? ` · sent through ${m.smtp}${m.smtp_port && m.smtp_port !== 465 ? `:${m.smtp_port}` : ''}` : ''}`}>
+          desc={m.gmail ? 'Gmail · signed in with Google' : m.outlook ? 'Outlook · signed in with Microsoft' : `Read through ${m.host}${m.smtp ? ` · sent through ${m.smtp}${m.smtp_port && m.smtp_port !== 465 ? `:${m.smtp_port}` : ''}` : ''}`}>
           <button className="btn btn-sm btn-ghost btn-danger" onClick={() => remove(m.user)}>Remove</button>
         </Row>
       ))}
@@ -727,7 +738,7 @@ function EmailSettings() {
       )}
       {mode && (
         <div className="row-block">
-          <Segmented<'password' | 'outlook'> label="How it signs in" size="sm" value={mode} onChange={setAdding} options={[{ id: 'password', label: 'App password' }, { id: 'outlook', label: 'Outlook / Microsoft 365' }]} />
+          <Segmented<'password' | 'outlook' | 'gmail'> label="How it signs in" size="sm" value={mode} onChange={setAdding} options={[{ id: 'password', label: 'App password' }, { id: 'gmail', label: 'Gmail (Google sign-in)' }, { id: 'outlook', label: 'Outlook / Microsoft 365' }]} />
         </div>
       )}
       {mode === 'password' && (
@@ -764,6 +775,21 @@ function EmailSettings() {
           <span className="hint">Microsoft turned off app passwords for mail, so Mimir signs in through an app you register once (free): in the <a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" onClick={openLink}>Azure portal</a>, App registrations → New registration, any account type, redirect <b>Public client/native</b> <code>http://localhost</code>. Paste its Application (client) ID here. <a href="https://github.com/currentbits/mimir/blob/master/docs/connect.md#outlook" onClick={openLink}>Step by step</a></span>
         </div>
       )}
+      {mode === 'gmail' && (
+        <div className="row-block">
+          <div className="editor" style={{ margin: 0 }}>
+            <div className="er">
+              <input className="input mono" placeholder="Client ID (…apps.googleusercontent.com)" aria-label="Google client ID" autoComplete="off" value={gApp.clientId} onChange={e => setGoogle({ ...gApp, clientId: e.target.value })} />
+              <input className="input mono" style={{ width: 200 }} type="password" placeholder={gSecretKept ? 'Client secret (kept)' : 'Client secret'} aria-label="Google client secret" title={gSecretKept ? 'Kept from your last sign-in; paste a new one to replace it' : undefined} autoComplete="off" value={gApp.secret} onChange={e => setGoogle({ ...gApp, secret: e.target.value })} />
+              <SignInBrowser<{ user: string; messages: number }> label="Sign in with Google" what="Gmail" disabled={!gApp.clientId.trim() || (!gApp.secret.trim() && !gSecretKept)}
+                start={() => invoke('gmail_sign_in', { clientId: gApp.clientId.trim(), clientSecret: gApp.secret.trim() || undefined })}
+                wait="gmail_sign_in_wait" paste="gmail_sign_in_paste" onDone={added} />
+              {list.length > 0 && <button type="button" className="btn btn-ghost" onClick={() => setAdding(null)}>Cancel</button>}
+            </div>
+          </div>
+          <span className="hint">Instead of an app password, Mimir can sign in to Gmail through a Google app you make once (free): in the <a href="https://console.cloud.google.com/auth/clients" onClick={openLink}>Google Cloud console</a>, set up the Google Auth Platform (External; add yourself as a test user, or publish it so the sign-in doesn’t end after 7 days), add the scope <code>https://mail.google.com/</code>, then Clients → Create client → <b>Desktop app</b>. Paste its client ID and secret here. Google asks for full mail access because IMAP needs it; your bots still only read, and every email they send asks you first. <a href="https://github.com/currentbits/mimir/blob/master/docs/connect.md#gmail" onClick={openLink}>Step by step</a></span>
+        </div>
+      )}
     </Group>
   )
 }
@@ -785,7 +811,7 @@ function CalendarSettings() {
   }
   const connected = !!s?.name
   return (
-    <Group title="Calendar" note={err ? <span className="error">{err}</span> : 'Lets your bots add events to your calendar in a chat with you: each one asks first, showing when, what and where (“Always” works here). Bots read your calendar from its link in Meetings. Google Calendar needs Google’s own sign-in for this, so bots give you add-to-calendar links there instead.'}>
+    <Group title="Calendar" note={err ? <span className="error">{err}</span> : 'Lets your bots add events to your calendar in a chat with you: each one asks first, showing when, what and where (“Always” works here). To read events, connect a calendar above or add an iCal link in Meetings. Google and Outlook sign-ins here are read-only.'}>
       {connected ? (
         <Row icon={<Icon name="clock" size={15} />} title={`Adds events to ${s!.name}`} desc={`${s!.user}${s!.server ? ` · ${s!.server}` : ''}`}>
           {cals
@@ -821,7 +847,7 @@ function KnowMeSettings() {
   return (
     <Group title="Get to know me" note={state.err ? <span className="error">{state.err}</span> : 'Once, and read-only: a bot looks at who wrote to you this month and what’s on your calendar (senders, subjects and events, never what an email says) and suggests what to remember. Nothing is kept until you accept it in Memory, and what you accept stays marked as found, not told.'}>
       <Row icon={<Icon name="memory" size={15} />} title={state.found !== undefined ? (state.found ? `Found ${state.found} thing${state.found === 1 ? '' : 's'} to suggest` : 'Nothing worth suggesting') : 'Let your bots get to know you'}
-        desc={state.found !== undefined ? (state.found ? 'Accept or dismiss each in Memory (built-in chat).' : 'Tell a bot about yourself instead.') : 'Uses your connected email and calendar link'}>
+        desc={state.found !== undefined ? (state.found ? 'Accept or dismiss each in Memory (built-in chat).' : 'Tell a bot about yourself instead.') : 'Uses your connected email and calendar'}>
         {state.found === undefined && <button className="btn btn-sm" disabled={state.busy} onClick={go}>{state.busy ? 'Looking…' : 'Get to know me'}</button>}
       </Row>
     </Group>
@@ -1327,7 +1353,7 @@ function ServerSettings() {
   if (!inDesktop) return (
     <Group title="This server">
       <Row icon={<Icon name="server" size={15} />} title="Signed in" desc="Your bots and memory live on this server.">
-        <button type="button" className="btn btn-sm" onClick={() => { setWebToken(null); location.reload() }}><Icon name="logout" size={13} />Sign out</button>
+        <button type="button" className="btn btn-sm" onClick={async () => { await webPushSignOut(); setWebToken(null); location.reload() }}><Icon name="logout" size={13} />Sign out</button>
       </Row>
       <ServerUpdates />
     </Group>

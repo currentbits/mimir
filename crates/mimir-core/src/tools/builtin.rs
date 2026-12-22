@@ -234,8 +234,8 @@ pub(super) fn calendar_links(title: &str, start: &str, minutes: i64, location: &
 /// A routine timed off the calendar needs one linked; one started by mail, a mailbox. A webhook's secret is the
 /// person's to hand out, so they make those in the app.
 pub(super) fn calendar_linked(ctx: &ToolCtx, cron: &str) -> Result<()> {
-    if crate::calendar::trigger(cron)?.is_some() && crate::host::secret_get(crate::calendar::SECRET).is_none() {
-        bail!("no calendar is linked yet: the person adds its link in Mimir's Meetings → Calendar first");
+    if crate::calendar::trigger(cron)?.is_some() && !crate::calendar::linked() {
+        bail!("no calendar is linked yet: the person signs in to Outlook or Google Calendar in Mimir's Settings → Calendar, or adds its link in Meetings → Calendar, first");
     }
     if crate::events::is_hook(cron) {
         bail!("only the person can set up a webhook, in Mimir's Routines tab (When called)");

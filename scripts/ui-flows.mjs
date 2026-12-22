@@ -29,6 +29,57 @@ const tab = name => name === 'Chat' ? p.locator('.sheet-close')
 const say = async text => { const box = p.locator('textarea').first(); await box.fill(text); await box.press('Enter') }
 const until = async (fn, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await p.waitForTimeout(300) } return false }
 
+// A separate first visit, with simulated connection and sample responses. Previewing a task
+// must not save a bot or start a conversation. Use a phone viewport for the longest step.
+{
+  const fresh = await b.newPage({ viewport: { width: 375, height: 720 } })
+  fresh.on('pageerror', e => errs.push('onboarding: ' + e.message))
+  await fresh.addInitScript(() => localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'))
+  const sampleTable = ['| Device | Price |', '| --- | --- |', '| Air | $100 |', '| Mini | $9 |',
+    '| Large | $40 |', '| Ultra | $900 |', '| Classic | $25 |', '| =Test | $12 |'].join('\n')
+  const writes = []
+  await fresh.route('**/api/*', route => {
+    const cmd = route.request().url().split('/').pop()
+    if (cmd === 'info') return route.fulfill({ json: { onboarded: false } })
+    if (cmd === 'accounts') return route.fulfill({ json: { claude: { installed: true, signed_in: true } } })
+    if (cmd === 'test_account') return route.fulfill({ json: { seconds: 1 } })
+    if (cmd === 'sample_result') return route.fulfill({ json: sampleTable })
+    if (['send_local', 'save_bot', 'onboarding_done', 'skill_add'].includes(cmd)) {
+      writes.push(cmd)
+      return route.fulfill({ json: true })
+    }
+    return route.continue()
+  })
+  await fresh.goto(SERVER)
+  const button = name => fresh.getByRole('button', { name, exact: true })
+  await button('Test connection').click()
+  await button('Continue').click()
+  await button('Example and permissions: Keeping up with email').click()
+  check('outcome preview opens on a phone', await fresh.locator('#ob-peek-inbox').isVisible()
+    && await fresh.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await fresh.locator('.ob-goal-pick').filter({ hasText: 'Looking things up' }).click()
+  await fresh.locator('.ob-goal-pick').filter({ hasText: 'Remembering my to-dos' }).click()
+  await button('Continue').click()
+  await button('Continue').click()
+  const consent = fresh.locator('.ob-consent input')
+  check('first task is opt-in', !(await consent.isChecked()))
+  await consent.check()
+  await fresh.getByRole('radiogroup', { name: 'First task' }).getByRole('radio').last().click()
+  check('selecting another prompt clears consent', !(await consent.isChecked()))
+  await button('Rehearse on a made-up day').click()
+  await fresh.locator('.cmp-sort').filter({ hasText: 'Price' }).click()
+  const rows = fresh.locator('.cmp-scroll tbody tr')
+  check('comparison prices sort numerically', (await rows.first().innerText()).includes('Mini'))
+  await fresh.getByLabel('Filter rows').fill('Ultra')
+  check('comparison filter narrows the rows', await rows.count() === 1 && (await rows.first().innerText()).includes('Ultra'))
+  await fresh.locator('.cmp-star').click()
+  await fresh.getByLabel('Filter rows').fill('')
+  await fresh.locator('.cmp-chip').click()
+  check('shortlist follows the item through filtering', await rows.count() === 1 && (await rows.first().innerText()).includes('Ultra'))
+  check('rehearsing leaves accounts and chats alone', !writes.length && await fresh.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await fresh.close()
+}
+
 const next = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Check the itinerary', at: Math.floor(Date.now() / 1000) + 3600, cron: '' })
 const packing = await api('task_save', { task: { title: 'Pack the suitcase', steps: [{ text: 'Clothes', done: true }, { text: 'Charger' }] } })
 const runCount = async () => (await api('runs', { chat_id: 0 })).map(r => r.id).join(',')
@@ -296,6 +347,17 @@ await say('REMEMBER my dentist')
 await until(async () => (await main()).includes('DONE memory_store'))
 await tab('Memory').click(); await p.waitForTimeout(1000)
 check('memory listed', await until(async () => (await main()).includes('Dr. Lee in Stellenbosch')))
+const people = p.locator('.ay-people')
+await people.locator('.ay-person').filter({ hasText: 'Dentist' }).click()
+await people.locator('.ay-row').filter({ hasText: 'Dentist' }).click()
+check('the person card opens the editable source', await people.getByLabel('Correct Dentist').isVisible())
+const memorySearch = p.getByRole('searchbox', { name: 'Search memory' })
+await memorySearch.fill('dentist today')
+const matches = p.getByRole('region', { name: 'Search results' })
+check('memory explains the date and text match', await until(async () => (await matches.locator('.mem-why').allTextContents()).some(t => t.includes('Saved') && /the label/i.test(t))))
+await memorySearch.fill('dentist yesterday')
+check('the same memory is outside yesterday', await matches.getByLabel('Correct Dentist').count() === 0)
+await memorySearch.fill('')
 const forgetBtn = p.getByRole('button', { name: /^Forget Dentist$/ }).first()
 check('Forget button there', (await forgetBtn.count()) > 0)
 if (await forgetBtn.count()) { await forgetBtn.click(); await p.waitForTimeout(400); if (await p.locator('.ask-box').count()) await p.locator('.ask-box button.btn-primary, .ask-box button.btn-danger-solid').click(); await p.waitForTimeout(800) }
@@ -419,6 +481,36 @@ execFileSync('sqlite3', [db, `INSERT INTO settings(key,value) VALUES ('email_acc
 await api('target_rules', { rules: [{ kind: 'email', pattern: '!acme.com', action: 'deny' }] })
 await p.getByRole('button', { name: 'Settings', exact: true }).click()
 const settingsSearch = p.getByLabel('Search settings')
+await settingsSearch.fill('Browser notifications')
+const notificationSwitch = p.getByRole('switch', { name: 'Notify me about approvals' })
+// Headless Chromium can deny notifications even after grantPermissions. Simulate both permission
+// states and trigger the same refresh as returning from the browser's site settings.
+const permission = value => p.evaluate(v => {
+  if (v) {
+    if (!('originalPermission' in window)) window.originalPermission = Object.getOwnPropertyDescriptor(Notification, 'permission')
+    Object.defineProperty(Notification, 'permission', { value: v, configurable: true })
+  } else {
+    if (window.originalPermission) Object.defineProperty(Notification, 'permission', window.originalPermission)
+    else delete Notification.permission
+    delete window.originalPermission
+  }
+  document.dispatchEvent(new Event('visibilitychange'))
+}, value)
+await notificationSwitch.waitFor()
+await permission('denied')
+check('blocked notifications explain how to enable them', await until(() => p.getByText(/^Notifications are blocked for this site/).isVisible())
+  && await notificationSwitch.isDisabled() && !await notificationSwitch.isChecked())
+await permission('granted')
+check('approval notifications start off', await until(() => p.getByText('Off for this browser.', { exact: true }).isVisible())
+  && await notificationSwitch.isEnabled() && !await notificationSwitch.isChecked() && !(await api('web_push_status')).subscribed)
+check('the app can install its notification worker', await p.evaluate(async () => {
+  const reg = await navigator.serviceWorker.register('/sw.js')
+  const ready = await navigator.serviceWorker.ready
+  const ok = ready.active?.scriptURL.endsWith('/sw.js') && !(await reg.pushManager.getSubscription())
+  await reg.unregister()
+  return ok
+}))
+await permission(null)
 await settingsSearch.fill('Usage forecast')
 await byTest('forecast-projected').waitFor()
 check('the usage forecast covers two weeks', await byTest('forecast-history').locator('li').count() === 14)

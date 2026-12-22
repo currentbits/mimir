@@ -40,6 +40,10 @@ pub struct UsedMemory {
     pub kind: String,
     pub title: String,
     pub body: String,
+    pub created_at: i64,
+    pub origin: String,
+    pub for_bot: i64,
+    pub tainted: bool,
     /// "active", or "superseded"/"forgotten" since the reply.
     pub status: &'static str,
 }

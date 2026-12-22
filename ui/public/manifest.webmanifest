@@ -1,12 +1,18 @@
 {
+  "id": "/",
   "name": "Mimir",
   "short_name": "Mimir",
+  "description": "Your bots, their work, and what needs your OK.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#FBFBFA",
   "theme_color": "#FBFBFA",
   "icons": [
-    { "src": "/logo.png", "type": "image/png", "sizes": "256x256", "purpose": "any" }
+    { "src": "/icon-192.png", "type": "image/png", "sizes": "192x192", "purpose": "any" },
+    { "src": "/logo.png", "type": "image/png", "sizes": "256x256", "purpose": "any" },
+    { "src": "/icon-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any" },
+    { "src": "/icon-maskable-512.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable" }
   ]
 }

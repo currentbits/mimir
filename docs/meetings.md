@@ -106,7 +106,7 @@ name (sound modules like echo cancellation don't count). After 20 seconds you ge
 
 ## Calendar
 
-Paste your calendar's **private iCal link** in Meetings → Calendar:
+You can [connect Google Calendar or Outlook](connect.md#calendar) in Settings. Alternatively, paste your calendar's **private iCal link** in Meetings → Calendar.
 
 - **Google Calendar**: Settings → your calendar → *Integrate calendar* → **Secret address in iCal format**.
 - **Outlook / Microsoft 365**: Settings → Calendar → Shared calendars → *Publish a calendar* → the ICS link.

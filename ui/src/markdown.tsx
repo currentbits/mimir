@@ -4,6 +4,8 @@
 import { Icon, tell } from './ui'
 import { memo, useEffect, useState, type ReactNode } from 'react'
 import { inDesktop, invoke, localInvoke, saveDownload } from './api'
+import { ComparisonTable } from './comparison'
+import { fingerprint, interactive } from './comparison.core'
 
 type Block =
   | { kind: 'p' | 'h' | 'quote'; text: string }
@@ -123,7 +125,9 @@ export const Markdown = memo(function Markdown({ text, caret, onTick }: { text: 
           case 'code': return <pre key={i}><code>{b.text}</code>{end}</pre>
           case 'ul': return <ul key={i} className={b.items.every(t => BOX.test(t.text)) ? 'md-checks' : undefined}>{b.items.map((t, j) => <li key={j}>{item(t)}{j === b.items.length - 1 && end}</li>)}</ul>
           case 'ol': return <ol key={i}>{b.items.map((t, j) => <li key={j}>{item(t)}{j === b.items.length - 1 && end}</li>)}</ol>
-          case 'table': return (
+          // A finished table worth comparing gets sorting, a shortlist and export; one still streaming in, or a small
+          // one, stays plain. The key resets those controls whenever the table's content changes.
+          case 'table': return !end && interactive(b.rows) ? <ComparisonTable key={`${i}:${fingerprint(b.rows)}`} rows={b.rows} render={inline} /> : (
             <div key={i} className="md-table"><table>
               <thead><tr>{b.rows[0]?.map((c, j) => <th key={j}>{inline(c)}</th>)}</tr></thead>
               <tbody>{b.rows.slice(1).map((r, j) => <tr key={j}>{r.map((c, k) => <td key={k}>{inline(c)}</td>)}</tr>)}</tbody>

@@ -176,6 +176,12 @@ pub fn begin(key: &str, what: &str, authorize: &str, saved: Saved, redirect: Red
 
 /// Stop a sign-in that's still waiting: its port closes and `finish` returns "cancelled".
 pub fn cancel() {
+    // A server has no listener. Invalidate the pasted callback and release the pending client secret too.
+    FLOW.lock().unwrap().take();
+    stop_listener();
+}
+
+fn stop_listener() {
     if let Some(h) = CANCEL.lock().unwrap().take() {
         h.abort();
     }
@@ -195,8 +201,8 @@ pub async fn paste(address: &str) -> Result<Value> {
     let url = url::Url::parse(address.trim()).context("paste the whole address from your browser's address bar (it starts with http://)")?;
     let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
     let out = complete(&pairs).await;
-    if out.is_ok() {
-        cancel();
+    if out.is_ok() && pending_key().is_none() {
+        stop_listener();
     }
     out
 }
@@ -361,6 +367,18 @@ pub async fn access_token(key: &str, what: &str) -> Result<String> {
             Err(ended().context(code))
         }
     }
+}
+
+/// Which address signed in, from Google's ID token: made for this app, by Google, and an address Google verified.
+pub(crate) fn google_address(answer: &Value, client_id: &str) -> Result<String> {
+    let claims = crate::oauth::id_claims(answer["id_token"].as_str().unwrap_or(""), client_id)?;
+    if !matches!(claims["iss"].as_str(), Some("https://accounts.google.com" | "accounts.google.com")) {
+        bail!("the sign-in answer didn't come from Google; start again");
+    }
+    if claims["email_verified"] != true && claims["email_verified"] != "true" {
+        bail!("Google hasn't verified that account's address");
+    }
+    Ok(claims["email"].as_str().filter(|u| u.contains('@')).context("Google didn't say which address signed in")?.to_string())
 }
 
 /// An ID token's claims, without checking its signature: it came straight from the token endpoint over TLS, which

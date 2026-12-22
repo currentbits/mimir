@@ -4,7 +4,9 @@
 //! TLS always, except to this computer (a local bridge such as Proton Mail Bridge listens on 127.0.0.1 without it).
 //! Several mailboxes: a list in settings (`email_accounts`), passwords in the secret store per address. Outlook and
 //! Microsoft 365 sign in with Microsoft (OAuth, oauth.rs) and use XOAUTH2 for IMAP and SMTP, with an app the person
-//! registers themselves (their client ID): Microsoft turned app passwords off for mail.
+//! registers themselves (their client ID): Microsoft turned app passwords off for mail. Gmail can sign in with Google
+//! the same way, with a Desktop app the person creates in Google Cloud (its client ID and secret; the secret is kept in
+//! the secret store), instead of an app password.
 
 use anyhow::{Context, Result, bail};
 use async_imap::Session;
@@ -31,7 +33,7 @@ const OURS: &str = "@mimir.local";
 const OLD_SECRET: &str = "email_password";
 
 /// A mailbox as saved in settings; its password is in the secret store (`email_password:<address>`), or it signed in
-/// with Microsoft and its tokens are under `oauth`.
+/// with Microsoft or Google and its tokens are under `oauth`.
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Saved {
     host: String,
@@ -56,7 +58,7 @@ pub struct Account {
     /// Outgoing mail (SMTP): set in Settings, else worked out from the incoming server (smtp_guess).
     pub smtp_host: String,
     pub smtp_port: u16,
-    /// Signed in with Microsoft: the secret-store key of its tokens (XOAUTH2 instead of the password).
+    /// Signed in with Microsoft or Google: the secret-store key of its tokens (XOAUTH2 instead of the password).
     pub oauth: Option<String>,
 }
 
@@ -132,24 +134,27 @@ pub fn find(db: &crate::db::Db, user: Option<&str>) -> Result<Account> {
 /// Add a mailbox (or replace the one with the same address). Signs in once first; returns the inbox's message count.
 pub async fn add(db: &crate::db::Db, a: &Account, smtp_host: &str, smtp_port: u16) -> Result<u32> {
     let n = check(a).await?;
-    match &a.oauth {
-        None => crate::host::secret_set(&secret(&a.user), &a.pass)?,
-        // Signed in again with Microsoft: the new tokens replace the old ones.
-        Some(key) => {
-            if let Some(old) = saved(db).into_iter().find(|s| s.user.eq_ignore_ascii_case(&a.user)).and_then(|s| s.oauth).filter(|k| k != key) {
-                crate::oauth::sign_out(&old)?;
-            }
-            crate::host::secret_set(&secret(&a.user), "")?;
-        }
-    }
+    save(db, a, smtp_host, smtp_port)?;
+    Ok(n)
+}
+
+/// Keep a mailbox that signed in. The same address again replaces it: a password, or a new sign-in (Microsoft, Google,
+/// or one for the other), and whatever it used before is forgotten (old tokens signed out, an old password cleared).
+fn save(db: &crate::db::Db, a: &Account, smtp_host: &str, smtp_port: u16) -> Result<()> {
     let mut list = saved(db);
+    let old = list.iter().find(|s| s.user.eq_ignore_ascii_case(&a.user)).and_then(|s| s.oauth.clone()).filter(|k| a.oauth.as_ref() != Some(k));
+    crate::host::secret_set(&secret(&a.user), if a.oauth.is_some() { "" } else { &a.pass })?;
     let new = Saved { host: a.host.clone(), port: a.port, user: a.user.clone(), smtp_host: smtp_host.trim().into(), smtp_port, oauth: a.oauth.clone() };
     match list.iter_mut().find(|s| s.user.eq_ignore_ascii_case(&a.user)) {
         Some(s) => *s = new,
         None => list.push(new),
     }
     db.set_setting("email_accounts", &serde_json::to_string(&list)?)?;
-    Ok(n)
+    // Only once the new one is saved: a failed save leaves the old sign-in working.
+    if let Some(old) = old {
+        crate::oauth::sign_out(&old)?;
+    }
+    Ok(())
 }
 
 pub fn remove(db: &crate::db::Db, user: &str) -> Result<()> {
@@ -206,16 +211,125 @@ pub fn outlook_signing_in() -> bool {
 /// and the mailbox is saved. Returns (address, messages).
 pub async fn outlook_signed_in(db: &crate::db::Db, answer: &serde_json::Value) -> Result<(String, u32)> {
     let (key, client_id) = OUTLOOK.lock().unwrap().take().context("no Outlook sign-in in progress")?;
-    let claims = crate::oauth::id_claims(answer["id_token"].as_str().unwrap_or(""), &client_id)?;
-    let user = claims["email"].as_str().or(claims["preferred_username"].as_str()).filter(|u| u.contains('@')).context("Microsoft didn't say which address signed in")?.to_string();
-    let a = Account { host: "outlook.office365.com".into(), port: 993, user: user.clone(), pass: String::new(), smtp_host: "smtp.office365.com".into(), smtp_port: 587, oauth: Some(key.clone()) };
-    match add(db, &a, &a.smtp_host, a.smtp_port).await {
-        Ok(n) => Ok((user, n)),
-        Err(e) => {
-            let _ = crate::oauth::sign_out(&key);
-            Err(e)
-        }
+    let done = async {
+        ours(&key, None, "Outlook")?;
+        let claims = crate::oauth::id_claims(answer["id_token"].as_str().unwrap_or(""), &client_id)?;
+        let user = claims["email"].as_str().or(claims["preferred_username"].as_str()).filter(|u| u.contains('@')).context("Microsoft didn't say which address signed in")?.to_string();
+        let a = Account { host: "outlook.office365.com".into(), port: 993, user: user.clone(), pass: String::new(), smtp_host: "smtp.office365.com".into(), smtp_port: 587, oauth: Some(key.clone()) };
+        let n = add(db, &a, &a.smtp_host, a.smtp_port).await?;
+        anyhow::Ok((user, n))
+    };
+    signed_out_on_error(&key, done.await)
+}
+
+/// The tokens the sign-in just kept are under this mail sign-in's own key (and from `token_url`, when given): another
+/// sign-in that finished in its place (a tool server's, the other provider's) can't be saved as this mailbox.
+fn ours(key: &str, token_url: Option<&str>, what: &str) -> Result<crate::oauth::Saved> {
+    crate::oauth::load(key).filter(|s| token_url.is_none_or(|u| s.token_url == u)).with_context(|| format!("that sign-in wasn't {what}'s; start again"))
+}
+
+/// A mail sign-in that didn't end in a saved mailbox: its tokens aren't left in the secret store.
+fn signed_out_on_error<T>(key: &str, r: Result<T>) -> Result<T> {
+    if r.is_err() {
+        let _ = crate::oauth::sign_out(key);
     }
+    r
+}
+
+// ---------------- Gmail: Google's sign-in ----------------
+
+const GMAIL_IMAP: &str = "imap.gmail.com";
+const GMAIL_SMTP: &str = "smtp.gmail.com";
+/// IMAP and SMTP take only Gmail's full scope (Google has no narrower one for them); `openid email` say which address
+/// signed in. What a bot may do with it stays as before: reading only looks, sending asks you each time.
+const GMAIL_SCOPES: &str = "openid email https://mail.google.com/";
+const GOOGLE_AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+const GOOGLE_ISSUER: &str = "https://accounts.google.com";
+/// The Google app last signed in with: its client ID in settings, its secret in the secret store.
+const GMAIL_CLIENT_ID: &str = "gmail_client_id";
+const GMAIL_CLIENT_SECRET: &str = "gmail_client_secret";
+
+#[cfg(test)]
+static GOOGLE_TOKEN_TEST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn google_token_url() -> String {
+    #[cfg(test)]
+    if let Some(u) = GOOGLE_TOKEN_TEST.lock().unwrap().clone() {
+        return u;
+    }
+    "https://oauth2.googleapis.com/token".into()
+}
+
+/// The Gmail sign-in in progress: where its tokens go, and the app it uses (to check the ID token, and kept for next
+/// time once it worked).
+struct GmailFlow {
+    key: String,
+    client_id: String,
+    client_secret: String,
+}
+
+static GMAIL: std::sync::Mutex<Option<GmailFlow>> = std::sync::Mutex::new(None);
+
+/// The Google app last signed in with: its client ID, and whether its secret is kept (the secret itself isn't shown).
+pub fn gmail_app(db: &crate::db::Db) -> (String, bool) {
+    (db.setting(GMAIL_CLIENT_ID).ok().flatten().unwrap_or_default(), crate::host::secret_get(GMAIL_CLIENT_SECRET).is_some_and(|s| !s.is_empty()))
+}
+
+/// Begin signing in to Gmail with the person's own Google app (a Desktop app's client ID and secret). No secret given:
+/// the kept one, if it's the same app. Returns the address to open.
+pub async fn gmail_sign_in(db: &crate::db::Db, client_id: &str, client_secret: &str, listen: bool) -> Result<String> {
+    let client_id = client_id.trim();
+    let ok = |s: &str, extra: &str| !s.is_empty() && s.len() < 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
+    if !ok(client_id, "-._") || !client_id.ends_with(".apps.googleusercontent.com") {
+        bail!("the client ID is the one Google Cloud shows for your Desktop app, ending in .apps.googleusercontent.com");
+    }
+    let secret = match client_secret.trim() {
+        "" if gmail_app(db).0 == client_id => crate::host::secret_get(GMAIL_CLIENT_SECRET).unwrap_or_default(),
+        given => given.to_string(),
+    };
+    if secret.is_empty() {
+        bail!("paste the client secret too (Google Cloud shows it next to the client ID)");
+    }
+    if !ok(&secret, "-_") {
+        bail!("that doesn't look like a client secret (it's like GOCSPX-…)");
+    }
+    // A Desktop app may come back to any port on 127.0.0.1.
+    let redirect = crate::oauth::redirect(listen, false, "127.0.0.1", "").await?;
+    let key = format!("oauth:mail:{}", crate::random_hex(8)?);
+    // The scope goes on the address only: refreshing doesn't name it again. Offline and consent: Google gives a
+    // refresh token every time, not only the first time this app is allowed.
+    let saved = crate::oauth::Saved { token_url: google_token_url(), client_id: client_id.into(), client_secret: Some(secret.clone()), ..Default::default() };
+    let extra = [("scope", GMAIL_SCOPES), ("access_type", "offline"), ("prompt", "consent select_account")];
+    let url = crate::oauth::begin(&key, "Gmail", GOOGLE_AUTHORIZE, saved, redirect, &extra, Some((GOOGLE_ISSUER.into(), false)))?;
+    *GMAIL.lock().unwrap() = Some(GmailFlow { key, client_id: client_id.into(), client_secret: secret });
+    Ok(url)
+}
+
+/// The sign-in in progress is Gmail's (not Outlook's or a tool server's).
+pub fn gmail_signing_in() -> bool {
+    GMAIL.lock().unwrap().as_ref().is_some_and(|f| crate::oauth::pending_key().as_deref() == Some(&f.key))
+}
+
+/// After Google's sign-in (the token endpoint's answer): the address, a first look at the inbox, and the mailbox is
+/// saved (replacing one with the same address); the app is kept for next time. Returns (address, messages).
+pub async fn gmail_signed_in(db: &crate::db::Db, answer: &serde_json::Value) -> Result<(String, u32)> {
+    let f = GMAIL.lock().unwrap().take().context("no Gmail sign-in in progress")?;
+    let a = signed_out_on_error(&f.key, gmail_account(db, &f, answer))?;
+    let n = signed_out_on_error(&f.key, add(db, &a, GMAIL_SMTP, 465).await)?;
+    Ok((a.user, n))
+}
+
+/// The mailbox a finished Gmail sign-in is for (checked, not yet saved), and the app it used kept.
+fn gmail_account(db: &crate::db::Db, f: &GmailFlow, answer: &serde_json::Value) -> Result<Account> {
+    let kept = ours(&f.key, Some(&google_token_url()), "Gmail")?;
+    if kept.refresh.is_empty() {
+        bail!("Google didn't give a lasting sign-in; try again (or remove the app's access at myaccount.google.com/permissions first)");
+    }
+    let user = crate::oauth::google_address(answer, &f.client_id)?;
+    // Google took this app: it's the one to offer next time.
+    db.set_setting(GMAIL_CLIENT_ID, &f.client_id)?;
+    crate::host::secret_set(GMAIL_CLIENT_SECRET, &f.client_secret)?;
+    Ok(Account { host: GMAIL_IMAP.into(), port: 993, user, pass: String::new(), smtp_host: GMAIL_SMTP.into(), smtp_port: 465, oauth: Some(f.key.clone()) })
 }
 
 impl Account {
@@ -228,11 +342,16 @@ impl Account {
         Account { smtp_host: smtp_guess(host), smtp_port: 465, host: host.trim().into(), port, user: user.trim().into(), pass: pass.into(), oauth: None }
     }
 
-    /// The access token of a mailbox signed in with Microsoft.
+    /// Who it signed in with: "Gmail" (Google) or "Outlook" (Microsoft); None for an app password.
+    pub fn signed_in_with(&self) -> Option<&'static str> {
+        self.oauth.as_ref().map(|_| if self.host.eq_ignore_ascii_case(GMAIL_IMAP) { "Gmail" } else { "Outlook" })
+    }
+
+    /// The access token of a mailbox signed in with Microsoft or Google (refreshed when it's about to run out).
     async fn token(&self) -> Result<Option<String>> {
-        match &self.oauth {
-            Some(k) => Ok(Some(crate::oauth::access_token(k, &format!("Outlook ({})", self.user)).await?)),
-            None => Ok(None),
+        match (&self.oauth, self.signed_in_with()) {
+            (Some(k), Some(what)) => Ok(Some(crate::oauth::access_token(k, &format!("{what} ({})", self.user)).await?)),
+            _ => Ok(None),
         }
     }
 }
@@ -269,7 +388,13 @@ async fn session(a: &Account) -> Result<Session<Stream>> {
         Some(t) => tokio::time::timeout(wait, client.authenticate("XOAUTH2", Xoauth2(Some(format!("user={}\x01auth=Bearer {t}\x01\x01", a.user)))))
             .await
             .context("the mail server didn't answer the sign-in")?
-            .map_err(|(e, _)| anyhow::anyhow!("Outlook didn't take the sign-in for {} ({e}); sign in again in Settings → Email", a.user))?,
+            .map_err(|(e, _)| {
+                // Refused (revoked early): the next try refreshes instead of offering the same token.
+                if let Some(k) = &a.oauth {
+                    crate::oauth::forget_access(k);
+                }
+                anyhow::anyhow!("{} didn't take the sign-in for {} ({e}); sign in again in Settings → Email", a.signed_in_with().unwrap_or("The mail server"), a.user)
+            })?,
         None => tokio::time::timeout(wait, client.login(&a.user, &a.pass))
             .await
             .context("the mail server didn't answer the login")?
@@ -880,6 +1005,170 @@ mod tests {
         assert!(format!("{:#}", super::check(&a).await.unwrap_err()).contains("sign in again"));
         super::remove(&db, "me@outlook.com").unwrap();
         assert!(super::accounts(&db).is_empty() && crate::oauth::load("oauth:mail:t").is_none());
+    }
+
+    /// A token endpoint answering each POST with the next of `answers`; the bodies it was sent are kept.
+    async fn token_server(answers: Vec<String>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}/token", l.local_addr().unwrap().port());
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let seen = bodies.clone();
+        tokio::spawn(async move {
+            for a in answers {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut buf = vec![];
+                // The headers, then as much body as they say.
+                loop {
+                    let mut b = [0u8; 4096];
+                    let n = s.read(&mut b).await.unwrap();
+                    buf.extend_from_slice(&b[..n]);
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                        if body.len() >= len || n == 0 {
+                            seen.lock().unwrap().push(body.to_string());
+                            break;
+                        }
+                    }
+                }
+                let msg = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{a}", a.len());
+                s.write_all(msg.as_bytes()).await.unwrap();
+            }
+        });
+        (url, bodies)
+    }
+
+    fn id_token(claims: serde_json::Value) -> String {
+        use base64::Engine;
+        format!("e30.{}.sig", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string()))
+    }
+
+    fn mail_db(name: &str) -> crate::db::Db {
+        let p = std::env::temp_dir().join(format!("mimir-{name}-{}-{}.db", std::process::id(), crate::random_hex(4).unwrap()));
+        let db = crate::db::Db::open(&p).unwrap();
+        crate::host::install_secrets(std::sync::Arc::new(crate::host::DbSecrets(db.clone())));
+        db
+    }
+
+    const GID: &str = "123-abc.apps.googleusercontent.com";
+
+    /// Gmail signs in with Google's fixed endpoints and the person's Desktop app: the address asks for a lasting mail
+    /// sign-in, the secret never goes in it, only Gmail's own sign-in can finish as Gmail, the token is refreshed with
+    /// the secret (and no scope), and signing in again (or with a password) replaces the old sign-in.
+    #[tokio::test]
+    async fn gmail_signs_in_refreshes_and_replaces() {
+        let _one = crate::oauth::SERIAL.lock().await;
+        let db = mail_db("gmail");
+        let me = format!("me{}@gmail.com", crate::random_hex(3).unwrap());
+        let id = |email: &str| id_token(serde_json::json!({"aud": GID, "iss": "https://accounts.google.com", "exp": chrono::Utc::now().timestamp() + 600, "email": email, "email_verified": true}));
+        let first = format!(r#"{{"access_token":"g1","refresh_token":"r1","expires_in":3599,"id_token":"{}"}}"#, id(&me));
+        let again = format!(r#"{{"access_token":"g3","refresh_token":"r2","expires_in":3599,"id_token":"{}"}}"#, id(&me));
+        let (token_url, bodies) = token_server(vec![first, r#"{"access_token":"g2","expires_in":3599}"#.into(), again]).await;
+        *super::GOOGLE_TOKEN_TEST.lock().unwrap() = Some(token_url);
+
+        assert!(super::gmail_sign_in(&db, "3f2c-not-google", "GOCSPX-x", false).await.is_err(), "not a Google client ID");
+        assert!(super::gmail_sign_in(&db, GID, "", false).await.is_err(), "no secret yet");
+        assert!(super::gmail_sign_in(&db, GID, "GOCSPX-a b", false).await.is_err());
+        let start = |secret: &'static str| super::gmail_sign_in(&db, GID, secret, false);
+        let url = url::Url::parse(&start("GOCSPX-sec_1").await.unwrap()).unwrap();
+        let q: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+        assert_eq!((url.host_str(), url.path()), (Some("accounts.google.com"), "/o/oauth2/v2/auth"));
+        assert_eq!((q["client_id"].as_str(), q["scope"].as_str(), q["access_type"].as_str(), q["code_challenge_method"].as_str()), (GID, super::GMAIL_SCOPES, "offline", "S256"));
+        assert!(q["prompt"].contains("consent") && q["redirect_uri"].starts_with("http://127.0.0.1:"), "{q:?}");
+        assert!(!url.as_str().contains("GOCSPX"), "the secret stays out of the address");
+        assert!(super::gmail_signing_in() && !super::outlook_signing_in());
+
+        // Outlook's sign-in started since: Gmail's can't finish, and Outlook's isn't taken for Gmail's.
+        super::outlook_sign_in("3f2c0000-1111", "", false).await.unwrap();
+        assert!(!super::gmail_signing_in() && super::outlook_signing_in());
+        let url = url::Url::parse(&start("GOCSPX-sec_1").await.unwrap()).unwrap();
+        assert!(super::gmail_signing_in() && !super::outlook_signing_in());
+        let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
+        let answer = crate::oauth::paste(&format!("http://127.0.0.1:33418/?code=c1&state={state}")).await.unwrap();
+        assert!(bodies.lock().unwrap()[0].contains("client_secret=GOCSPX-sec_1"), "the code is traded with the secret");
+        let flow = super::GMAIL.lock().unwrap().take().unwrap();
+        let a = super::gmail_account(&db, &flow, &answer).unwrap();
+        assert_eq!((a.user.as_str(), a.host.as_str(), a.smtp_host.as_str(), a.smtp_port, a.signed_in_with()), (me.as_str(), "imap.gmail.com", "smtp.gmail.com", 465, Some("Gmail")));
+        assert_eq!(super::gmail_app(&db), (GID.to_string(), true), "the app is kept, its secret in the secret store");
+        assert_eq!(crate::host::secret_get(super::GMAIL_CLIENT_SECRET).as_deref(), Some("GOCSPX-sec_1"));
+        super::save(&db, &a, super::GMAIL_SMTP, 465).unwrap();
+        let k1 = a.oauth.clone().unwrap();
+
+        // The access token ran out: refreshed with the app's secret, no scope; Google sends no new refresh token.
+        crate::oauth::forget_access(&k1);
+        let a = super::find(&db, Some(&me.to_uppercase())).unwrap();
+        assert_eq!(a.token().await.unwrap().as_deref(), Some("g2"));
+        let refresh = bodies.lock().unwrap()[1].clone();
+        assert!(refresh.contains("grant_type=refresh_token") && refresh.contains("refresh_token=r1") && refresh.contains("client_secret=GOCSPX-sec_1") && !refresh.contains("scope"), "{refresh}");
+        assert_eq!(crate::oauth::load(&k1).unwrap().refresh, "r1", "the refresh token is kept");
+
+        // Signing in again (the kept secret, as none is given) replaces the old sign-in: one mailbox, old tokens gone.
+        let url = url::Url::parse(&start("").await.unwrap()).unwrap();
+        assert!(super::gmail_sign_in(&db, "999-other.apps.googleusercontent.com", "", false).await.is_err(), "another app's secret isn't reused");
+        assert!(super::gmail_signing_in(), "the refused start didn't replace the one in progress");
+        let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
+        let answer = crate::oauth::paste(&format!("http://127.0.0.1:33418/?code=c2&state={state}")).await.unwrap();
+        let flow = super::GMAIL.lock().unwrap().take().unwrap();
+        let b = super::gmail_account(&db, &flow, &answer).unwrap();
+        super::save(&db, &b, super::GMAIL_SMTP, 465).unwrap();
+        let k2 = b.oauth.clone().unwrap();
+        assert!(k2 != k1 && crate::oauth::load(&k1).is_none() && crate::oauth::load(&k2).unwrap().refresh == "r2");
+        assert_eq!(super::accounts(&db).iter().filter(|x| x.user.eq_ignore_ascii_case(&me)).count(), 1);
+
+        // Then with an app password: the Google sign-in is signed out.
+        let p = super::Account::new("imap.gmail.com", 993, &me, "app-pw");
+        super::save(&db, &p, "", 465).unwrap();
+        assert!(crate::oauth::load(&k2).is_none());
+        let a = super::find(&db, Some(&me)).unwrap();
+        assert_eq!((a.pass(), a.signed_in_with()), ("app-pw", None));
+        super::remove(&db, &me).unwrap();
+        *super::GOOGLE_TOKEN_TEST.lock().unwrap() = None;
+    }
+
+    /// The address comes from an ID token made for this app, by Google, for an address Google verified.
+    #[test]
+    fn gmail_address_from_googles_id_token() {
+        let exp = chrono::Utc::now().timestamp() + 600;
+        let ans = |c: serde_json::Value| serde_json::json!({"id_token": id_token(c)});
+        let good = serde_json::json!({"aud": GID, "iss": "accounts.google.com", "exp": exp, "email": "me@gmail.com", "email_verified": "true"});
+        assert_eq!(crate::oauth::google_address(&ans(good.clone()), GID).unwrap(), "me@gmail.com");
+        assert!(crate::oauth::google_address(&ans(good.clone()), "999-other.apps.googleusercontent.com").is_err(), "another app's");
+        let mut bad = good.clone();
+        bad["iss"] = "https://login.microsoftonline.com/x/v2.0".into();
+        assert!(crate::oauth::google_address(&ans(bad), GID).is_err(), "not Google");
+        let mut bad = good.clone();
+        bad["email_verified"] = false.into();
+        assert!(crate::oauth::google_address(&ans(bad), GID).is_err(), "unverified");
+        let mut bad = good;
+        bad["email"] = "nobody".into();
+        assert!(crate::oauth::google_address(&ans(bad), GID).is_err());
+        assert!(crate::oauth::google_address(&serde_json::json!({}), GID).is_err(), "no ID token");
+    }
+
+    /// Only Gmail's own sign-in finishes as Gmail: tokens kept under another key, or from another token endpoint, are
+    /// refused, and a sign-in that fails its checks leaves no tokens behind.
+    #[tokio::test]
+    async fn only_gmails_sign_in_finishes_as_gmail() {
+        let _one = crate::oauth::SERIAL.lock().await;
+        let db = mail_db("gmail-match");
+        let flow = |key: &str| super::GmailFlow { key: key.into(), client_id: GID.into(), client_secret: "GOCSPX-s".into() };
+        let keep = |key: &str, token_url: &str, refresh: &str| {
+            let s = crate::oauth::Saved { token_url: token_url.into(), client_id: GID.into(), refresh: refresh.into(), ..Default::default() };
+            crate::host::secret_set(key, &serde_json::to_string(&s).unwrap()).unwrap();
+        };
+        let answer = serde_json::json!({});
+        assert!(format!("{:#}", super::gmail_account(&db, &flow("oauth:mail:none"), &answer).err().unwrap()).contains("wasn't Gmail's"));
+        keep("oauth:mail:ms", "https://login.microsoftonline.com/common/oauth2/v2.0/token", "r");
+        assert!(format!("{:#}", super::gmail_account(&db, &flow("oauth:mail:ms"), &answer).err().unwrap()).contains("wasn't Gmail's"));
+        let _ = crate::oauth::sign_out("oauth:mail:ms");
+        // Google's, but no refresh token (it would stop working within the hour): refused, and signed out.
+        keep("oauth:mail:g", &super::google_token_url(), "");
+        *super::GMAIL.lock().unwrap() = Some(flow("oauth:mail:g"));
+        assert!(format!("{:#}", super::gmail_signed_in(&db, &answer).await.unwrap_err()).contains("lasting"));
+        assert!(crate::oauth::load("oauth:mail:g").is_none() && super::GMAIL.lock().unwrap().is_none());
+        assert!(super::gmail_signed_in(&db, &answer).await.is_err(), "nothing in progress");
+        assert!(super::accounts(&db).is_empty());
     }
 
     /// The one mailbox of older versions becomes the first of the list, its password moved to its address.

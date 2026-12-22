@@ -1,5 +1,13 @@
 # Memory
 
+**About you** groups current preferences, facts and commitments for the selected chat. Under **People**,
+choose a name or role to see related facts. The grouping uses titles such as “Sam’s birthday” or “Dentist”.
+Open a row to check its source, correct it or forget it. These groups are built on screen from existing
+memories. They add no new records.
+
+Try searching for “dentist last month” or “today”. Results explain the matching words and when each memory was
+saved. You can also filter by kind and status, or search for the date words literally.
+
 Your bots remember things about you so you don't repeat yourself: facts ("my dentist is Dr. Lee"), preferences ("when
 giving news, use 3 bullets with links") and open tasks ("send Sam the deck by Friday"). Memory belongs to **you** and
 is shared by all your bots. You can see, correct and remove every bit of it in the **Memory** tab.

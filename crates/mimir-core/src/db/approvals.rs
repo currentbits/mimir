@@ -575,6 +575,13 @@ impl Db {
         Ok(v)
     }
 
+    /// Just the outstanding IDs for browser notifications. Also sees approvals created by CLI helpers.
+    pub fn push_approvals(&self) -> Result<Vec<(i64, i64)>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT id, created_at FROM approvals WHERE status='pending' AND kind!='signing' AND expires_at>?1 AND chat_id!=?2")?;
+        Ok(st.query_map([now(), crate::INCOGNITO_CHAT], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?)
+    }
+
     pub fn approvals_pending(&self) -> Result<Vec<Approval>> {
         Self::expire_stale(&self.c())?;
         self.approvals_where("status = 'pending' AND kind != 'signing' AND ?1 = ?1", 0)

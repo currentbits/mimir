@@ -60,6 +60,21 @@ search in Settings ([Getting started](getting-started.md)).
 opens full screen with its own icon, like an app. Chrome offers this only over HTTPS (the domain or `.ts.net` options
 above).
 
+### Install on a phone and get approval notifications
+
+Open Mimir over HTTPS and use your browser's install or **Add to Home Screen** action. On iPhone or iPad,
+open Mimir from the Home Screen. In **Settings → Browser notifications**, turn on **Notify me about approvals**
+and allow notifications. Choose **Send a test**. Repeat on each device you want to notify.
+
+Mimir sends an empty Web Push request for new pending approvals outside quiet hours. Your browser's push
+service sees delivery timing and the subscription address. The alert carries no message or approval details.
+Tap it to open the inbox. Incognito approvals are excluded. The app still needs a connection to the server.
+
+Some push services require contact information. Set `MIMIR_PUSH_CONTACT` on the server to a contact URI
+such as `mailto:admin@example.org` or an HTTPS contact page and restart the server. This contact is shared
+with the push service. Mimir keeps its signing key and subscription addresses in the server database.
+Turn off the switch or sign out to stop notifications on a device.
+
 ## 4. Sign in to your AI accounts
 
 The image includes the official `claude` and `codex` apps, so bots can run on your Claude or ChatGPT plan. Sign in once,

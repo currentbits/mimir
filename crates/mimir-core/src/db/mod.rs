@@ -1473,7 +1473,8 @@ mod tests {
     #[test]
     fn corrections_count_against_recalled_memories() {
         let d = db();
-        let used = d.store("chat:7", "knowledge", "Office", "Office is in Paarl", "", None).unwrap();
+        let (used, _) = d.store_by("chat:7", "knowledge", "Office", "Office is in Paarl", "", None, &Prov::by("you")).unwrap();
+        d.set_for_bot("chat:7", used, 1).unwrap();
         let other = d.store("chat:8", "knowledge", "Office", "Office is in Paarl", "", None).unwrap();
         assert_eq!(d.blame_last_reply(1, 7, 7, "no").unwrap(), 0, "no reply yet");
         let run = d.run_start(1, 7, "message", None, "test").unwrap();
@@ -1489,6 +1490,8 @@ mod tests {
         d.tool_call_log(Some(run), 7, "web_fetch", "Read https://down.example", "allow", false, "404").unwrap();
         let u = d.messages(7, 1).unwrap().pop().unwrap().used.unwrap();
         assert_eq!((u.memories.len(), u.memories[0].id, u.skills.len(), u.pages.clone()), (1, used, 1, vec!["Read https://paarl.example".to_string()]));
+        assert_eq!((u.memories[0].origin.as_str(), u.memories[0].for_bot, u.memories[0].tainted), ("you", 1, false));
+        assert!(u.memories[0].created_at > 0);
         d.forget("chat:7", used).unwrap();
         assert_eq!(d.last_reply_used(1, 7).unwrap().unwrap().memories[0].status, "forgotten");
         assert!(d.last_reply_used(2, 7).unwrap().is_none(), "another bot's reply");

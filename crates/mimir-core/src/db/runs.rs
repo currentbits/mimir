@@ -336,12 +336,15 @@ impl Db {
         let (chat, recalled): (i64, Option<String>) = c.query_row("SELECT chat_id, recalled FROM runs WHERE id=?1", [run], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or((0, None));
         let mut memories = vec![];
         // Only the run's own chat's (as when blaming a reply).
-        let mut st = c.prepare("SELECT id, type, title, body, superseded_by IS NOT NULL, invalid FROM entries WHERE id=?1 AND scope=?2")?;
+        let mut st = c.prepare("SELECT id, type, title, body, superseded_by IS NOT NULL, invalid, created_at, origin, for_bot, tainted FROM entries WHERE id=?1 AND scope=?2")?;
         for id in recalled.unwrap_or_default().split(',').filter_map(|s| s.parse::<i64>().ok()) {
             if let Some(m) = st
                 .query_row(params![id, format!("chat:{chat}")], |r| {
                     let status = if r.get::<_, bool>(5)? { "forgotten" } else if r.get::<_, bool>(4)? { "superseded" } else { "active" };
-                    Ok(UsedMemory { id: r.get(0)?, kind: r.get(1)?, title: r.get(2)?, body: r.get(3)?, status })
+                    Ok(UsedMemory {
+                        id: r.get(0)?, kind: r.get(1)?, title: r.get(2)?, body: r.get(3)?, status,
+                        created_at: r.get(6)?, origin: r.get(7)?, for_bot: r.get(8)?, tainted: r.get(9)?,
+                    })
                 })
                 .optional()?
             {
