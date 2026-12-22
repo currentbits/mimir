@@ -103,6 +103,13 @@ def hook(message, sign=SECRET, number="100"):
     return signed_post({"messaging_product": "whatsapp", "metadata": {"phone_number_id": number}, "contacts": [{"wa_id": ANA, "profile": {"name": "Ana"}}], "messages": [message]}, sign)
 
 
+def up():
+    try:
+        return http("/healthz")[0] == 200
+    except urllib.error.URLError:
+        return False  # not listening yet
+
+
 def say(text, **extra):
     return hook({"type": "text", "text": {"body": text}, **extra})
 
@@ -120,7 +127,7 @@ def texts(since):
 
 
 try:
-    until(lambda: http("/healthz")[0] == 200 if os.path.exists(f"{HOME}/mimir.db") else None, 15)
+    until(up, 15)
     fake = {"provider": "openai", "model": "fake", "base_url": f"http://127.0.0.1:{AI}/v1", "tools": "", "look": ""}
     api("onboarding_done")
     api("set_api_key", {"kind": "openai", "key": "test-key"})
@@ -208,11 +215,6 @@ try:
     log_at = os.path.getsize(f"{DIR}/server.log")
     server = subprocess.Popen([BIN, "server", "--listen", f"127.0.0.1:{PORT}"], env=env, stderr=err, stdout=err)
     procs.append(server)
-    def up():
-        try:
-            return http("/healthz")[0] == 200
-        except urllib.error.URLError:
-            return False  # not listening yet
     until(up, 15)
     # The 24-hour window survives it: a routine's result isn't sent, and its run says so.
     rid3 = db.execute("INSERT INTO routines(chat_id, cron, prompt, next_fire) VALUES (?, '0 8 * * *', 'evening brief', ?) RETURNING id", (chat, int(time.time()))).fetchall()[0][0]

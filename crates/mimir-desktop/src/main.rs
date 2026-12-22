@@ -718,6 +718,7 @@ fn main() {
     if mcp_mode {
         let args: Vec<String> = std::env::args().skip(1).collect();
         mimir_core::host::install_secrets(Arc::new(Keychain));
+        mimir_core::say::load(&db);
         if let Err(err) = mcp::ctx_from_args(db, &args).and_then(|ctx| rt.block_on(mcp::serve_stdio(ctx))) {
             eprintln!("mcp: {err:#}");
             std::process::exit(1);

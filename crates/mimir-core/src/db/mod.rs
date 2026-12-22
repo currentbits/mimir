@@ -1514,6 +1514,19 @@ mod tests {
         assert!(d.messages(tg, 10).unwrap().is_empty() && d.messages(guest, 10).unwrap().is_empty() && d.messages(crate::INCOGNITO_CHAT, 10).unwrap().is_empty());
     }
 
+    /// The note goes straight to the outbox: a key in what it quotes, or in what was done, is hidden as in a reply.
+    #[test]
+    fn a_cut_off_replys_note_hides_secrets() {
+        let d = db();
+        let tg = d.pair_external("telegram", "556", "Me").unwrap();
+        let run = d.run_start_message(1, tg, tg, "test", Some(&format!("{} is my key sk-proj-abcdefghijklmnopqrstuvwx, save it", "Listen, ".repeat(6))), None).unwrap();
+        d.tool_call_log(Some(run), tg, "file_write", "Write keys.txt: ghp_1234567890abcdefghijABCDEFGHIJ", "allow", true, "").unwrap(); // gitleaks:allow (a made-up key)
+        d.close_interrupted().unwrap();
+        let out = d.outbox_take(1, now()).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(out[0].text.contains("keys.txt") && !out[0].text.contains("sk-proj") && !out[0].text.contains("ghp_"), "{}", out[0].text);
+    }
+
     #[test]
     fn one_user_of_the_computer_at_a_time() {
         let d = db();

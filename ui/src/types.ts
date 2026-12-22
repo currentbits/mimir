@@ -33,7 +33,7 @@ export type Run = {
   id: number; bot_id: number; chat_id: number; reply?: string | null; parent_run?: number | null; trigger: 'message' | 'project' | 'routine' | 'rehearsal' | 'tidy' | 'delegated' | 'reported' | 'import' | 'know_me' | 'check' | 'catch_up'; routine_id: number | null; provider: string; model: string | null
   status: 'running' | 'ok' | 'error' | 'missed' | 'unchanged'; error: string | null; started_at: number; server_hour?: number | null; ended_at: number | null
   tokens_in: number; tokens_out: number; cost_usd: number | null; tool_calls: number
-  delivered?: string | null; repeats?: number; streak?: number; cache_read?: number; cache_write?: number; estimated?: boolean
+  delivered?: string | null; repeats?: number; streak?: number; pauses?: boolean; cache_read?: number; cache_write?: number; estimated?: boolean
 }
 
 export type Approval = { id: number; bot_id: number; chat_id: number; tool: string; summary: string; created_at: number; expires_at: number; guest?: boolean; kind?: 'rule' | 'guarded' | 'guest' | 'login' | 'plan' | 'bot' | 'send' | 'takeover' | 'signin' | 'remind' | 'unasked' | 'loop' | 'sensitive' | 'drift' | 'userfile' | 'target' | 'shell'; site?: string | null; parked?: boolean; allowed_before?: number

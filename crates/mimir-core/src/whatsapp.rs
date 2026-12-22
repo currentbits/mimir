@@ -55,11 +55,14 @@ static SERVED: AtomicBool = AtomicBool::new(false);
 type Listener = (String, mpsc::UnboundedSender<Value>);
 /// The bots listening, by phone number id.
 static HOOKS: LazyLock<Mutex<HashMap<String, Listener>>> = LazyLock::new(Default::default);
+/// A number's app secret, how many bots here run it, and when it started or last listened.
+type Served = (String, usize, i64);
 /// The numbers of the bots running here, listening or not yet (starting, or reconnecting after a hiccup): their app
-/// secret, and how many run it. A call for one of these whose listener isn't up is answered "later", so Meta sends it
-/// again instead of it being lost; one for a number no bot here has is acknowledged and dropped (Meta would otherwise
-/// keep trying it for days).
-static NUMBERS: LazyLock<Mutex<HashMap<String, (String, usize)>>> = LazyLock::new(Default::default);
+/// secret, how many run it and since when. A call for one of these whose listener isn't up is answered "later", so Meta
+/// sends it again instead of it being lost; one for a number no bot here has is acknowledged and dropped (Meta would
+/// otherwise keep trying it for days). One that hasn't listened for CATCH_UP_SECS (its token ran out) has its calls
+/// dropped too, as a message that old isn't answered any more.
+static NUMBERS: LazyLock<Mutex<HashMap<String, Served>>> = LazyLock::new(Default::default);
 /// The changes of webhook calls already handed to a bot (a hash of each): when a call is answered "later" for one
 /// number, Meta sends all of it again, and another number's part mustn't be taken twice.
 static TAKEN: LazyLock<Mutex<VecDeque<u64>>> = LazyLock::new(Default::default);
@@ -97,8 +100,8 @@ pub fn webhook(sig: Option<&str>, body: &[u8]) -> Hooked {
         let Some(id) = value["metadata"]["phone_number_id"].as_str() else { continue };
         let (secret, to) = match (hooks.get(id), numbers.get(id)) {
             (Some((secret, to)), _) => (secret, Some(to)),
-            (None, Some((secret, _))) => (secret, None),
-            (None, None) => continue,
+            (None, Some((secret, _, since))) if crate::db::now() - since <= CATCH_UP_SECS => (secret, None),
+            (None, _) => continue,
         };
         if !crate::events::same(&sig, &crate::events::hex(&crate::events::hmac(secret.as_bytes(), body))) {
             unsigned = true;
@@ -514,9 +517,10 @@ pub(crate) struct Number(String);
 impl Number {
     fn new(id: &str, secret: &str) -> Arc<Self> {
         let mut numbers = NUMBERS.lock().unwrap();
-        let n = numbers.entry(id.into()).or_insert_with(|| (secret.into(), 0));
+        let n = numbers.entry(id.into()).or_insert_with(|| (secret.into(), 0, 0));
         n.0 = secret.into();
         n.1 += 1;
+        n.2 = crate::db::now();
         Arc::new(Number(id.into()))
     }
 }
@@ -538,6 +542,9 @@ impl Drop for Hook {
         let mut hooks = HOOKS.lock().unwrap();
         if hooks.get(&self.0).is_some_and(|(_, tx)| tx.same_channel(&self.1)) {
             hooks.remove(&self.0);
+            if let Some(n) = NUMBERS.lock().unwrap().get_mut(&self.0) {
+                n.2 = crate::db::now();
+            }
         }
     }
 }
@@ -690,8 +697,16 @@ mod tests {
         assert_eq!(webhook(Some(&sig), both.as_bytes()), Hooked::Taken);
         assert_eq!(rb.try_recv().unwrap()["metadata"]["phone_number_id"], "201");
         assert!(rx.try_recv().is_err(), "A's part was taken the first time");
+        // B lost its connection just now: asked again. For over a day (its token ran out): dropped.
+        drop(_hb);
+        let mut later = part("201");
+        later["messages"][0]["id"] = json!("m-later");
+        let lost = json!({"entry": [{"changes": [{"value": later}]}]}).to_string();
+        assert_eq!(webhook(Some(&signed("sa", &lost)), lost.as_bytes()), Hooked::Later);
+        NUMBERS.lock().unwrap().get_mut("201").unwrap().2 -= CATCH_UP_SECS + 1;
+        assert_eq!(webhook(Some(&signed("sa", &lost)), lost.as_bytes()), Hooked::Taken);
         // B stops for good: its number isn't served here any more.
-        drop((_hb, b));
+        drop(b);
         assert_eq!(webhook(Some(&signed("sa", &only_b)), only_b.as_bytes()), Hooked::Taken);
     }
 

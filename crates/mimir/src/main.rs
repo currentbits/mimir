@@ -135,6 +135,7 @@ async fn main() -> Result<()> {
         Some("mcp") => {
             // ask_bot may start another bot from inside this subprocess; server-stored API key (else env).
             mimir_core::host::install_secrets(std::sync::Arc::new(mimir_core::host::DbSecrets(db.clone())));
+            mimir_core::say::load(&db);
             mcp::serve_stdio(mcp::ctx_from_args(db, &args)?).await
         }
         _ => {

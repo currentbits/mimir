@@ -2085,6 +2085,9 @@ impl Core {
                 let mut text = format!("Routine #{}: {}", r.id, crate::friendly_error(&e));
                 if streak >= crate::db::FAILS_PAUSE && self.db.routine(r.id)?.is_some_and(|x| x.failing) {
                     text.push_str(&format!("\n\n{}", trf("⏸ That's {n} failures in a row, so I've paused this routine. Fix what's wrong, then press Resume in Mimir's Needs you.", &[("n", &streak.to_string())])));
+                } else if streak == crate::db::FAILS_FIX && r.for_goal {
+                    // A goal's routine isn't paused for failing.
+                    text.push_str(&format!("\n\n{}", trf("That's {n} failures in a row; try the fix above.", &[("n", &streak.to_string())])));
                 } else if streak == crate::db::FAILS_FIX {
                     let at = [("n", streak.to_string()), ("max", crate::db::FAILS_PAUSE.to_string())];
                     text.push_str(&format!("\n\n{}", trf("That's {n} failures in a row; try the fix above. At {max} in a row I'll pause this routine until you resume it in Mimir.", &at.each_ref().map(|(k, v)| (*k, v.as_str())))));

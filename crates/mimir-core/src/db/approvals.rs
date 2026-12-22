@@ -512,7 +512,8 @@ impl Db {
                 None => {
                     seen.insert(key(&r), out.len());
                     let streak = r.routine_id.filter(|_| key(&r).ends_with(":failed")).and_then(|id| streaks.get(&id).copied()).unwrap_or(0);
-                    out.push(Run { streak, ..r });
+                    let pauses = streak > 0 && r.routine_id.is_some_and(|id| self.routine(id).ok().flatten().is_some_and(|x| !x.for_goal));
+                    out.push(Run { streak, pauses, ..r });
                 }
             }
         }

@@ -691,7 +691,7 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
                   <div className="inbox-title">{f.title}</div>
                   <div className="inbox-desc">{b.name} · {RUN_TITLE[r.trigger]} in {where(r.chat_id)} · {ago(r.started_at)}{(r.repeats ?? 1) > 1 ? ` · ${r.repeats} times` : ''}</div>
                   {retry && <div className="inbox-desc">{retry}</div>}
-                  {(r.streak ?? 0) >= FAILS_FIX && <div className="inbox-desc">Failed {r.streak} times in a row.{f.fixLabel ? ` Suggested fix: ${f.fixLabel.toLowerCase()}.` : ''} After {FAILS_PAUSE} in a row it pauses until you resume it.</div>}
+                  {(r.streak ?? 0) >= FAILS_FIX && <div className="inbox-desc">Failed {r.streak} times in a row.{f.fixLabel ? ` Suggested fix: ${f.fixLabel.toLowerCase()}.` : ''}{r.pauses ? ` After ${FAILS_PAUSE} in a row it pauses until you resume it.` : ''}</div>}
                   {r.delivered?.startsWith('not sent') && <details className="inbox-raw"><summary>Details</summary><code className="selectable">{r.delivered}</code></details>}
                   {r.error && r.status !== 'missed' && <details className="inbox-raw"><summary>Details</summary><code className="selectable">{r.error}</code></details>}
                 </div>

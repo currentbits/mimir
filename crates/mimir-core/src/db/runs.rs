@@ -51,6 +51,8 @@ pub struct Run {
     pub repeats: i64,
     /// In Needs you, a routine's failure: its runs in a row that failed (see `Db::routine_failed`).
     pub streak: i64,
+    /// With a streak: it pauses at FAILS_PAUSE in a row (not a goal's routine, which its goal looks after).
+    pub pauses: bool,
     /// Of tokens_in, read back from the prompt cache.
     pub cache_read: i64,
     /// Of tokens_in, written to the prompt cache.
@@ -239,7 +241,9 @@ impl Db {
                 }
                 a => a,
             };
-            let text = interrupted_note(&said, &crate::receipts::changed(self, run)?, address.is_some());
+            // Masked like a reply (it goes straight to the outbox): what it quotes first, so a key isn't cut short of its shape.
+            let asked = crate::redact::mask(self, &said).text;
+            let text = crate::redact::mask(self, &interrupted_note(&asked, &crate::receipts::changed(self, run)?, address.is_some())).text;
             notes.push((run, bot, chat, conv, said, started, text, address));
         }
         let mut c = self.c();
@@ -690,6 +694,7 @@ impl Db {
                     delivered: r.get(17)?,
                     repeats: 1,
                     streak: 0,
+                    pauses: false,
                     cache_read: r.get(18)?,
                     estimated: r.get(19)?,
                     cache_write: r.get(20)?,

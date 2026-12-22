@@ -125,7 +125,7 @@ has waiting, works once and runs out after 10 minutes. A plain Approve can't com
 say it back. Before a reply or a routine's result is saved, shown in the app or sent to a chat app, a webhook or the
 digest, Mimir hides what looks like a secret behind "•••• (a secret, not shown)": API keys and tokens by their shape
 (`sk-`, `xoxb-`, `ghp_`, AWS, Google, Telegram bot tokens and the like), sign-in tokens (JWTs), private keys, app
-passwords and authenticator keys on a line that names them, and anything one of your saved logins holds. Ordinary
+passwords and authenticator keys on a line that names them (or the next), and anything one of your saved logins holds. Ordinary
 prices, phone and order numbers, commit hashes, ids, addresses and code pass untouched, and so does a password in plain
 words ("the wifi password is …"): that's often just what you asked for. Streamed drafts hold back what may be the start
 of a secret, so one arriving in pieces never shows in part. The run log says something was hidden and what kind, never

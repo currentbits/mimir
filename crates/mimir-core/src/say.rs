@@ -281,6 +281,7 @@ static NL: &[(&str, &str)] = &[
     ("I need your OK for something, but couldn't send its buttons here: {what}. Open Mimir to answer it, in Needs you.", "Ik heb je akkoord nodig, maar kon de knoppen hier niet sturen: {what}. Open Mimir om te antwoorden, in Needs you."),
     // A routine that keeps failing.
     ("⏸ That's {n} failures in a row, so I've paused this routine. Fix what's wrong, then press Resume in Mimir's Needs you.", "⏸ Dat is {n} keer achter elkaar mislukt, dus ik heb deze routine op pauze gezet. Los op wat er mis is en druk dan op Resume in Mimirs Needs you."),
+    ("That's {n} failures in a row; try the fix above.", "Dat is {n} keer achter elkaar mislukt; probeer de oplossing hierboven."),
     ("That's {n} failures in a row; try the fix above. At {max} in a row I'll pause this routine until you resume it in Mimir.", "Dat is {n} keer achter elkaar mislukt; probeer de oplossing hierboven. Bij {max} keer achter elkaar zet ik deze routine op pauze tot je hem in Mimir hervat."),
     ("🧠 1 memory suggestion for {chat}: accept or dismiss it in Mimir's Needs you.", "🧠 1 voorstel voor het geheugen van {chat}: neem het aan of wijs het af in Mimirs Needs you."),
     ("🧠 {n} memory suggestions for {chat}: accept or dismiss them in Mimir's Needs you.", "🧠 {n} voorstellen voor het geheugen van {chat}: neem ze aan of wijs ze af in Mimirs Needs you."),
