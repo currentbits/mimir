@@ -1,7 +1,7 @@
 //! Secrets kept out of what Mimir says (#303). A bot that reads a password or a key in an email, a page or a tool
 //! result can repeat it; this hides it, in one place, before a reply or a routine's result is saved, shown in the app or
 //! sent to a chat app, a webhook or a digest: API keys and tokens (shapes, see `shapes`), sign-in tokens (JWTs), private
-//! keys, app passwords and authenticator keys named as such, a password given as one, and anything a saved login holds.
+//! keys, app passwords and authenticator keys named as such, and anything a saved login holds.
 //! Each becomes a short placeholder; the run log says that something was hidden and what kind, never the value.
 //!
 //! Saved logins are compared without keeping them: their values are read from the secret store once (and again only
@@ -17,6 +17,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// Shortest saved password hidden in replies: shorter ones are ordinary words and numbers too often.
 const MIN_LOGIN: usize = 6;
@@ -60,28 +61,29 @@ pub fn mask(db: &Db, text: &str) -> Masked {
 }
 
 /// Text that is still being written (a streamed draft, in a chat app or the app): what's safe to show now. A secret
-/// can arrive in pieces, so the end that could still turn out to be one waits for more: the word being written, a
-/// saved login's beginning, a private key not yet closed, and the rest of a line that names a password or an
-/// authenticator key (an app password comes in four words).
+/// can arrive in pieces, so the end that could still turn out to be one waits for more: a word that begins like a key, a
+/// saved login's beginning, a private key not yet closed, the rest of a line that names an authenticator key, and what
+/// may be an app password (it comes in four words).
 pub fn draft(db: &Db, text: &str) -> String {
     settled(db, text, true)
 }
 
 /// What was written when a reply was stopped: nothing more comes, so only an end that may be a secret cut short is
-/// left off (a key's or a saved login's beginning, an unclosed private key, what follows a password's name).
+/// left off (a key's or a saved login's beginning, an unclosed private key, what may be an app password).
 pub fn stopped(db: &Db, text: &str) -> String {
     settled(db, text, false)
 }
 
 fn settled(db: &Db, text: &str, writing: bool) -> String {
     let mut cut = text.len();
-    if !text.ends_with(char::is_whitespace) {
-        let word = text.rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
-        let last = text[word..].trim_start_matches(|c: char| "\"'`([{<*=".contains(c));
-        let keyish = KEY_PREFIXES.iter().any(|p| last.starts_with(p) || p.starts_with(last)) || last.starts_with("eyJ") || last.starts_with("otpauth") || last.starts_with("SG.") || last.starts_with("-----");
-        if writing || keyish || last.split_once(':').is_some_and(|(n, _)| n.len() >= 8 && n.bytes().all(|b| b.is_ascii_digit())) {
-            cut = word;
-        }
+    // The word at the end, if it's a key's beginning. While it's being written the first letter of one counts too ("s"
+    // may become "sk-…"); once stopped, only what is clearly one.
+    let word = text.rfind(splits).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+    let last = &text[word..];
+    let begins = |p: &&str| last.starts_with(*p) || (writing && !last.is_empty() && p.starts_with(last));
+    let token = last.split_once(':').is_some_and(|(n, _)| n.len() >= 8 && n.bytes().all(|b| b.is_ascii_digit()));
+    if token || KEY_PREFIXES.iter().chain(&["eyJ", "SG.", "otpauth://", "-----BEGIN"]).any(begins) {
+        cut = word;
     }
     if let Some(b) = text.rfind("-----BEGIN")
         && !text[b..].contains("-----END")
@@ -89,8 +91,11 @@ fn settled(db: &Db, text: &str, writing: bool) -> String {
         cut = cut.min(b);
     }
     let line = text.rfind('\n').map_or(0, |i| i + 1);
-    if let Some(end) = keyword_end(&text[line..], &[PASSWORD_WORDS, OTP_WORDS].concat()) {
+    if let Some(end) = keyword_end(&text[line..], OTP_WORDS) {
         cut = cut.min(line + end);
+    }
+    if let Some(start) = app_password_tail(&text[line..]) {
+        cut = cut.min(line + start);
     }
     if let Some(start) = login_tail(db, text) {
         cut = cut.min(start);
@@ -115,7 +120,6 @@ const KEY: &str = "what looks like an API key or token";
 const JWT: &str = "what looks like a sign-in token";
 const PRIVATE_KEY: &str = "a private key";
 const APP_PASSWORD: &str = "an app password";
-const PASSWORD: &str = "a password";
 const OTP: &str = "an authenticator key";
 const LOGIN: &str = "one of your saved logins";
 
@@ -125,7 +129,9 @@ const KEY_PREFIXES: [&str; 22] = [
     "sk-", "sk_live_", "rk_live_", "sk_test_", "xoxb-", "xoxp-", "xoxa-", "xoxs-", "xapp-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "AKIA",
     "ASIA", "AIza", "hf_", "npm_", "pypi-",
 ];
-/// Lines that give a password, in the languages Mimir speaks (and German).
+/// Lines that may give an app password, in the languages Mimir speaks (and German). A password in plain words ("the wifi
+/// password is …") isn't hidden: it's often just what was asked for (or made up on request), and there's no way to see it
+/// after all.
 const PASSWORD_WORDS: &[&str] = &["password", "passwd", "passcode", "passphrase", "wachtwoord", "passwort", "kennwort"];
 /// Lines that give an authenticator key.
 const OTP_WORDS: &[&str] = &["setup key", "secret key", "authenticator", "2fa", "totp", "otp secret", "otp key", "two-factor"];
@@ -164,15 +170,13 @@ fn shapes(text: &str) -> Vec<(Range<usize>, &'static str)> {
         out.push((b..end, PRIVATE_KEY));
         from = end;
     }
-    // Lines that say what they give: a password, an app password, an authenticator key.
+    // Lines that say what they give: an app password, an authenticator key.
     let mut start = 0;
     for line in text.split_inclusive('\n') {
-        if let Some(end) = keyword_end(line, PASSWORD_WORDS) {
-            if let Some(r) = app_password(line) {
-                out.push((start + r.start..start + r.end, APP_PASSWORD));
-            } else if let Some(r) = given_password(&line[end..]) {
-                out.push((start + end + r.start..start + end + r.end, PASSWORD));
-            }
+        if keyword_end(line, PASSWORD_WORDS).is_some()
+            && let Some(r) = app_password(line)
+        {
+            out.push((start + r.start..start + r.end, APP_PASSWORD));
         }
         if keyword_end(line, OTP_WORDS).is_some()
             && let Some(r) = base32_key(line)
@@ -184,13 +188,17 @@ fn shapes(text: &str) -> Vec<(Range<usize>, &'static str)> {
     out
 }
 
+/// What a key can't have in it: where one word ends and the next begins.
+fn splits(c: char) -> bool {
+    c.is_whitespace() || "\"'`,;()<>[]{}|*=".contains(c)
+}
+
 /// Words of `text` (split at spaces, quotes, brackets and the like), without what ends a sentence.
 fn words(text: &str) -> Vec<Range<usize>> {
-    let split = |c: char| c.is_whitespace() || "\"'`,;()<>[]{}|*=".contains(c);
     let mut out = vec![];
     let mut start = None;
     for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
-        match (start, split(c)) {
+        match (start, splits(c)) {
             (None, false) => start = Some(i),
             (Some(s), true) => {
                 let w = text[s..i].trim_end_matches(['.', ':', '!', '?']);
@@ -249,44 +257,48 @@ fn keyword_end(line: &str, keywords: &[&str]) -> Option<usize> {
         .min()
 }
 
-/// Google's and Apple's app passwords: four groups of four letters ("abcd efgh ijkl mnop", "abcd-efgh-ijkl-mnop").
-fn app_password(line: &str) -> Option<Range<usize>> {
-    let b = line.as_bytes();
-    (0..b.len().saturating_sub(18)).find_map(|i| {
-        let sep = *b.get(i + 4)?;
-        let fits = (sep == b' ' || sep == b'-')
-            && (0..4).all(|g| b[i + g * 5..i + g * 5 + 4].iter().all(u8::is_ascii_lowercase) && (g == 3 || b[i + g * 5 + 4] == sep))
-            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
-            && b.get(i + 19).is_none_or(|c| !c.is_ascii_alphanumeric());
-        fits.then_some(i..i + 19)
-    })
+/// Where what a line gives as its password may start: after each ":", "=" or "is" that follows the keyword
+/// ("app password for my laptop: …"), past spaces and quotes. On a line that doesn't say it's an app password, only right
+/// after the keyword ("password: …", not "password rules: …"), and "is" doesn't count.
+fn password_starts(line: &str) -> Vec<usize> {
+    let Some(end) = keyword_end(line, PASSWORD_WORDS) else { return vec![] };
+    let app = line[..end].to_lowercase().contains("app");
+    let mut out = vec![];
+    for (i, c) in line[end..].char_indices().map(|(i, c)| (end + i, c)) {
+        let after = if ":=".contains(c) && (app || line[end..i].chars().all(|c| c.is_whitespace() || "\"'`*".contains(c))) {
+            i + 1
+        } else if app && c.is_whitespace() && ["is", "ist"].iter().any(|w| line[i + c.len_utf8()..].split(|c: char| !c.is_alphanumeric()).next() == Some(*w)) {
+            line[i + c.len_utf8()..].find(|c: char| !c.is_alphanumeric()).map_or(line.len(), |n| i + c.len_utf8() + n)
+        } else {
+            continue;
+        };
+        out.push(line[after..].find(|c: char| !(c.is_whitespace() || ":=\"'`*".contains(c))).map_or(line.len(), |n| after + n));
+    }
+    out
 }
 
-/// A password given after its keyword ("password: Tr0ub4dor&3", "the wifi password is GuestNet-2024"): the first of the
-/// next few words that looks like one. Ordinary words, numbers, addresses and code don't.
-fn given_password(rest: &str) -> Option<Range<usize>> {
-    let mut at = 0;
-    for w in rest.split_inclusive(char::is_whitespace).take(6) {
-        let start = at + (w.len() - w.trim_start().len());
-        at += w.len();
-        let t = w.trim().trim_end_matches(['.', ',', ';', ':', '!', '?']).trim_matches(['"', '\'', '`', '*']);
-        if t.is_empty() {
-            continue;
-        }
-        let looks = t.chars().count() >= 6
-            && t.chars().any(char::is_alphabetic)
-            && t.chars().any(|c| c.is_ascii_digit() || "!@#$%^&*+=?~/\\|".contains(c))
-            && !t.chars().any(|c| "()[]{}<>".contains(c))
-            && !t.starts_with('$')
-            && !t.contains("://")
-            && !t.starts_with("www.")
-            && !(t.contains('@') && t.rsplit('@').next().is_some_and(|d| d.contains('.')));
-        if looks {
-            let off = w[w.len() - w.trim_start().len()..].find(t).unwrap_or(0);
-            return Some(start + off..start + off + t.len());
-        }
-    }
-    None
+/// Google's and Apple's app passwords: four groups of four letters. With spaces ("abcd efgh ijkl mnop") only right where
+/// the password is given, since four short words in a row are ordinary ("your password must have more than …"); with
+/// dashes ("abcd-efgh-ijkl-mnop") anywhere on the line.
+fn app_password(line: &str) -> Option<Range<usize>> {
+    let b = line.as_bytes();
+    let at = |i: usize, sep: u8| {
+        b.len() >= i + 19
+            && (0..4).all(|g| b[i + g * 5..i + g * 5 + 4].iter().all(u8::is_ascii_lowercase) && (g == 3 || b[i + g * 5 + 4] == sep))
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && b.get(i + 19).is_none_or(|c| !c.is_ascii_alphanumeric())
+    };
+    let i = password_starts(line).into_iter().find(|&i| at(i, b' ')).or_else(|| (0..b.len()).find(|&i| at(i, b'-')))?;
+    Some(i..i + 19)
+}
+
+/// Where an app password may be on its way at the end of `line`: one to four groups, all but the last of four letters.
+fn app_password_tail(line: &str) -> Option<usize> {
+    password_starts(line).into_iter().find(|&i| {
+        let groups: Vec<&str> = line[i..].split_whitespace().collect();
+        let (n, short) = (groups.len(), |g: &&str| g.bytes().all(|b| b.is_ascii_lowercase()));
+        n > 0 && n <= 4 && groups.iter().all(short) && groups[..n - 1].iter().all(|g| g.len() == 4) && groups[n - 1].len() <= 4
+    })
 }
 
 /// An authenticator key on a line that names one: base32, as one run or in groups of four, with a digit in it.
@@ -310,8 +322,9 @@ fn base32_key(line: &str) -> Option<Range<usize>> {
             j += 1;
         }
         if j - i >= 4 {
-            let group: String = runs[i..j].iter().map(|(_, t)| *t).collect();
-            if group.chars().any(|c| c.is_ascii_digit()) {
+            // Words and a number ("your code 5432 will") aren't one: letters and digits mix in at least two groups.
+            let mixed = runs[i..j].iter().filter(|(_, t)| t.contains(|c: char| c.is_ascii_digit()) && t.contains(|c: char| c.is_ascii_alphabetic())).count();
+            if mixed >= 2 {
                 let (ls, lt) = runs[j - 1];
                 return Some(s..ls + lt.trim_end_matches(['.', ',', ';']).len());
             }
@@ -332,6 +345,8 @@ pub(crate) fn logins_changed() {
 struct Known {
     /// What they were made from: the change count and the list of saved logins (another process may have saved one).
     stamp: (u64, String),
+    /// Set when the secret store couldn't be read (a locked keychain): when to try again.
+    retry: Option<Instant>,
     key: [u8; 32],
     full: HashSet<[u8; 16]>,
     lens: BTreeSet<usize>,
@@ -340,11 +355,47 @@ struct Known {
     start_lens: BTreeSet<usize>,
 }
 
+/// How long after a failed read of the secret store the saved logins are read again (not at every message: a locked
+/// keychain may ask the person each time).
+const STORE_RETRY: Duration = Duration::from_secs(60);
+
 static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
 
 fn keyed(key: &[u8; 32], s: &[u8]) -> [u8; 16] {
     let d = Sha256::new().chain_update(key).chain_update(s).finalize();
     d[..16].try_into().unwrap_or_default()
+}
+
+impl Known {
+    fn new(stamp: (u64, String)) -> Option<Known> {
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&crate::random_hex(32).ok()?.as_bytes()[..32]);
+        Some(Known { stamp, retry: None, key, full: HashSet::new(), lens: BTreeSet::new(), starts: HashSet::new(), start_lens: BTreeSet::new() })
+    }
+
+    /// Hashes these logins' values, as `read` gives them; one it can't read is asked for again later.
+    fn add(&mut self, logins: &[crate::ext::VaultEntry], read: impl Fn(&str) -> anyhow::Result<Option<String>>) {
+        for e in logins {
+            for name in std::iter::once(format!("vault:{}", e.name)).chain(e.totp.then(|| format!("vault:{}:totp", e.name))) {
+                let v = match read(&name) {
+                    Ok(v) => v.unwrap_or_default(),
+                    Err(_) => {
+                        self.retry = Some(Instant::now() + STORE_RETRY);
+                        continue;
+                    }
+                };
+                if v.chars().count() < MIN_LOGIN {
+                    continue;
+                }
+                self.full.insert(keyed(&self.key, v.as_bytes()));
+                self.lens.insert(v.len());
+                for (i, _) in v.char_indices().skip(3) {
+                    self.starts.insert(keyed(&self.key, &v.as_bytes()[..i]));
+                    self.start_lens.insert(i);
+                }
+            }
+        }
+    }
 }
 
 /// The hashes, made again when a login changed. None without a secret store or saved logins.
@@ -355,25 +406,9 @@ fn with_known<R>(db: &Db, f: impl FnOnce(&Known) -> R) -> Option<R> {
     }
     let stamp = (CHANGED.load(Ordering::Relaxed), format!("{:x}", Sha256::digest(list.as_bytes())));
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if known.as_ref().is_none_or(|k| k.stamp != stamp) {
-        let mut key = [0u8; 32];
-        let fresh = crate::random_hex(32).ok()?;
-        key.copy_from_slice(&fresh.as_bytes()[..32]);
-        let mut k = Known { stamp, key, full: HashSet::new(), lens: BTreeSet::new(), starts: HashSet::new(), start_lens: BTreeSet::new() };
-        for e in crate::ext::vault(db) {
-            let totp = if e.totp { crate::host::secret_get(&format!("vault:{}:totp", e.name)) } else { None };
-            for v in crate::host::secret_get(&format!("vault:{}", e.name)).into_iter().chain(totp) {
-                if v.chars().count() < MIN_LOGIN {
-                    continue;
-                }
-                k.full.insert(keyed(&k.key, v.as_bytes()));
-                k.lens.insert(v.len());
-                for (i, _) in v.char_indices().skip(3) {
-                    k.starts.insert(keyed(&k.key, &v.as_bytes()[..i]));
-                    k.start_lens.insert(i);
-                }
-            }
-        }
+    if known.as_ref().is_none_or(|k| k.stamp != stamp || k.retry.is_some_and(|t| Instant::now() >= t)) {
+        let mut k = Known::new(stamp)?;
+        k.add(&crate::ext::vault(db), crate::host::secret_try_get);
         *known = Some(k);
     }
     known.as_ref().map(f)
@@ -432,6 +467,13 @@ mod tests {
             "def check_password(pw: str) -> bool:",
             "password: String,",
             "Your password must be 8-64 characters long.",
+            "Your password must have more than 8 characters.",
+            "Password rules: they must have some more length.",
+            "Use a password manager like 1Password, and hash with bcrypt/argon2.",
+            "Two-factor: enter your code 5432 when asked.",
+            // Often just what was asked for, or made up on request.
+            "The wifi password is GuestNet-2024.",
+            "A strong password: Tr0ub4dor&3-Horse",
             "The password is incorrect; reset it at https://acme.example/reset?token=42.",
             "Forgot your password? We sent a link to sam@example.com.",
             "Send pair 3F9A0C12BE to the bot, or open t.me/mimir_bot?start=3F9A0C12BE.",
@@ -461,9 +503,8 @@ mod tests {
             ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\nThat's it.", "b3BlbnNz", PRIVATE_KEY),
             ("Your app password is: abcd efgh ijkl mnop", "efgh", APP_PASSWORD),
             ("Apple app-specific password abcd-efgh-ijkl-mnop.", "efgh", APP_PASSWORD),
-            ("The wifi password is GuestNet-2024.", "GuestNet", PASSWORD),
-            ("Wachtwoord: Tr0ub4dor&3", "Tr0ub4dor", PASSWORD),
-            ("password = \"hunter22\"", "hunter22", PASSWORD),
+            ("**App password for my laptop:** `abcd efgh ijkl mnop`", "efgh", APP_PASSWORD),
+            ("Het app-wachtwoord is abcd efgh ijkl mnop.", "efgh", APP_PASSWORD),
             ("Authenticator setup key: jbsw y3dp ehpk 3pxp", "y3dp", OTP),
             ("2FA secret JBSWY3DPEHPK3PXP", "JBSWY3DP", OTP),
             ("otpauth://totp/Acme:sam?secret=JBSWY3DPEHPK3PXP&issuer=Acme", "JBSWY3DP", OTP),
@@ -475,7 +516,7 @@ mod tests {
             assert!(shaped(t).is_some(), "{t}");
         }
         // What's around a secret stays.
-        assert_eq!(mask(&d, "The wifi password is GuestNet-2024.").text, format!("The wifi password is {}.", placeholder()));
+        assert_eq!(mask(&d, "Your app password is abcd efgh ijkl mnop.").text, format!("Your app password is {}.", placeholder()));
         assert_eq!(mask(&d, "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nok").text, format!("{}\nok", placeholder()));
         // A certificate is public.
         let cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
@@ -499,7 +540,7 @@ mod tests {
         assert_eq!(mask(&d, "now n3w-Secret").text, format!("now {}", placeholder()));
         assert_eq!(mask(&d, "old correct horse 9").text, "old correct horse 9", "the old one isn't a secret any more");
         // In a draft, the beginning of one waits for the rest.
-        assert_eq!(draft(&d, "Your password: n3w-Se"), "Your password");
+        assert_eq!(draft(&d, "Your password: n3w-Se"), "Your password: ");
         assert_eq!(draft(&d, "Here it is: n3w-"), "Here it is: ");
         assert_eq!(draft(&d, "Here it is: n3w-Secret and more "), format!("Here it is: {} and more ", placeholder()));
         crate::ext::vault_delete(&d, "ACME_REDACT").unwrap();
@@ -519,11 +560,14 @@ mod tests {
             }
             assert!(done.starts_with(&shown), "{n}: {shown:?} isn't a beginning of {done:?}");
         }
-        assert_eq!(draft(&d, "Hello there, how are"), "Hello there, how ");
+        assert_eq!(draft(&d, "_Changing course…_"), "_Changing course…_", "ordinary words show as they're written");
+        assert_eq!(draft(&d, "AWS_ACCESS_KEY_ID=AKIAIOSF"), "AWS_ACCESS_KEY_ID=");
         // Stopped: the words written stay, but not a key cut short.
         assert_eq!(stopped(&d, "Checking courts"), "Checking courts");
+        assert_eq!(stopped(&d, "I'd go for plan A"), "I'd go for plan A");
         assert_eq!(stopped(&d, "Your key is sk-proj-abc"), "Your key is ");
-        assert_eq!(stopped(&d, "The wifi password is Gue"), "The wifi password");
+        assert_eq!(stopped(&d, "Your app password is abcd ef"), "Your app password is ");
+        assert_eq!(stopped(&d, "Your password must have more than"), "Your password must have more than");
     }
 
     /// The AI repeats a key planted in what it read: the reply, the saved conversation the app shows, the run log and a
@@ -556,6 +600,21 @@ mod tests {
         d.set_setting("webhook_out_text", "on").unwrap();
         let (_, body) = crate::hooks::body(&d, 1, 0, &crate::hooks::Event::Reply { text: "your key is sk-proj-PLANTED1234567890abcdef" }).unwrap();
         assert!(!body.contains("PLANTED") && body.contains("••••"), "{body}");
+    }
+
+    /// A locked keychain isn't "no saved logins": they're read again later, not left unmasked for good.
+    #[test]
+    fn a_store_that_cant_be_read_is_asked_again() {
+        let d = db("locked");
+        d.set_setting("vault", &serde_json::to_string(&[crate::ext::VaultEntry { name: "LOCKED_REDACT".into(), domains: vec!["acme.example".into()], bot: None, totp: false, user: false }]).unwrap()).unwrap();
+        let retry = |r: anyhow::Result<Option<String>>| {
+            let mut k = Known::new((0, String::new())).unwrap();
+            k.add(&crate::ext::vault(&d), |_| r.as_ref().map(Clone::clone).map_err(|e| anyhow::anyhow!("{e}")));
+            (k.retry.is_some(), k.full.len())
+        };
+        assert_eq!(retry(Err(anyhow::anyhow!("locked"))), (true, 0));
+        assert_eq!(retry(Ok(Some("n3w-Secret".into()))), (false, 1));
+        assert_eq!(retry(Ok(None)), (false, 0));
     }
 
     #[test]

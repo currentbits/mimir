@@ -32,8 +32,8 @@ to the services you connected.
 - **Scanned PDFs**: their pages go to the bot's AI account as photos, unless you set a local document model
   (Settings → Scanned PDFs). Then they go to Ollama at the address you gave (this computer by default), and only
   their text, plus any page it couldn't read, reaches the AI account.
-- **Messaging apps** carry the messages you exchange there (Telegram, Slack, Discord). What looks like a password,
-  key or token in a bot's reply is hidden first, here and in the app ([Security](security.md)).
+- **Messaging apps** carry the messages you exchange there (Telegram, Slack, Discord). What looks like a key or
+  token, or is one of your saved logins, is hidden in a bot's reply first, here and in the app ([Security](security.md)).
 - **Meetings**: transcription and speaker separation run on your computer. A transcript leaves only when a bot reads it
   (it then goes to that bot's AI account like any other message). Without the built-in engine, the OpenAI-compatible
   fallback sends audio to that service.

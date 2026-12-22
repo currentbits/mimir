@@ -698,7 +698,7 @@ fn html_text(html: &str, lines: bool) -> String {
 }
 
 /// Passwords, tokens and keys don't belong in memory. Checks the vault's own values and the shapes replies are masked
-/// for (redact.rs: keys and tokens, private keys, app passwords, authenticator keys, a password given as one).
+/// for (redact.rs: keys and tokens, private keys, app passwords, authenticator keys).
 pub(crate) fn looks_secret(db: &Db, text: &str) -> Option<&'static str> {
     if crate::ext::vault_values(db).iter().any(|(_, v)| v.len() >= 4 && text.contains(v.as_str())) {
         return Some("one of your saved logins");

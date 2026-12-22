@@ -89,7 +89,8 @@ async fn post_signed(url: &str, body: &str, sig: Option<String>) -> anyhow::Resu
     if let Some(sig) = sig {
         req = req.header("x-hub-signature-256", sig);
     }
-    let res = req.send().await?;
+    // The address can hold a key (a Home Assistant webhook's id): kept out of errors and the log.
+    let res = req.send().await.map_err(|e| e.without_url())?;
     let status = res.status();
     if status.is_redirection() {
         let to = res.headers().get(reqwest::header::LOCATION).and_then(|l| l.to_str().ok()).and_then(|l| res.url().join(l).ok()).and_then(|u| u.host_str().map(String::from));
@@ -113,7 +114,7 @@ fn settle(db: &Db, o: &Outgoing, sent: anyhow::Result<()>) {
     let r = match sent {
         Ok(()) => db.outbox_sent(o.id),
         Err(e) => {
-            eprintln!("webhook out to {} failed: {e:#}", o.ext);
+            eprintln!("webhook out to {} failed: {e:#}", crate::redact::site(&o.ext));
             db.outbox_failed(o.id, &format!("{e:#}"), 0).map(|_| ())
         }
     };
@@ -185,6 +186,14 @@ mod tests {
         // Any 2xx is delivered.
         let (ok, _) = answering("HTTP/1.1 204 No Content").await;
         post_signed(&ok, "{}", None).await.unwrap();
+    }
+
+    /// A webhook's address can be its key (Home Assistant's /api/webhook/<id>): a failed send doesn't carry it on.
+    #[tokio::test]
+    async fn the_address_stays_out_of_errors() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let e = format!("{:#}", post_signed(&format!("http://{closed}/api/webhook/HOOK-ID"), "{}", None).await.unwrap_err());
+        assert!(!e.contains("HOOK-ID"), "{e}");
     }
 
     #[tokio::test]

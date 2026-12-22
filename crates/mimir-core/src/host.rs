@@ -64,11 +64,13 @@ pub fn secret_try_get(name: &str) -> Result<Option<String>> {
 }
 
 pub fn secret_set(name: &str, value: &str) -> Result<()> {
-    // A saved login changed: replies are checked against the new value (redact.rs keeps hashes, made again on this).
+    let saved = SECRETS.get().context("no secret store in this process")?.set(name, value);
+    // A saved login changed: replies are checked against the new value (redact.rs keeps hashes, made again on this, so
+    // only once the new one can be read).
     if name.starts_with("vault:") {
         crate::redact::logins_changed();
     }
-    SECRETS.get().context("no secret store in this process")?.set(name, value)
+    saved
 }
 
 /// Accounts that take an API key: (secret name, env var fallback).

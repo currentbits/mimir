@@ -106,6 +106,15 @@ def pair(channel, code):
     check(f"{channel} paired", until(lambda: any("aired" in x for x in posted(channel, t)), 10), posted(channel, t))
 
 
+def new_code():
+    """Another pairing code: one isn't logged after a pairing (#381), `mimir serve` prints it when it starts."""
+    log = lambda: open(f"{DIR}/serve.log").read()
+    check("the next pairing code isn't in the log (#381)", not re.search(r"pairing code is [0-9A-F]{10}", log()), log()[-300:])
+    at = len(log()); procs[-1].kill(); procs[-1].wait()
+    procs[-1] = subprocess.Popen([BIN, "serve"], env=env, stderr=err, stdout=err)
+    return until(lambda: "slack connected" in log()[at:] and (m := re.search(r"/pair (\S+)", log()[at:])) and m[1], 20)
+
+
 def chat_id(channel):
     return q("SELECT chat_id FROM chats WHERE channel='slack' AND external=?", channel)[0][0]
 
@@ -113,10 +122,8 @@ def chat_id(channel):
 try:
     code1 = until(lambda: (m := re.search(r"/pair (\S+)", open(f"{DIR}/serve.log").read())) and m[1], 15)
     pair("C1", code1)
-    code2 = until(lambda: (ms := re.findall(r"next pairing code is (\S+)", open(f"{DIR}/serve.log").read())) and ms[0], 10)
-    pair("C2", code2)
-    code3 = until(lambda: (ms := re.findall(r"next pairing code is (\S+)", open(f"{DIR}/serve.log").read())) and len(ms) > 1 and ms[1], 10)
-    pair("C3", code3)
+    pair("C2", new_code())
+    pair("C3", new_code())
 
     # 1. Every envelope is acked, and Slack's retry (a late ack, same ts, new envelope_id) is deduped by mark_seen:
     # answered once, not twice.

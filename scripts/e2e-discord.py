@@ -89,6 +89,15 @@ def q(sql, *p):
     c = sqlite3.connect(f"{HOME}/mimir.db"); r = c.execute(sql, p).fetchall(); c.commit(); return r
 
 
+def new_code():
+    """Another pairing code: one isn't logged after a pairing (#381), `mimir serve` prints it when it starts."""
+    log = lambda: open(f"{DIR}/serve.log").read()
+    check("the next pairing code isn't in the log (#381)", not re.search(r"pairing code is [0-9A-F]{10}", log()), log()[-300:])
+    at = len(log()); procs[-1].kill(); procs[-1].wait()
+    procs[-1] = subprocess.Popen([BIN, "serve"], env=env, stderr=err, stdout=err)
+    return until(lambda: "discord connected" in log()[at:] and (m := re.search(r"/pair (\S+)", log()[at:])) and m[1], 20)
+
+
 try:
     code = until(lambda: (m := re.search(r"/pair (\S+)", open(f"{DIR}/serve.log").read())) and m[1], 15)
     t = time.time(); dm(f"/pair {code}")
@@ -158,7 +167,7 @@ try:
     check("a 'yes' reply to a card allows it (#375)", bool(a4) and status4 == "approved", status4)
 
     # A second chat, paired by someone else.
-    code2 = until(lambda: (ms := re.findall(r"next pairing code is (\S+)", open(f"{DIR}/serve.log").read())) and ms[0], 10)
+    code2 = new_code()
     t = time.time(); dm(f"/pair {code2}", channel="201", user="501")
     check("second chat paired", until(lambda: any("Paired" in x for x in texts(t, "201")), 10), texts(t, "201"))
 

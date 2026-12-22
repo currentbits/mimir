@@ -65,10 +65,22 @@ def texts(since, chat=42):
     return [text(c) for c in calls(since) if c["method"] in ("sendMessage", "editMessageText", "sendMessageDraft", "sendRichMessage", "sendRichMessageDraft") and str(c.get("chat_id")) == str(chat) and sent(c)]
 
 
+def new_code():
+    """Another pairing code: one isn't logged after a pairing (#381), `mimir serve` prints it when it starts."""
+    log = lambda: open(f"{DIR}/serve.log").read()
+    check("the next pairing code isn't in the log (#381)", not re.search(r"pairing code is [0-9A-F]{10}", log()), log()[-300:])
+    at = len(log()); procs[-1].kill(); procs[-1].wait()
+    procs[-1] = subprocess.Popen([BIN, "serve"], env=env, stderr=err, stdout=err)
+    return until(lambda: "telegram connected" in log()[at:] and (m := re.search(r"/pair (\S+)", log()[at:])) and m[1], 20)
+
+
 try:
     code = until(lambda: (m := re.search(r"/pair (\S+)", open(f"{DIR}/serve.log").read())) and m[1], 15)
     t = time.time(); msg(f"/pair {code}")
     check("paired", until(lambda: any("aired" in x for x in texts(t)), 10), texts(t))
+    code2 = new_code()
+    t = time.time(); msg(f"/pair {code2}", 43)
+    check("chat 43 paired", until(lambda: any("aired" in x for x in texts(t, 43)), 10), texts(t, 43))
     ai = lambda: open(f"{DIR}/ai.log").read()
 
     # 1. A slow routine in this very chat: typing at once, one note after a few seconds, then the reply.
@@ -88,9 +100,6 @@ try:
     t = time.time(); msg(f"DELETE ROUTINE {rid}")
     a = until(lambda: q("SELECT id, tg_message_id FROM approvals WHERE status='pending' AND chat_id=42"), 15)
     check("chat 42 turn waits on approval", a, q("SELECT * FROM approvals"))
-    code2 = re.findall(r"next pairing code is (\S+)", open(f"{DIR}/serve.log").read())[-1]
-    t = time.time(); msg(f"/pair {code2}", 43)
-    check("chat 43 paired", until(lambda: any("aired" in x for x in texts(t, 43)), 10), texts(t, 43))
     t = time.time(); msg("hello two", 43)
     check("other chat: reply while 42 waits on approval", until(lambda: any("OK: hello two" in x for x in texts(t, 43)), 10), texts(t, 43))
     check("other chat: no busy note", not any("Finishing" in x for x in texts(t, 43)), texts(t, 43))

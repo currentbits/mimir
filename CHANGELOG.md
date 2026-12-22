@@ -24,6 +24,12 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 - **WhatsApp says what didn't arrive.** A message it reports as undelivered shows as not sent in Runs. The 24-hour
   window is remembered over a restart, messages sent while the bot connects arrive when Meta retries, and files over
   20 MB are refused.
+- **Bots don't repeat your secrets.** API keys, tokens, app passwords, private keys and your saved logins show as
+  "•••• (a secret, not shown)" in replies, everywhere they go, and the run log says something was hidden.
+- **Errors and logs keep addresses to themselves.** Your private calendar link, a tool server's or webhook's key and
+  chat apps' file links no longer appear in them. The pairing code isn't logged either: only `mimir serve` prints one,
+  at startup, so restart it for another.
+- **A photo stays with its message.** A bot on Claude Code can open the photos you just sent, not other chats' photos.
 - **Corrections and `/skill` commands work as replies.** Quoting a message no longer hides what you wrote.
 
 ### Personalization and integrations

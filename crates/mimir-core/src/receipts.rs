@@ -270,7 +270,7 @@ pub fn needs_others(done_when: &str) -> bool {
 /// already. A receipt where there is one ("Sent an email to …"), else the step's own summary. Not what only reads, nor
 /// steps that only shape the reply itself (a checklist, buttons, a plan offered, a file to attach to it).
 pub fn changed(db: &Db, run: i64) -> anyhow::Result<Vec<String>> {
-    const REPLY_ONLY: &[&str] = &["progress_set", "ask_choice", "plan_propose", "send_file", "ask_bot"];
+    const REPLY_ONLY: &[&str] = &["progress_set", "ask_choice", "plan_propose", "send_file", "ask_bot", "secret_hidden"];
     Ok(calls_of(db, run)?
         .iter()
         .filter(|c| done(c) && !REPLY_ONLY.contains(&c.tool.as_str()) && !crate::tools::is_read_only(db, &c.tool))
