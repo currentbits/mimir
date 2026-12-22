@@ -761,9 +761,9 @@ mod tests {
         })
         .await;
         let w = WhatsApp { api, ..WhatsApp::new("302", "t", "s").unwrap() };
-        let e = w.download("7".into()).await.unwrap_err();
+        let e = w.download("7".into()).await.map(|b| b.len()).unwrap_err();
         assert!(format!("{e:#}").contains("over 20 MB"), "{e:#}");
-        let e = w.download("8".into()).await.unwrap_err();
+        let e = w.download("8".into()).await.map(|b| b.len()).unwrap_err();
         assert!(format!("{e:#}").contains("over 20 MB"), "cut off while it streams, whatever it said: {e:#}");
         assert_eq!(w.download("9".into()).await.unwrap(), b"hello");
     }
