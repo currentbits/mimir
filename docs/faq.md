@@ -60,7 +60,7 @@ and what it saved then is marked unconfirmed until you say it looks right
 
 **Is it safe to connect my email?** Reading is read-only: nothing is marked read, moved or deleted. Drafts go to your
 Drafts folder. Sending shows who it's to and the whole text, and asks every time; at most 20 a day from one chat. It
-signs in with an app password you can revoke without changing your real one.
+uses Google or Microsoft sign-in or a separate app password. See [Connect your email](connect.md#email).
 
 **What if I don't answer an approval?** After 5 minutes it counts as no. A routine's approval waits 24 hours in
 **Needs you** instead, since nobody was watching when it asked.

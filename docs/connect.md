@@ -11,7 +11,7 @@ server's private database when you [self-host](self-hosting.md); they never go i
 
 Bots can search and read your inbox, write drafts, and send an email when you approve it. They use IMAP and SMTP, the
 standard mail protocols, with an **app password**: a separate password just for Mimir that you can revoke any time,
-without changing your real one. Outlook and Microsoft 365 sign in with Microsoft instead ([below](#outlook)).
+without changing your real one. You can also [sign in with Google](#gmail) for Gmail. For Outlook and Microsoft 365, [sign in with Microsoft](#outlook).
 
 You can add **more than one mailbox** (work and personal, say). Bots search all of them unless you name one, show which
 mailbox each email is in, and send or draft from the one you say (the first one otherwise). The approval card says
@@ -58,8 +58,20 @@ sign-in is kept in the keychain and renewed on its own; if it ends (you changed 
 says so and **Sign in with Microsoft** again replaces it. On a [self-hosted server](self-hosting.md), the browser comes
 back to an address that doesn't load: copy it from the address bar and paste it in Mimir, as with ChatGPT.
 
-Gmail isn't done this way: Google requires a security review for apps that read mail, so Gmail keeps the app
-password, which works well.
+### Gmail
+
+1. In [Google Cloud](https://console.cloud.google.com/), create or select a project and enable the Gmail API.
+   Configure the OAuth consent screen. For an external project in Testing, add yourself as a test user.
+   [Google expires these refresh tokens after seven days](https://developers.google.com/identity/protocols/oauth2#expiration).
+   This applies to both Gmail and Calendar. For ongoing use, review the requirements for publishing your app.
+2. Create an [OAuth client for a desktop app](https://developers.google.com/identity/protocols/oauth2/native-app).
+   Copy its client ID and client secret into **Settings → Email → Gmail**. Keep the secret private.
+3. Choose **Sign in with Google**. On a server, paste the complete return address from your browser into Mimir.
+   Mimir checks the mailbox before saving the connection.
+
+[Google requires the full mail scope for IMAP and SMTP](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol).
+Mimir still asks for approval to send each message. Calendar access has its own sign-in. Remove the mailbox
+to forget its tokens in Mimir. To revoke access at Google, remove your app under your Google account's connections.
 
 ### What bots can then do
 
@@ -108,7 +120,25 @@ enough ("call the dentist at 4").
 
 ## Calendar
 
-Bots can read your calendar, and put things in it through links you click.
+### Read your calendar with Google or Microsoft
+
+Open **Settings → Read your calendar** and choose a service.
+
+- For **Google Calendar**, enable the Google Calendar API in your Google Cloud project and create a desktop
+  OAuth client as in [Gmail](#gmail). Enter its client ID and secret. You can skip the Gmail setup.
+- For **Outlook / Microsoft 365**, register a public client as in [Outlook](#outlook) and allow delegated
+  [Calendars.Read](https://learn.microsoft.com/en-us/graph/api/calendar-list-calendarview?view=graph-rest-1.0).
+  Enter the client ID and, for a single-tenant app, the directory ID.
+
+Sign in to grant read access. Mimir checks the coming week and shows the connected address. This reads timed
+events on the primary calendar, including invitees, for meetings, calendar routines and private chats.
+Adding events still requires a separate CalDAV connection or opening an add-to-calendar link yourself.
+
+One signed-in calendar is active at a time. **Sign in again** renews the connection. **Disconnect** removes it
+from Mimir. If you also saved an iCal link, Mimir uses it when the account cannot be read or after you disconnect.
+Remove that link in Meetings to stop both sources.
+
+### Read by link instead
 
 ### 1. Find your calendar's private link
 
@@ -140,8 +170,7 @@ Calendar** with an app password (it uses CalDAV, the standard calendar protocol)
 
 The user name is your address. If you connected the same account's email, the server is filled in and the password
 can stay empty. **Connect** signs in and finds your calendars; it picks the first one that takes events, and
-**Other calendar** lets you choose another. **Google Calendar** needs Google's own sign-in for this, which Mimir
-doesn't do yet; there, bots give you add-to-calendar links instead (below).
+**Other calendar** lets you choose another. For Google Calendar and Outlook, bots offer add-to-calendar links (below).
 
 ### What bots can then do
 

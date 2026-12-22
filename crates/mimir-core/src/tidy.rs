@@ -207,7 +207,7 @@ pub async fn get_to_know(db: &Db, provider: &Provider, bot: i64, chat: i64) -> R
         let mail = crate::email::search(&acc, "INBOX", &crate::email::criteria(None, None, Some(since), false)?, 150).await?;
         parts.push(format!("<email>\n{}\n</email>", mail.iter().map(|m| format!("- {} | {} | {}", m.date, flat(&m.from), flat(&m.subject))).collect::<Vec<_>>().join("\n")));
     }
-    if crate::host::secret_get(crate::calendar::SECRET).is_some() {
+    if crate::calendar::linked() {
         let now = crate::db::now();
         let events = crate::calendar::events(now - 30 * 86_400, now + 14 * 86_400).await?;
         let when = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local).format("%a %Y-%m-%d %H:%M").to_string()).unwrap_or_default();
@@ -217,7 +217,7 @@ pub async fn get_to_know(db: &Db, provider: &Provider, bot: i64, chat: i64) -> R
         ));
     }
     if parts.is_empty() {
-        bail!("connect your email (Settings → Email) or your calendar link (Meetings) first");
+        bail!("connect your email (Settings → Email) or your calendar (Settings → Calendar, or its link in Meetings) first");
     }
     let n = propose_from(db, provider, bot, chat, "know_me", KNOW_SYSTEM, &parts.join("\n"), "Found in your", true).await?;
     db.set_setting(KNOW_ME, &crate::db::now().to_string())?;

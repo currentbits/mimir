@@ -1,4 +1,5 @@
 import { useContext, useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { invoke } from '../api'
 import { ago } from '../format'
 import { Markdown } from '../markdown'
@@ -7,8 +8,10 @@ import { useLeave } from './inbox'
 import { useLoad, HOUSEHOLD, Bots } from '../shared'
 import type { Bot, Kind, Skill } from '../types'
 import { dueOf, SaveTask } from './capture'
+import { AboutYou } from './about-you'
+import './memory.css'
 
-type EntryRow = {
+export type EntryRow = {
   capture_key?: string | null
   id: number; kind: Kind; title: string; body: string; source: string; created_at: number
   status: 'active' | 'superseded' | 'forgotten'; superseded_by: number | null; access_count: number; pinned?: boolean; background?: boolean
@@ -27,28 +30,170 @@ const KINDS: { id: Kind; title: string; empty: string }[] = [
 
 const KIND_SINGULAR: Record<Kind, string> = { convention: 'Preference', knowledge: 'Fact', task: 'Task' }
 
+// ---------------- search: words, dates and filters ----------------
+
+/** A span of saved dates, unix seconds, from inclusive and to exclusive. */
+type Span = { from: number; to: number; label: string }
+
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+const MONTH_NAME = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' })
+const DAY_NAME = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+const at = (d: Date) => Math.floor(d.getTime() / 1000)
+const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate())
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)
+
+/** A month name ("march", "mar", "sept"): its index, or -1. Three-letter forms are read only with a year or "in". */
+const monthOf = (w: string, strict: boolean) => {
+  const full = MONTHS.indexOf(w)
+  // "may" is a word too: a month only with a year or "in" before it.
+  if (full >= 0) return strict || w !== 'may' ? full : -1
+  if (!strict) return -1
+  return w === 'sept' ? 8 : MONTHS.findIndex(m => w.length === 3 && m.startsWith(w))
+}
+
+/** A month or year as a span: a month without a year is the latest one that has started. */
+function periodOf(month: number, year: number | null, now: Date): Span {
+  if (month < 0) {
+    const y = year as number
+    return { from: at(new Date(y, 0, 1)), to: at(new Date(y + 1, 0, 1)), label: String(y) }
+  }
+  const y = year ?? (month > now.getMonth() ? now.getFullYear() - 1 : now.getFullYear())
+  const start = new Date(y, month, 1)
+  return { from: at(start), to: at(new Date(y, month + 1, 1)), label: MONTH_NAME.format(start) }
+}
+
+/** Reads a date out of a search ("last week", "in March", "2025", "before June", "2026-03-14"): the span of saved
+ *  dates it means, and the words left to search for. */
+function readWhen(query: string, now = new Date()): { span: Span; phrase: string; rest: string } | null {
+  const q = query.toLowerCase()
+  const today = dayStart(now)
+  const found = (index: number, text: string, span: Span) => ({ span, phrase: text.trim(), rest: (query.slice(0, index) + ' ' + query.slice(index + text.length)).replace(/\s+/g, ' ').trim() })
+  let m: RegExpExecArray | null
+  if ((m = /\b(?:saved\s+)?today\b/.exec(q))) return found(m.index, m[0], { from: at(today), to: at(addDays(today, 1)), label: 'today' })
+  if ((m = /\b(?:saved\s+)?yesterday\b/.exec(q))) return found(m.index, m[0], { from: at(addDays(today, -1)), to: at(today), label: 'yesterday' })
+  if ((m = /\b(?:in\s+the\s+)?(?:last|past)\s+(\d{1,3})\s+(day|week|month)s?\b/.exec(q))) {
+    const n = Number(m[1]), unit = m[2]
+    const from = unit === 'day' ? addDays(today, -n + 1) : unit === 'week' ? addDays(today, -7 * n + 1) : new Date(today.getFullYear(), today.getMonth() - n, today.getDate() + 1)
+    return found(m.index, m[0], { from: at(from), to: Infinity, label: `in the last ${n} ${unit}${n === 1 ? '' : 's'}` })
+  }
+  if ((m = /\b(this|last|past)\s+(week|month|year)\b/.exec(q))) {
+    const [, which, unit] = m
+    if (which === 'past') {
+      const from = unit === 'week' ? addDays(today, -6) : unit === 'month' ? new Date(today.getFullYear(), today.getMonth() - 1, today.getDate() + 1) : new Date(today.getFullYear() - 1, today.getMonth(), today.getDate() + 1)
+      return found(m.index, m[0], { from: at(from), to: Infinity, label: `in the past ${unit}` })
+    }
+    const back = which === 'last' ? 1 : 0
+    if (unit === 'week') {
+      // Weeks start on Monday.
+      const monday = addDays(today, -((today.getDay() + 6) % 7) - 7 * back)
+      return found(m.index, m[0], { from: at(monday), to: at(addDays(monday, 7)), label: `${which} week` })
+    }
+    if (unit === 'month') {
+      const start = new Date(today.getFullYear(), today.getMonth() - back, 1)
+      return found(m.index, m[0], { from: at(start), to: at(new Date(start.getFullYear(), start.getMonth() + 1, 1)), label: `in ${MONTH_NAME.format(start)}` })
+    }
+    const year = periodOf(-1, today.getFullYear() - back, now)
+    return found(m.index, m[0], { ...year, label: `in ${year.label}` })
+  }
+  if ((m = /\b((?:19|20)\d{2})-(\d{2})(?:-(\d{2}))?\b/.exec(q))) {
+    const y = Number(m[1]), mo = Number(m[2]) - 1, d = m[3] ? Number(m[3]) : 0
+    if (mo < 0 || mo > 11 || (m[3] && (d < 1 || d > 31))) return null
+    if (!d) { const month = periodOf(mo, y, now); return found(m.index, m[0], { ...month, label: `in ${month.label}` }) }
+    const start = new Date(y, mo, d)
+    if (start.getMonth() !== mo) return null
+    return found(m.index, m[0], { from: at(start), to: at(addDays(start, 1)), label: `on ${DAY_NAME.format(start)}` })
+  }
+  // "before March", "since 2025", "after june 2026", "in may", "march 2026", "march", "2025".
+  const relative = (rel: string | undefined, span: Span): Span =>
+    rel === 'before' ? { from: -Infinity, to: span.from, label: `before ${span.label}` }
+    : rel === 'after' ? { from: span.to, to: Infinity, label: `after ${span.label}` }
+    : rel === 'since' || rel === 'from' ? { from: span.from, to: Infinity, label: `since ${span.label}` }
+    : { ...span, label: `in ${span.label}` }
+  if ((m = /\b(?:(before|after|since|from|in)\s+)?(?:([a-z]{3,9})\s+)?((?:19|20)\d{2})\b/.exec(q))) {
+    const month = m[2] ? monthOf(m[2], true) : -1
+    if (m[2] && month < 0) {
+      // "dentist 2025": the year alone.
+      const i = m.index + m[0].lastIndexOf(m[3])
+      return found(i, m[3], relative(undefined, periodOf(-1, Number(m[3]), now)))
+    }
+    return found(m.index, m[0], relative(m[1], periodOf(month, Number(m[3]), now)))
+  }
+  const re = /\b(?:(before|after|since|from|in)\s+)?([a-z]{3,9})\b/g
+  while ((m = re.exec(q))) {
+    const month = monthOf(m[2], !!m[1])
+    if (month >= 0) return found(m.index, m[0], relative(m[1], periodOf(month, null, now)))
+    // "in march" read past "in": try the next word on its own too.
+    if (m[1]) re.lastIndex = m.index + m[0].length - m[2].length
+  }
+  return null
+}
+
+/** Search words as the bots' search takes them: letters and digits, two or more, lower case, accents ignored. */
+const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+const wordsOf = (s: string) => [...new Set(fold(s).split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 2))]
+
+/** Where each search word starts a word in a memory: its label, its text, where it was learned, what you said. */
+const FIELDS: { key: 'title' | 'body' | 'source' | 'asked'; name: string }[] = [
+  { key: 'title', name: 'the label' }, { key: 'body', name: 'the text' }, { key: 'source', name: 'where it was learned' }, { key: 'asked', name: 'what you said' },
+]
+function matchOf(r: EntryRow, words: string[]): { field: string; words: string[] }[] {
+  const out: { field: string; words: string[] }[] = []
+  for (const f of FIELDS) {
+    const tokens = wordsOf(r[f.key] ?? '')
+    const hit = words.filter(w => tokens.some(t => t.startsWith(w)))
+    if (hit.length) out.push({ field: f.name, words: hit })
+  }
+  return out
+}
+
+type Filters = { kind: 'any' | Kind; from: 'any' | 'you' | 'bots' | 'tidy' | 'import' | 'know_me'; state: 'any' | 'pinned' | 'background' | 'unconfirmed' | 'ended' | 'corrected' | 'replaced' | 'forgotten'; when: 'any' | 'week' | 'month' | 'year' | 'older' }
+const NO_FILTERS: Filters = { kind: 'any', from: 'any', state: 'any', when: 'any' }
+const filtersOn = (f: Filters) => (Object.keys(f) as (keyof Filters)[]).filter(k => f[k] !== 'any').length
+
+const WHEN_DAYS: Record<Exclude<Filters['when'], 'any'>, number> = { week: 7, month: 30, year: 365, older: 365 }
+
+const ordinal = (n: number) => n === 1 ? 'first' : n === 2 ? 'second' : n === 3 ? 'third' : `#${n}`
+
 export function MemoryView({ chatId, onChange }: { chatId: number; onChange: () => void }) {
   const rows = useLoad(() => invoke<EntryRow[]>('entries', { chatId }), [chatId])
   // How much of the standing memory (what every reply is given) is used.
   const standing = useLoad(() => invoke<{ used: number; budget: number; count: number }>('standing_memory', { chatId }), [chatId, rows.data?.map(r => `${r.id}:${r.status}:${r.pinned}:${r.background}`).join()])
   const [query, setQuery] = useState('')
-  const [found, setFound] = useState<number[] | null>(null)
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS)
+  const [showFilters, setShowFilters] = useState(false)
+  // The query whose date was dismissed ("march" meant the word, not the month).
+  const [literal, setLiteral] = useState<string | null>(null)
+  // The bots' search answer, with what it answered: one for another query, chat or list is never shown.
+  const [found, setFound] = useState<{ key: string; ids: number[] } | null>(null)
   const [history, setHistory] = useState<'now' | 'all' | 'timeline'>('now')
   const [adding, setAdding] = useState<'one' | 'import' | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  // Another chat: its own memory, so the last chat's search, filters and notes go.
+  const [shownChat, setShownChat] = useState(chatId)
+  if (shownChat !== chatId) {
+    setShownChat(chatId); setQuery(''); setFilters(NO_FILTERS); setLiteral(null); setFound(null); setErr(null); setAdding(null)
+  }
+
+  // The clock for date searches, read when the search or a filter changes rather than on every render.
+  const [now, setNow] = useState(() => new Date())
+  const when = literal === query ? null : readWhen(query, now)
+  const words = wordsOf(when ? when.rest : query)
+  const all = rows.data ?? []
+  // The list as searched: after a change (a correction, a forget) the search runs again, so a result is never an old id.
+  const listKey = all.map(r => `${r.id}:${r.status}`).join()
+  const key = `${chatId}\n${words.join(' ')}\n${listKey}`
 
   useEffect(() => {
-    const q = query.trim()
-    if (!q) return
-    const t = setTimeout(() => invoke<{ id: number }[]>('search', { chatId, query: q }).then(r => setFound(r.map(e => e.id)), e => setErr(String(e))), 150)
-    return () => clearTimeout(t)
-  }, [query, chatId])
+    if (!words.length || !rows.data) return
+    let live = true
+    const t = setTimeout(() => invoke<{ id: number }[]>('search', { chatId, query: words.join(' ') })
+      .then(r => { if (live) { setFound({ key, ids: r.map(e => e.id) }); setErr(null) } }, e => { if (live) setErr(String(e)) }), 150)
+    return () => { live = false; clearTimeout(t) }
+  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const hits = query.trim() ? found : null
   const refresh = () => { rows.reload(); onChange() }
   const act = (p: Promise<unknown>) => p.then(() => { setErr(null); refresh() }, e => setErr(String(e)))
 
-  const all = rows.data ?? []
   const byId = new Map(all.map(r => [r.id, r]))
   const inactive = all.filter(r => r.status !== 'active').length
   const visible = history === 'all' ? all : all.filter(r => r.status === 'active')
@@ -60,23 +205,106 @@ export function MemoryView({ chatId, onChange }: { chatId: number; onChange: () 
     for (let p = replaced.get(id); p !== undefined && out.length < 50; p = replaced.get(p)) { const r = byId.get(p); if (r) out.push(r) }
     return out
   }
-  const card = (r: EntryRow, showKind = false) => <MemoryCard key={r.capture_key ?? r.id} r={r} versions={earlier(r.id)} act={act} chatId={chatId} showKind={showKind} />
+  const card = (r: EntryRow, showKind = false, why?: string[]): ReactNode => <MemoryCard key={r.capture_key ?? r.id} r={r} versions={earlier(r.id)}
+    next={r.superseded_by ? byId.get(r.superseded_by) : undefined} act={act} chatId={chatId} showKind={showKind} why={why} />
   const pinned = history === 'now' ? visible.filter(r => r.pinned) : []
   const background = history === 'now' ? visible.filter(r => r.background) : []
+
+  // ---- results: shown while there are words, a date or a filter ----
+  const searching = !!words.length || !!when || filtersOn(filters) > 0
+  const ranked = found?.key === key ? found.ids : null
+  const rank = new Map((ranked ?? []).map((id, i) => [id, i]))
+  const nowSec = at(now)
+  const ended = (r: EntryRow) => !!r.valid_until && r.valid_until <= nowSec
+  const keep = (r: EntryRow) => {
+    const f = filters
+    if (f.kind !== 'any' && r.kind !== f.kind) return false
+    if (f.from !== 'any' && (f.from === 'you' ? r.origin !== 'you' : f.from === 'bots' ? r.origin !== 'bot' : r.origin !== f.from)) return false
+    // History: with the History tab, or when asking for what was replaced or forgotten.
+    const old = f.state === 'replaced' || f.state === 'forgotten'
+    if (!old && history !== 'all' && r.status !== 'active') return false
+    switch (f.state) {
+      case 'pinned': if (!r.pinned || r.status !== 'active') return false; break
+      case 'background': if (!r.background || r.status !== 'active') return false; break
+      case 'unconfirmed': if (!r.tainted || r.status !== 'active') return false; break
+      case 'ended': if (!ended(r)) return false; break
+      case 'corrected': if (!replaced.has(r.id) && (r.missteps ?? 0) < 2) return false; break
+      case 'replaced': if (r.status !== 'superseded') return false; break
+      case 'forgotten': if (r.status !== 'forgotten') return false; break
+    }
+    if (f.when !== 'any') {
+      const edge = nowSec - WHEN_DAYS[f.when] * 86400
+      if (f.when === 'older' ? r.created_at >= edge : r.created_at < edge) return false
+    }
+    if (when && (r.created_at < when.span.from || r.created_at >= when.span.to)) return false
+    return true
+  }
+  const results = searching ? all.filter(keep).flatMap(r => {
+    const m = words.length ? matchOf(r, words) : []
+    const pos = rank.get(r.id)
+    if (words.length && !m.length && pos === undefined) return []
+    return [{ r, m, pos }]
+  }).sort((a, b) =>
+    // The bots' search order first, then other word matches (more words, then in the label), then newest.
+    (a.pos ?? 1e9) - (b.pos ?? 1e9)
+    || b.m.reduce((n, x) => n + x.words.length, 0) - a.m.reduce((n, x) => n + x.words.length, 0)
+    || Number(b.m[0]?.field === 'the label') - Number(a.m[0]?.field === 'the label')
+    || b.r.created_at - a.r.created_at) : []
+  const whyOf = ({ r, m, pos }: (typeof results)[number]) => {
+    const out: string[] = []
+    if (m.length) out.push('Matches ' + m.map(x => `${x.words.map(w => `“${w}”`).join(', ')} in ${x.field}`).join('; '))
+    else if (pos !== undefined) out.push('Found by the search your bots use')
+    if (when) out.push(`Saved ${DAY_NAME.format(new Date(r.created_at * 1000))}, ${when.span.label}`)
+    if (r.status !== 'active') { out.push(r.status === 'forgotten' ? 'Your bots no longer find it: forgotten' : `Your bots no longer find it: replaced by #${r.superseded_by}`); return out }
+    if (words.length) {
+      if (pos !== undefined) out.push(pos < 3 ? `Your bots would find this ${ordinal(pos + 1)} for these words` : `Your bots’ search ranks it ${pos + 1} of ${ranked!.length}`)
+      else if (ranked) out.push('A weak match: your bots’ search leaves it out next to the better ones')
+    }
+    if (r.tainted) out.push('Waiting for you: a bot sees it, labelled, only when it searches; it isn’t brought up on its own')
+    else if (words.length && (r.background || ended(r))) out.push(`${r.background ? 'In background' : 'Ended'}: brought up at half weight when a message needs it`)
+    return out
+  }
+  const searchHint = when && !words.length ? `Memories saved ${when.span.label}.` : null
+
+  const filterSelect = <K extends keyof Filters>(k: K, label: string, options: [Filters[K], string][]) => (
+    <label className={'mem-filter' + (filters[k] !== 'any' ? ' on' : '')}>
+      <select className="select" aria-label={label} value={filters[k]} onChange={e => { setFilters(f => ({ ...f, [k]: e.target.value as Filters[K] })); setNow(new Date()) }}>
+        {options.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+      </select>
+    </label>
+  )
+  const nFilters = filtersOn(filters)
 
   return (
     <>
       <div className="page-head"><div><h1 className="display">Memory</h1>
         <p className="lead">What your bots know about you here. Correct it, pin it, or forget it anytime.</p></div>
         <button className="btn btn-primary head-action" onClick={() => setAdding(a => a === 'one' ? null : 'one')}><Icon name="plus" size={14} />Add memory</button></div>
-      <div className="searchbar">
-        <label className="search"><Icon name="search" size={15} /><input className="input" placeholder="Search memory" aria-label="Search memory" value={query} onChange={e => setQuery(e.target.value)} /></label>
+      <div className="searchbar mem-searchbar" role="search" aria-label="Search memory">
+        <label className="search"><Icon name="search" size={15} /><input className="input" type="search" placeholder="Search memory, or try “last month”" aria-label="Search memory"
+          value={query} onChange={e => { setQuery(e.target.value); setNow(new Date()) }} onKeyDown={e => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery('') } }} /></label>
+        <button type="button" className={'btn btn-ghost mem-filters-toggle' + (nFilters ? ' on' : '')} aria-expanded={showFilters} aria-controls="mem-filters"
+          onClick={() => setShowFilters(v => !v)} title="Filter by type, where it came from, state and date">
+          <Icon name="settings" size={14} />Filters{nFilters ? <span className="count">{nFilters}</span> : null}</button>
         <Segmented size="sm" label="Which memories" value={history} onChange={setHistory}
           options={[{ id: 'now', label: 'Current' }, { id: 'all', label: `History${inactive ? ` · ${inactive}` : ''}` }, { id: 'timeline', label: 'Timeline' }]} />
         {/* The tidy-up reads a chat's conversations; the household has none. */}
         {chatId !== HOUSEHOLD && <TidyButton chatId={chatId} onDone={refresh} />}
         <button className="btn btn-ghost" onClick={() => setAdding(a => a === 'import' ? null : 'import')} title="Bring in what another assistant remembers about you"><Icon name="archive" size={14} />Import</button>
       </div>
+      {showFilters && (
+        <div className="mem-filters" id="mem-filters" role="group" aria-label="Memory filters">
+          {filterSelect('kind', 'Type', [['any', 'Any type'], ['convention', 'Preferences'], ['knowledge', 'Facts'], ['task', 'Tasks']])}
+          {filterSelect('from', 'Where it came from', [['any', 'From anywhere'], ['you', 'Added by you'], ['bots', 'Learned by a bot'], ['tidy', 'From a tidy-up'], ['import', 'Imported'], ['know_me', 'Email & calendar']])}
+          {filterSelect('state', 'State', [['any', 'Any state'], ['pinned', 'Pinned'], ['background', 'Background'], ['unconfirmed', 'Waiting for you'], ['ended', 'Ended'], ['corrected', 'Corrected'], ['replaced', 'Replaced'], ['forgotten', 'Forgotten']])}
+          {filterSelect('when', 'Saved', [['any', 'Saved anytime'], ['week', 'This past week'], ['month', 'This past month'], ['year', 'This past year'], ['older', 'Over a year ago']])}
+          {nFilters > 0 && <button type="button" className="btn btn-sm btn-ghost" onClick={() => setFilters(NO_FILTERS)}>Clear</button>}
+        </div>
+      )}
+      {when && (
+        <p className="mem-when" aria-live="polite"><Icon name="clock" size={13} /><span>Saved <b>{when.span.label}</b>{words.length ? <>, matching the other words</> : null}.</span>
+          <button type="button" className="linkish" onClick={() => setLiteral(query)}>Search “{when.phrase}” as words instead</button></p>
+      )}
       {(err || rows.error) && <p className="error">{err || rows.error}</p>}
       {standing.data && standing.data.count > 0 && (() => {
         const pct = Math.round(standing.data.used * 100 / standing.data.budget)
@@ -92,28 +320,39 @@ export function MemoryView({ chatId, onChange }: { chatId: number; onChange: () 
       {adding === 'one' && <div className="editor-card"><Editor submit="Save memory" onCancel={() => setAdding(null)} onSave={(kind, title, body) => act(invoke('remember', { chatId, kind, title, body, supersedes: null })).then(() => setAdding(null))} /></div>}
       {adding === 'import' && <ImportMemory chatId={chatId} onDone={() => { setAdding(null); refresh() }} />}
 
-      {hits ? (
-        <>
-          <div className="section-title"><h2>Results</h2><span className="count">{hits.length}</span></div>
-          {hits.length ? <div className="mem-list">{hits.map(id => byId.get(id)).filter((r): r is EntryRow => !!r).map(r => card(r, true))}</div>
-            : <Empty icon="search" title="Nothing matches">Search matches whole words and the start of words.</Empty>}
-        </>
+      {searching ? (
+        <section aria-label="Search results">
+          <div className="section-title"><h2>Results</h2><span className="count" aria-live="polite">{results.length}</span>
+            {searchHint && <span className="hint">{searchHint}</span>}
+            {words.length > 0 && !ranked && !err && <span className="hint">Checking how your bots would find them…</span>}</div>
+          {results.length ? <div className="mem-list">{results.map(x => card(x.r, true, whyOf(x)))}</div>
+            : <Empty icon="search" title="Nothing matches">
+              {words.length ? 'Search matches whole words and the start of words. ' : ''}
+              {history !== 'all' && inactive ? <>Replaced and forgotten memories are in <button type="button" className="linkish" onClick={() => setHistory('all')}>History</button>. </> : null}
+              {nFilters ? <button type="button" className="linkish" onClick={() => setFilters(NO_FILTERS)}>Clear the filters</button> : null}
+            </Empty>}
+        </section>
       ) : history === 'timeline' ? (
         <Timeline chatId={chatId} entries={all} card={card} />
-      ) : visible.length === 0 ? (
-        <Empty icon="memory" title="Nothing remembered yet">
-          Tell a bot something about yourself, like “my dentist is Dr. Lee”. It’s saved here with where it was learned, and you can correct or forget it anytime.
-        </Empty>
-      ) : [{ id: 'pinned', title: 'Pinned' }, ...KINDS, { id: 'background', title: 'Background' }].map(k => {
-        const items = k.id === 'pinned' ? pinned : k.id === 'background' ? background : visible.filter(r => r.kind === k.id && !pinned.includes(r) && !background.includes(r))
-        return items.length ? (
-          <section key={k.id}>
-            <div className="section-title"><h2>{k.title}</h2><span className="count">{items.length}</span>
-              {k.id === 'background' && <span className="hint">Not kept in mind, but found when a message needs it.</span>}</div>
-            <div className="mem-list">{items.map(r => card(r))}</div>
-          </section>
-        ) : null
-      })}
+      ) : (
+        <>
+          <AboutYou key={chatId} entries={all} card={card} chatId={chatId} />
+          {visible.length === 0 ? (
+            <Empty icon="memory" title="Nothing remembered yet">
+              Tell a bot something about yourself, like “my dentist is Dr. Lee”. It’s saved here with where it was learned, and you can correct or forget it anytime.
+            </Empty>
+          ) : [{ id: 'pinned', title: 'Pinned' }, ...KINDS, { id: 'background', title: 'Background' }].map(k => {
+            const items = k.id === 'pinned' ? pinned : k.id === 'background' ? background : visible.filter(r => r.kind === k.id && !pinned.includes(r) && !background.includes(r))
+            return items.length ? (
+              <section key={k.id}>
+                <div className="section-title"><h2>{k.title}</h2><span className="count">{items.length}</span>
+                  {k.id === 'background' && <span className="hint">Not kept in mind, but found when a message needs it.</span>}</div>
+                <div className="mem-list">{items.map(r => card(r))}</div>
+              </section>
+            ) : null
+          })}
+        </>
+      )}
     </>
   )
 }
@@ -422,9 +661,36 @@ function ImportMemory({ chatId, onDone }: { chatId: number; onDone: () => void }
   )
 }
 
-function MemoryCard({ r, versions, act, chatId, showKind }: { r: EntryRow; versions: EntryRow[]; act: (p: Promise<unknown>) => Promise<unknown>; chatId: number; showKind: boolean }) {
+/** Plain answers to "where did this come from, who keeps it, is it used, was it corrected": one line each. */
+function aboutOf(r: EntryRow, who: string, chatId: number, versions: EntryRow[], next: EntryRow | undefined, botName: (id: number) => string): [string, string][] {
+  const day = (t: number) => DAY_NAME.format(new Date(t * 1000))
+  const endedAt = r.valid_until && r.valid_until * 1000 <= Date.now() ? r.valid_until : null
+  const out: [string, string][] = []
+  out.push(['Origin', `${who === 'no source' ? 'Where it came from wasn’t recorded' : who[0].toUpperCase() + who.slice(1)}, ${day(r.created_at)}${r.source && r.origin !== 'bot' && who !== r.source ? ` · “${r.source}”` : ''}`])
+  const keeper = r.for_bot ? `only ${botName(r.for_bot)}` : 'all your bots'
+  out.push(['Scope', chatId === HOUSEHOLD ? `Household: shared with every chat in it, for ${keeper}` : `This chat, for ${keeper}`])
+  out.push(['Status', r.status === 'forgotten' ? 'Forgotten: your bots no longer use it. Erase it to delete it for good.'
+    : r.status === 'superseded' ? `Replaced${next ? ` on ${day(next.created_at)}` : ''} by #${r.superseded_by}: your bots use that one instead.`
+    : r.tainted ? 'Waiting for you to say it looks right: until then it’s not in replies, and a bot sees it, labelled, only when it searches.'
+    : r.pinned ? 'Pinned: in every reply.'
+    : endedAt ? `Ended ${day(endedAt)}: found by search as history, not kept in mind.`
+    : r.background ? 'Background: not kept in mind, found by search when a message needs it.'
+    : r.kind === 'convention' ? 'Preferences come first in every reply, while there’s room; otherwise found by search.'
+    : 'Recent facts and tasks are in every reply, while there’s room; older ones are found by search.'])
+  const fixes = [
+    versions.length ? `Corrects ${versions.length === 1 ? 'an earlier version' : `${versions.length} earlier versions`} (#${versions[0].id}).` : '',
+    (r.missteps ?? 0) >= 2 ? `Replies that used it were corrected ${r.missteps}×.` : '',
+  ].filter(Boolean).join(' ')
+  if (fixes) out.push(['Correction', fixes])
+  if (r.access_count > 0) out.push(['Recall', `Found by search ${r.access_count}×, counting searches on this page.`])
+  return out
+}
+
+function MemoryCard({ r, versions, next, act, chatId, showKind, why }: { r: EntryRow; versions: EntryRow[]; next?: EntryRow; act: (p: Promise<unknown>) => Promise<unknown>; chatId: number; showKind: boolean; why?: string[] }) {
   const [editing, setEditing] = useState(false)
   const [showVersions, setShowVersions] = useState(false)
+  const [showAbout, setShowAbout] = useState(false)
+  const aboutId = `mem-about-${r.id}`
   const [check, setCheck] = useState<{ busy?: boolean; note?: string }>({})
   const botOf = useContext(Bots)
   // Who wrote it is recorded by Mimir; "source" is what the bot said about where it learned it.
@@ -463,6 +729,7 @@ function MemoryCard({ r, versions, act, chatId, showKind }: { r: EntryRow; versi
       ) : (
         <p className="mem-body">{r.body}</p>
       )}
+      {!!why?.length && <ul className="mem-why" aria-label="Why it’s here">{why.map(w => <li key={w}>{w}</li>)}</ul>}
       <div className="mem-meta">
         {showKind && <span>{KIND_SINGULAR[r.kind]}</span>}
         {/* Where it came from, unless it's the usual: you. */}
@@ -499,8 +766,15 @@ function MemoryCard({ r, versions, act, chatId, showKind }: { r: EntryRow; versi
           {showVersions ? 'hide' : versions.length === 1 ? 'earlier version' : `${versions.length} earlier versions`}</button>}
         {r.status === 'superseded' && <span className="lineage">replaced by #{r.superseded_by}</span>}
         {r.status === 'forgotten' && <span className="gone">forgotten</span>}
+        <button type="button" className="linkish" aria-expanded={showAbout} aria-controls={aboutId} onClick={() => setShowAbout(v => !v)}>{showAbout ? 'hide details' : 'details'}</button>
         <span className="mem-id">#{r.id}</span>
       </div>
+      {showAbout && (
+        <dl className="mem-about" id={aboutId}>
+          {aboutOf(r, who, chatId, versions, next, id => botOf(id).name).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
+          {r.asked && <div><dt>You said</dt><dd className="selectable">“{r.asked.length > 240 ? r.asked.slice(0, 240) + '…' : r.asked}”</dd></div>}
+        </dl>
+      )}
       {check.busy && <p className="mem-check"><span className="typing" aria-hidden="true"><i /><i /><i /></span>Replaying past corrections…</p>}
       {check.note && (
         <p className="mem-check">{check.note}

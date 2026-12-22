@@ -1,6 +1,8 @@
 //! Your calendar, from its private iCal link (Google Calendar's "secret address in iCal format", Outlook's published
 //! calendar): which meeting is on now (its name and who's invited) and which are about to start. No account access,
 //! no permissions; the link is kept in the keychain. Recurring meetings are expanded with their rules.
+//! Or, signed in to Outlook or Google Calendar to read it (calendar_cloud.rs): then that account is read, and the link
+//! is only the fallback when the account can't be.
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
@@ -9,6 +11,11 @@ use std::time::{Duration, Instant};
 
 /// The secret-store key for the link.
 pub const SECRET: &str = "calendar_url";
+
+/// There's a calendar to read: the iCal link, or an Outlook / Google account signed in to read it.
+pub fn linked() -> bool {
+    crate::host::secret_get(SECRET).is_some() || crate::calendar_cloud::connected().is_some()
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
@@ -296,16 +303,33 @@ pub async fn check(url: &str) -> Result<usize> {
     Ok(events_between(&body, now - 86_400, now + 6 * 86_400).len())
 }
 
+/// Events overlapping [from, to): from the signed-in account when there is one (the link when that can't be read),
+/// else from the link.
+async fn read(from: i64, to: i64) -> Result<Vec<Event>> {
+    #[cfg(test)]
+    if let Some(body) = TEST_ICS.lock().unwrap().clone() {
+        return Ok(events_between(&body, from, to));
+    }
+    if let Some(c) = crate::calendar_cloud::connected() {
+        match crate::calendar_cloud::events(&c, from, to).await {
+            Ok(v) => return Ok(v),
+            Err(e) if crate::host::secret_get(SECRET).is_none() => return Err(e),
+            Err(_) => {} // ponytail: the account's sign-in ended or the service is down; the link still works
+        }
+    }
+    Ok(events_between(&ics().await?, from, to))
+}
+
 /// The meeting on now (started up to 10 min ago, or starting within 5): the one that started last.
 pub async fn now() -> Option<Event> {
     let t = crate::db::now();
-    let events = events_between(&ics().await.ok()?, t - 4 * 3600, t + 300);
+    let events = read(t - 4 * 3600, t + 300).await.ok()?;
     events.into_iter().filter(|e| e.start <= t + 300 && e.end > t).max_by_key(|e| e.start)
 }
 
 /// Everything on the calendar overlapping [from, to), in order: for the bots' calendar_list.
 pub async fn events(from: i64, to: i64) -> Result<Vec<Event>> {
-    let mut v = events_between(&ics().await?, from, to);
+    let mut v = read(from, to).await?;
     v.sort_by_key(|e| e.start);
     Ok(v)
 }
@@ -324,8 +348,8 @@ pub fn run_note(ev: &Event) -> String {
 
 /// Meetings starting in [from, to): for "about to start" offers.
 pub async fn starting(from: i64, to: i64) -> Vec<Event> {
-    match ics().await {
-        Ok(body) => events_between(&body, from, to).into_iter().filter(|e| e.start >= from && e.start < to).collect(),
+    match read(from, to).await {
+        Ok(v) => v.into_iter().filter(|e| e.start >= from && e.start < to).collect(),
         Err(_) => vec![],
     }
 }

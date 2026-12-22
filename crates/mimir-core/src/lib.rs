@@ -97,6 +97,7 @@ pub mod vault;
 pub mod watch;
 pub mod caldav;
 pub mod calendar;
+pub mod calendar_cloud;
 pub mod email;
 pub mod events;
 pub mod files;
@@ -1192,8 +1193,8 @@ pub(crate) fn not_connected(ctx: &ToolCtx) -> String {
     let missing: Vec<&str> = [
         (email::account(db).is_none(), "email (search, read, draft, send): Settings → Email"),
         (
-            host::secret_get(calendar::SECRET).is_none() && caldav::account(db).is_none(),
-            "your calendar: Settings → Calendar to add events, or the calendar link in Meetings to read it",
+            !calendar::linked() && caldav::account(db).is_none(),
+            "your calendar: Settings → Calendar to sign in to Outlook or Google Calendar (or add events), or the calendar link in Meetings to read it",
         ),
         // Claude, Codex and grok search the web on their own (provider.rs), whether or not a service is set up.
         (

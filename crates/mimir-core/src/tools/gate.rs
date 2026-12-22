@@ -75,8 +75,9 @@ pub(super) fn usable(ctx: &ToolCtx, tool: &str) -> bool {
         && (tool != "web_search" || search_service(&ctx.db).is_some())
         // X search once an X API token is saved.
         && (tool != "x_search" || crate::host::api_key("x").is_some())
-        // Your calendar, once one is linked, and like meetings only in a conversation with you alone.
-        && (tool != "calendar_list" || (crate::host::secret_get(crate::calendar::SECRET).is_some() && ctx.db.chat_private(ctx.chat_id)))
+        // Your calendar, once one is linked (its iCal link or a read-only Outlook / Google sign-in), and like meetings
+        // only in a conversation with you alone.
+        && (tool != "calendar_list" || (crate::calendar::linked() && ctx.db.chat_private(ctx.chat_id)))
         // Adding to it, once one is connected for that (CalDAV), likewise.
         && (tool != "calendar_create" || (crate::caldav::account(&ctx.db).is_some() && ctx.db.chat_private(ctx.chat_id)))
         // The browser keeps a profile (history, cookies) on disk, so it's out too.

@@ -287,7 +287,7 @@ function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills =
         <div id={`${id}-when`} className="rf-hints">
           {w.mode === 'once' && <span className={w.dateTime && !valid ? 'error' : 'hint'}>{w.dateTime && !valid
             ? 'Choose a future time before 2100.' : 'Uses your local time. After it runs successfully, it leaves this list.'}</span>}
-          {w.mode === 'calendar' && <span className="hint">Uses the calendar linked in Meetings. External meetings include someone from another email domain. Private chats only.</span>}
+          {w.mode === 'calendar' && <span className="hint">Uses the calendar in Settings or the iCal link in Meetings. External meetings include someone from another email domain. Private chats only.</span>}
           {w.mode === 'mail' && <span className="hint"><code>from:</code> an address or domain, <code>subject:</code> a word or "a phrase", and any other words the email must contain. Mimir checks new mail every 2 minutes; mail that doesn’t match costs nothing.</span>}
           {w.mode === 'slack' && <span className="hint">The <code>#channel</code> (a channel the bot is in), <code>from:@person</code>, and any words the message must contain. Mimir watches it itself; messages that don’t match cost nothing.</span>}
           {w.mode === 'github' && <span className="hint">Events like <code>issues.opened</code>, <code>pull_request</code> or <code>push</code> (several with commas; none for any), and <code>repo:owner/name</code>. Point a GitHub webhook at the address shown after saving; other events are taken without a run.</span>}

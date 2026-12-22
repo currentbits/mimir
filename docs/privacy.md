@@ -8,7 +8,7 @@ to the services you connected.
 | What | Where |
 |---|---|
 | Memories, bots, chats (searchable by your bots with `chat_search`), routines, runs, approvals, meetings (transcripts, your notes, speaker names, summaries) | `~/.mimir/mimir.db` (one SQLite file; `MIMIR_HOME` moves it) |
-| Bot tokens, API keys (including Brave Search's), saved logins, tool-server tokens and sign-ins, the calendar link, the email and calendar app passwords, the Outlook sign-in | The OS keychain (macOS Keychain, Windows Credential Manager, the Linux keyring); on a server, its database; the data folder is owner-only (mode 0700) |
+| Bot tokens, API keys (including Brave Search's), saved logins, tool-server tokens and sign-ins, the calendar link, the email and calendar app passwords, Google and Microsoft sign-ins | The OS keychain (macOS Keychain, Windows Credential Manager, the Linux keyring); on a server, its database; the data folder is owner-only (mode 0700) |
 | Your mailboxes' server names and addresses (not their passwords), the Outlook app's client ID | `~/.mimir/mimir.db` (settings) |
 | The chats' file workspaces (notes, lists, drafts bots keep) | `~/.mimir/files/chat-<id>/`, with earlier versions under `.history/` |
 | Photos you send (and a scanned PDF's pages) | `~/.mimir/media/`, deleted after 60 days |
@@ -49,6 +49,8 @@ to the services you connected.
 - **Email**, once connected: Mimir signs in to *your* mail server (over TLS) to search, read and save drafts, and
   sends through your outgoing server what you approve, to the people it's addressed to. An email a bot reads goes to
   its AI account like any other text it reads.
+- **Calendar**. Signing in lets Mimir read timed events and invitees from Google or Microsoft. [Connection details](connect.md#calendar).
+- **Browser notifications**. If enabled, the browser's push service receives empty approval alerts and the configured server contact. See [self-hosting](self-hosting.md#install-on-a-phone-and-get-approval-notifications).
 - **Web search**, once set up: the queries go to Brave Search or your own SearXNG.
 - **Add-to-calendar links**: nothing is sent until you open one; then Google Calendar or Outlook gets the event in it.
 - **Events you approve** go to the calendar server you connected in Settings → Calendar, and nowhere else.

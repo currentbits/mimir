@@ -23,6 +23,7 @@ use tower_http::services::{ServeDir, ServeFile};
 struct App {
     host: Arc<Host>,
     token: Arc<String>,
+    push: Arc<crate::web_push::Push>,
 }
 
 /// MIMIR_ADMIN_TOKEN, else one generated on first run and kept in the database.
@@ -185,7 +186,12 @@ async fn api(State(app): State<App>, Path(cmd): Path<String>, body: axum::body::
             Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({"error": format!("bad request body: {e}")}))).into_response(),
         }
     };
-    match app.host.call(&cmd, &args).await {
+    let result = if cmd.starts_with("web_push_") {
+        app.push.call(&cmd, &args).await
+    } else {
+        app.host.call(&cmd, &args).await
+    };
+    match result {
         Ok(v) => Json(v).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": format!("{e:#}")}))).into_response(),
     }
@@ -236,7 +242,9 @@ pub async fn run(db: Db, home: PathBuf, listen: &str) -> Result<()> {
     let host = Arc::new(Host::new(db.clone(), home, Arc::new(DbSecrets(db)), tokio::runtime::Handle::current(), "server"));
     host.restart_all();
 
-    let state = App { host, token: Arc::new(token.clone()) };
+    let push = Arc::new(crate::web_push::Push::new(host.db.clone(), &token));
+    tokio::spawn(push.clone().run());
+    let state = App { host, token: Arc::new(token.clone()), push };
     let mut app = Router::new()
         // Photos and files dropped into the chat are sent base64 (up to 20 MB as files); the token is checked first.
         .route(

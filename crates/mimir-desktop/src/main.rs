@@ -507,7 +507,7 @@ async fn notifier(app: AppHandle) {
         if tick % 20 == 1
             && !app.state::<meeting::Meeting>().status().recording
             && host.db.setting("meeting_offer").ok().flatten().as_deref() != Some("off")
-            && mimir_core::host::secret_get(mimir_core::calendar::SECRET).is_some()
+            && mimir_core::calendar::linked()
         {
             let t = mimir_core::db::now();
             // A meeting with others, starting in the coming minute (or just started).

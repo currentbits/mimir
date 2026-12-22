@@ -363,6 +363,18 @@ pub async fn access_token(key: &str, what: &str) -> Result<String> {
     }
 }
 
+/// Which address signed in, from Google's ID token: made for this app, by Google, and an address Google verified.
+pub(crate) fn google_address(answer: &Value, client_id: &str) -> Result<String> {
+    let claims = crate::oauth::id_claims(answer["id_token"].as_str().unwrap_or(""), client_id)?;
+    if !matches!(claims["iss"].as_str(), Some("https://accounts.google.com" | "accounts.google.com")) {
+        bail!("the sign-in answer didn't come from Google; start again");
+    }
+    if claims["email_verified"] != true && claims["email_verified"] != "true" {
+        bail!("Google hasn't verified that account's address");
+    }
+    Ok(claims["email"].as_str().filter(|u| u.contains('@')).context("Google didn't say which address signed in")?.to_string())
+}
+
 /// An ID token's claims, without checking its signature: it came straight from the token endpoint over TLS, which
 /// OpenID Connect accepts in place of that (Core 1.0, 3.1.3.7). Checks it was made for `client_id`.
 pub fn id_claims(token: &str, client_id: &str) -> Result<Value> {

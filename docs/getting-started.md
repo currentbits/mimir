@@ -64,6 +64,10 @@ works. **Continue** unlocks once it does.
 
 ## 3. What you want off your plate
 
+Open **Example** beside a choice to see a sample, the information it uses and the connections it needs.
+On the final step you can rehearse with made-up data. To send the displayed first task to your bot, tick
+**Start this with … when I finish**. You can also leave it unchecked and write your own message later.
+
 Next, tap up to three things you want help with (a morning briefing, your to-dos, email, meetings, looking things up,
 watching pages and prices, a weekly look back), or skip it. At the end your first bot suggests a starter team for
 them on one card: a new bot from a template for each job that has one (with its routines), and skills from the
@@ -96,9 +100,9 @@ No public URL or port forwarding is needed: Mimir connects out to each service. 
 
 Each takes a few minutes, and bots can do a lot more with them:
 
-- **Email** (Settings → Email): an app password from Gmail, iCloud or Fastmail. Bots can search and read your inbox,
+- **Email** (Settings → Email): sign in with Google or Microsoft, or use an app password. Bots can search and read your inbox,
   write drafts, and send what you approve.
-- **Calendar** (Meetings → Calendar): your calendar's private iCal link, so bots can read it. To let them add events
+- **Calendar**. Sign in under Settings → Read your calendar or add a private iCal link in Meetings. To let them add events
   too, connect an iCloud, Fastmail or Nextcloud calendar in Settings → Calendar; otherwise they give you one-click
   links to add events.
 - **Web search** (Settings → Web search): a free Brave Search key, for bots on accounts other than Claude.

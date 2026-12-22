@@ -793,11 +793,20 @@ impl Host {
                 ok(())
             }
             // The bots' mailboxes: a list. Saving one signs in once first; the same address again replaces it.
-            "email_accounts" => ok(json!({
-                "accounts": crate::email::accounts(&self.db).into_iter().map(|a| json!({"user": a.user, "host": a.host, "smtp": a.smtp_host, "smtp_port": a.smtp_port, "outlook": a.oauth.is_some()})).collect::<Vec<_>>(),
-                "outlook_client_id": self.db.setting("outlook_client_id")?.unwrap_or_default(),
-                "outlook_tenant": self.db.setting("outlook_tenant")?.unwrap_or_default(),
-            })),
+            // The Google app's secret isn't sent back, only whether one is kept.
+            "email_accounts" => {
+                let (gmail_client_id, gmail_secret) = crate::email::gmail_app(&self.db);
+                ok(json!({
+                    "accounts": crate::email::accounts(&self.db).into_iter().map(|a| {
+                        let with = a.signed_in_with();
+                        json!({"user": a.user, "host": a.host, "smtp": a.smtp_host, "smtp_port": a.smtp_port, "outlook": with == Some("Outlook"), "gmail": with == Some("Gmail")})
+                    }).collect::<Vec<_>>(),
+                    "outlook_client_id": self.db.setting("outlook_client_id")?.unwrap_or_default(),
+                    "outlook_tenant": self.db.setting("outlook_tenant")?.unwrap_or_default(),
+                    "gmail_client_id": gmail_client_id,
+                    "gmail_client_secret_saved": gmail_secret,
+                }))
+            }
             "email_account_save" => {
                 let port: u16 = arg::<Option<u16>>(a, "port")?.unwrap_or(993);
                 let mut acc = crate::email::Account::new(&arg::<String>(a, "host")?, port, &arg::<String>(a, "user")?, &arg::<String>(a, "password")?);
@@ -835,7 +844,28 @@ impl Host {
                 let (user, n) = boxed(|| crate::email::outlook_signed_in(&self.db, &answer)).await?;
                 ok(json!({"user": user, "messages": n}))
             }
-            // Stop whichever sign-in (Outlook, a tool server) is waiting for the browser.
+            // Gmail: Google's sign-in with the person's own Desktop app (client ID and secret; no secret = the kept one).
+            // The app is kept once a sign-in with it worked. Finishing like Outlook's; only Gmail's own sign-in finishes here.
+            "gmail_sign_in" => {
+                let (client_id, secret): (String, String) = (arg(a, "client_id")?, arg::<Option<String>>(a, "client_secret")?.unwrap_or_default());
+                let paste = self.mode == "server";
+                let url = boxed(|| crate::email::gmail_sign_in(&self.db, &client_id, &secret, !paste)).await?;
+                ok(json!({"url": url, "paste": paste}))
+            }
+            "gmail_sign_in_wait" | "gmail_sign_in_paste" => {
+                if !crate::email::gmail_signing_in() {
+                    bail!("no Gmail sign-in in progress; start again");
+                }
+                let answer = if cmd == "gmail_sign_in_wait" {
+                    boxed(crate::oauth::finish).await?
+                } else {
+                    let url: String = arg(a, "url")?;
+                    boxed(|| crate::oauth::paste(&url)).await?
+                };
+                let (user, n) = boxed(|| crate::email::gmail_signed_in(&self.db, &answer)).await?;
+                ok(json!({"user": user, "messages": n}))
+            }
+            // Stop whichever sign-in (Outlook, Gmail, a tool server) is waiting for the browser.
             "sign_in_cancel" => {
                 crate::oauth::cancel();
                 ok(())
@@ -886,6 +916,35 @@ impl Host {
                 boxed(|| crate::hooks::post(&url, &body)).await?;
                 ok(())
             }
+            // Reading your calendar through its service's own read-only sign-in (Outlook over Microsoft Graph, Google
+            // Calendar), with the person's own app: like Outlook mail's, `_wait` on the desktop, `_paste` on a server.
+            // A sign-in of its own, asking only to read calendars; the app IDs are kept for next time, the rest in the
+            // secret store. `sign_in_cancel` stops it.
+            "calendar_cloud" => ok(crate::calendar_cloud::status(&self.db)),
+            "calendar_cloud_sign_in" => {
+                let provider = crate::calendar_cloud::Provider::parse(&arg::<String>(a, "provider")?)?;
+                let client_id: String = arg(a, "client_id")?;
+                let tenant = arg::<Option<String>>(a, "tenant")?.unwrap_or_default();
+                let client_secret = arg::<Option<String>>(a, "client_secret")?.unwrap_or_default();
+                let paste = self.mode == "server";
+                let url = boxed(|| crate::calendar_cloud::sign_in(provider, &client_id, &tenant, &client_secret, !paste)).await?;
+                crate::calendar_cloud::remember(&self.db, provider, &client_id, &tenant)?;
+                ok(json!({"url": url, "paste": paste}))
+            }
+            "calendar_cloud_sign_in_wait" | "calendar_cloud_sign_in_paste" => {
+                if !crate::calendar_cloud::signing_in() {
+                    bail!("no calendar sign-in in progress; start again");
+                }
+                let answer = if cmd == "calendar_cloud_sign_in_wait" {
+                    boxed(crate::oauth::finish).await?
+                } else {
+                    let url: String = arg(a, "url")?;
+                    boxed(|| crate::oauth::paste(&url)).await?
+                };
+                let (provider, user, events) = boxed(|| crate::calendar_cloud::signed_in(&answer)).await?;
+                ok(json!({"provider": provider, "name": provider.name(), "user": user, "events": events}))
+            }
+            "calendar_cloud_disconnect" => ok(crate::calendar_cloud::disconnect()?),
             // Adding events to your calendar (calendar_create) over CalDAV: the server, the login and which calendar.
             // Saving signs in and lists the calendars; no password given keeps the saved one (or the email's, same login).
             "caldav_settings" => {
@@ -1208,7 +1267,7 @@ impl Host {
                     let (p, chat): (_, i64) = (self.provider(bot)?, arg(a, "chat_id")?);
                     return ok(boxed(|| crate::tidy::get_to_know(&self.db, &p, bot, chat)).await?);
                 }
-                let ready = crate::email::account(&self.db).is_some() || secret_get(crate::calendar::SECRET).is_some();
+                let ready = crate::email::account(&self.db).is_some() || crate::calendar::linked();
                 ok(json!({"ready": ready, "done": self.db.setting(crate::tidy::KNOW_ME)?.is_some()}))
             }
             // Replay past corrections against a suggested preference (on request: it costs model calls).
@@ -2222,7 +2281,7 @@ mod tests {
         }
     }
 
-    /// Every command the UI sends is one the host or the desktop app handles: a name with no handler is a button
+    /// Every command the UI sends is one the host, web server or desktop app handles: a name with no handler is a button
     /// that does nothing.
     #[test]
     fn every_ui_command_has_a_handler() {
@@ -2236,7 +2295,9 @@ mod tests {
         let api = &desktop[desktop.find("async fn api(").unwrap()..desktop.find("fn toggle_quick").unwrap()];
         let quoted = |s: &str| s.split('"').filter(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase() || c == '_')).map(String::from).collect::<Vec<_>>();
         let mut known: std::collections::HashSet<String> = quoted(api).into_iter().collect();
-        for line in call.lines().filter(|l| l.trim_start().starts_with('"')) {
+        let web = read("crates/mimir/src/web_push.rs");
+        let web = &web[web.find("pub async fn call").unwrap()..web.find("async fn send").unwrap()];
+        for line in call.lines().chain(web.lines()).filter(|l| l.trim_start().starts_with('"')) {
             if let Some((pat, _)) = line.split_once("=>") {
                 known.extend(quoted(pat));
             }

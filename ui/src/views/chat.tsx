@@ -20,7 +20,7 @@ type Action = { tool: string; summary: string; decision: string; ok: boolean; re
 /** The note under a reply that promised a reminder and set none (receipts.rs NO_REMINDER): it gets a Set it button. */
 const NO_REMINDER = "I said I'd remind you, but no reminder was set."
 
-type UsedMemory = { id: number; kind: Kind; title: string; body: string; status: 'active' | 'superseded' | 'forgotten' }
+type UsedMemory = { created_at?: number; origin?: string; for_bot?: number; tainted?: boolean; id: number; kind: Kind; title: string; body: string; status: 'active' | 'superseded' | 'forgotten' }
 
 type Used = { memories: UsedMemory[]; skills: [number, string][]; pages: string[] }
 
@@ -99,9 +99,14 @@ function Actions({ actions, chatId, runId, onChange }: { actions: Action[]; chat
 
 const count = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
 
+const memoryOrigin: Record<string, string> = {
+  you: 'Added by you', bot: 'Learned by a bot', tidy: 'From a tidy-up', know_me: 'From email or calendar', import: 'Imported',
+}
+
 /** What a reply drew on, as one quiet line; open, each memory can be corrected or forgotten right here. */
 function UsedLine({ used, chatId, onChange }: { used: Used; chatId: number; onChange: () => void }) {
   const [open, setOpen] = useState(false)
+  const botOf = useContext(Bots)
   const [editing, setEditing] = useState<number | null>(null)
   const act = (p: Promise<unknown>) => p.then(onChange, e => tell(String(e)))
   const parts = [
@@ -127,6 +132,10 @@ function UsedLine({ used, chatId, onChange }: { used: Used; chatId: number; onCh
                   </span>
                 ) : <small>{m.status === 'forgotten' ? 'forgotten since' : 'corrected since'}</small>}
               </div>
+              {!!m.created_at && <p className="hint">
+                Matched words in the request · {memoryOrigin[m.origin ?? ''] ?? 'Saved'} {fullTime(m.created_at)}
+                {' · '}{m.for_bot ? `${botOf(m.for_bot).name} only` : 'This chat'} · {m.tainted ? 'Unconfirmed' : 'Confirmed'}
+              </p>}
               {editing === m.id
                 ? <Editor initial={m} submit="Save correction" onCancel={() => setEditing(null)}
                     onSave={(kind, title, body) => act(invoke('remember', { chatId, kind, title, body, supersedes: m.id })).then(() => setEditing(null))} />

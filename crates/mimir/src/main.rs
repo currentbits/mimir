@@ -3,6 +3,7 @@ use mimir_core::{Trigger, db::Db, mcp, provider::Provider, runtime, tools::ToolC
 use std::path::PathBuf;
 
 mod server;
+mod web_push;
 use std::sync::Arc;
 
 const USAGE: &str = "mimir — always-on personal assistants
