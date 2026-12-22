@@ -49,6 +49,8 @@ pub struct Run {
     pub delivered: Option<String>,
     /// In Needs you: how many times this same failure happened (one item for all of them).
     pub repeats: i64,
+    /// In Needs you, a routine's failure: its runs in a row that failed (see `Db::routine_failed`).
+    pub streak: i64,
     /// Of tokens_in, read back from the prompt cache.
     pub cache_read: i64,
     /// Of tokens_in, written to the prompt cache.
@@ -569,6 +571,7 @@ impl Db {
                     parent_run: r.get(16)?,
                     delivered: r.get(17)?,
                     repeats: 1,
+                    streak: 0,
                     cache_read: r.get(18)?,
                     estimated: r.get(19)?,
                     cache_write: r.get(20)?,

@@ -1949,7 +1949,7 @@ impl Core {
         let seen = match crate::watch::gate(&self.db, &r).await {
             Some(crate::watch::Gate::Same) => {
                 self.db.run_unchanged(&r)?;
-                return self.db.routine_done(&r, true);
+                return self.db.routine_unchanged(&r);
             }
             Some(crate::watch::Gate::Run { note, seen }) => {
                 // What changed is someone else's page or mail: the run has read outside content.
@@ -2007,7 +2007,7 @@ impl Core {
                     // The fallback is at its limit too: back to waiting for the bot's own account.
                     crate::Cause::Quota if let Some((_, until)) = fallback => {
                         self.db.fallback_spent(self.bot, *until)?;
-                        self.db.routine_retry(&r, *until)?;
+                        self.db.routine_wait(&r, *until)?;
                         Some(format!("The fallback account was at its usage limit too; this one runs again at {}, when the bot's own account resets.", clock(*until)))
                     }
                     crate::Cause::Quota => {
@@ -2019,13 +2019,13 @@ impl Core {
                         let held = self.db.hold_account(self.bot, self.provider.kind(), &crate::db::Hold { until, why, waive: None })?;
                         // A fallback account set: this one runs again on it straight away (the scheduler's next pass).
                         if self.db.on_fallback(self.bot, now)?.is_some() {
-                            self.db.routine_retry(&r, now)?;
+                            self.db.routine_wait(&r, now)?;
                             if let Some(run) = run {
                                 self.db.run_note(run, &format!("Routines run on the fallback account until {}, then on this one again.", clock(until)))?;
                             }
                             return Ok(());
                         }
-                        self.db.routine_retry(&r, until)?;
+                        self.db.routine_wait(&r, until)?;
                         let who = if held.len() > 1 { "Routines on this AI account wait" } else { "This bot's routines wait" };
                         let note = format!("{who} until {}, when the limit resets; this one runs again then.", clock(until));
                         // Said once, where this routine speaks; Needs you has it too (in English, like the rest of the app).
@@ -2054,7 +2054,16 @@ impl Core {
                     self.db.routine_events_clear(r.id, upto)?;
                 }
                 self.db.routine_done(&r, false)?;
-                let text = format!("Routine #{}: {}", r.id, crate::friendly_error(&e));
+                // Failures in a row: at the third, point at the fix the message gives; at FAILS_PAUSE it's paused. Said
+                // from the cause, without another AI run: a routine that keeps failing doesn't spend more.
+                let streak = self.db.routine_failed(&r, run, &e)?;
+                let mut text = format!("Routine #{}: {}", r.id, crate::friendly_error(&e));
+                if streak >= crate::db::FAILS_PAUSE && self.db.routine(r.id)?.is_some_and(|x| x.failing) {
+                    text.push_str(&format!("\n\n{}", trf("⏸ That's {n} failures in a row, so I've paused this routine. Fix what's wrong, then press Resume in Mimir's Needs you.", &[("n", &streak.to_string())])));
+                } else if streak == crate::db::FAILS_FIX {
+                    let at = [("n", streak.to_string()), ("max", crate::db::FAILS_PAUSE.to_string())];
+                    text.push_str(&format!("\n\n{}", trf("That's {n} failures in a row; try the fix above. At {max} in a row I'll pause this routine until you resume it in Mimir.", &at.each_ref().map(|(k, v)| (*k, v.as_str())))));
+                }
                 crate::hooks::fire(&self.db, self.bot, r.chat_id, crate::hooks::Event::RoutineFailed { routine: r.id, error: &text });
                 // A failed digest-lane routine (incl. one held for quiet hours) says so in the digest.
                 if r.delivery == "digest" {
@@ -2369,68 +2378,101 @@ impl Core {
     /// cards once they're decided.
     /// The waiting tool call (possibly in an MCP subprocess) sees the decision through SQLite.
     async fn approvals(self: Arc<Self>, chans: Vec<Chan>) -> Result<()> {
-        // A card that failed to send: when it was last tried, and how often. Tried again a little later, a few times.
-        let mut failed: std::collections::HashMap<i64, (std::time::Instant, u32)> = Default::default();
+        let mut tries = CardTries::default();
         loop {
-            let quiet = quiet_now(&self.db, chrono::Local::now());
-            // A routine's ask waits hours anyway: its card can wait until quiet hours end. Live asks still go.
-            for mut a in self.db.approvals_to_notify(self.bot).unwrap_or_default().into_iter().filter(|a| !(quiet && a.parked)) {
-                // Channel not connected: leave it pending for the app banner (and a later reconnect).
-                let Some((c, ext)) = Self::chan_for(&chans, a.chat_id, &self.db) else { continue };
-                if failed.get(&a.id).is_some_and(|(at, _)| at.elapsed() < CARD_RETRY) {
+            self.approvals_pass(&chans, &mut tries).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// One pass of the approvals loop.
+    async fn approvals_pass(&self, chans: &[Chan], tries: &mut CardTries) {
+        let quiet = quiet_now(&self.db, chrono::Local::now());
+        // A routine's ask waits hours anyway: its card can wait until quiet hours end. Live asks still go.
+        for mut a in self.db.approvals_to_notify(self.bot).unwrap_or_default().into_iter().filter(|a| !(quiet && a.parked)) {
+            // Channel not connected: leave it pending for the app banner (and a later reconnect).
+            let Some((c, ext)) = Self::chan_for(chans, a.chat_id, &self.db) else { continue };
+            if CardTries::waiting(&tries.cards, a.id) {
+                continue;
+            }
+            a.edit_link = edit_link(&self.db, &a);
+            match c.card(&ext, &a).await {
+                Ok(card) => {
+                    tries.cards.remove(&a.id);
+                    let _ = self.db.approval_shown(a.id, c.kind());
+                    let _ = self.db.approval_mark_notified(a.id, card.as_deref());
+                }
+                // Not marked sent: tried again on a later pass, and the bot hears why if it times out unseen.
+                Err(e) => {
+                    eprintln!("approval #{} card failed: {e:#}", a.id);
+                    let _ = self.db.approval_send_failed(a.id, &format!("{}: {}", c.kind(), crate::tools::truncate(&format!("{e:#}"), 160)));
+                    if CardTries::failed(&mut tries.cards, a.id) {
+                        // Out of tries: a plain note without buttons says where to answer. If that fails too, the app
+                        // still shows the card failed. Either way it isn't tried again.
+                        if self.ask_note(&c, &ext, &a).await {
+                            let _ = self.db.approval_shown(a.id, &format!("{} as a plain note, without its buttons", c.kind()));
+                        }
+                        let _ = self.db.approval_mark_notified(a.id, None);
+                    }
+                }
+            }
+        }
+        // A routine's ask from any other chat (the app's too) also goes to the decisions chat, saying where it's from.
+        if let Some(to) = decisions_chat(&self.db).filter(|_| !quiet)
+            && let Some((c, ext)) = Self::chan_for(chans, to, &self.db)
+        {
+            for mut a in self.db.approvals_to_mirror(self.bot, to).unwrap_or_default() {
+                let id = a.id;
+                // Waiting to try again, or given up on in this process: not marked sent, as it wasn't.
+                if CardTries::waiting(&tries.mirrors, id) || tries.mirrors_lost.contains(&id) {
                     continue;
                 }
                 a.edit_link = edit_link(&self.db, &a);
+                a.summary = format!("{}\n\n{}", a.summary, trf("From: {chat}", &[("chat", &chat_name(&self.db, a.chat_id))]));
                 match c.card(&ext, &a).await {
                     Ok(card) => {
-                        failed.remove(&a.id);
-                        let _ = self.db.approval_shown(a.id, c.kind());
-                        let _ = self.db.approval_mark_notified(a.id, card.as_deref());
+                        tries.mirrors.remove(&id);
+                        let _ = self.db.approval_mark_mirrored(id, to, card.as_deref());
                     }
-                    // Not marked sent: tried again on a later pass, and the bot hears why if it times out unseen.
                     Err(e) => {
-                        eprintln!("approval #{} card failed: {e:#}", a.id);
-                        let _ = self.db.approval_send_failed(a.id, &format!("{}: {}", c.kind(), crate::tools::truncate(&format!("{e:#}"), 160)));
-                        let tries = failed.get(&a.id).map_or(0, |f| f.1) + 1;
-                        if tries >= CARD_TRIES {
-                            failed.remove(&a.id);
-                            let _ = self.db.approval_mark_notified(a.id, None);
-                        } else {
-                            failed.insert(a.id, (std::time::Instant::now(), tries));
+                        eprintln!("approval #{id} card to the decisions chat failed: {e:#}");
+                        if CardTries::failed(&mut tries.mirrors, id) {
+                            // A note there did go: it's been said (no card to edit later). Else its own chat and the app have it.
+                            if self.ask_note(&c, &ext, &a).await {
+                                let _ = self.db.approval_mark_mirrored(id, to, None);
+                            } else {
+                                tries.mirrors_lost.insert(id);
+                            }
                         }
                     }
                 }
             }
-            // A routine's ask from any other chat (the app's too) also goes to the decisions chat, saying where it's from.
-            if let Some(to) = decisions_chat(&self.db).filter(|_| !quiet)
-                && let Some((c, ext)) = Self::chan_for(&chans, to, &self.db)
-            {
-                for mut a in self.db.approvals_to_mirror(self.bot, to).unwrap_or_default() {
-                    let id = a.id;
-                    a.edit_link = edit_link(&self.db, &a);
-                    a.summary = format!("{}\n\n{}", a.summary, trf("From: {chat}", &[("chat", &chat_name(&self.db, a.chat_id))]));
-                    let card = c.card(&ext, &a).await.unwrap_or_else(|e| {
-                        eprintln!("approval #{id} card to the decisions chat failed: {e:#}");
-                        None
-                    });
-                    let _ = self.db.approval_mark_mirrored(id, to, card.as_deref());
-                }
+        }
+        for (a, chat, card) in self.db.mirrors_to_close(self.bot).unwrap_or_default() {
+            if let Some((c, ext)) = Self::chan_for(chans, chat, &self.db) {
+                c.draft_edit(&ext, &card, &verdict(&a)).await;
+                let _ = self.db.mirror_mark_closed(a.id);
             }
-            for (a, chat, card) in self.db.mirrors_to_close(self.bot).unwrap_or_default() {
-                if let Some((c, ext)) = Self::chan_for(&chans, chat, &self.db) {
-                    c.draft_edit(&ext, &card, &verdict(&a)).await;
-                    let _ = self.db.mirror_mark_closed(a.id);
-                }
+        }
+        // Decided in the app, the tray or the CLI, or ran out: the card shows the outcome, without buttons.
+        for (a, card) in self.db.approvals_to_close(self.bot).unwrap_or_default() {
+            // Channel not connected: try again on a later pass.
+            if let Some((c, ext)) = Self::chan_for(chans, a.chat_id, &self.db) {
+                c.draft_edit(&ext, &card, &verdict(&a)).await;
+                let _ = self.db.approval_mark_closed(a.id);
             }
-            // Decided in the app, the tray or the CLI, or ran out: the card shows the outcome, without buttons.
-            for (a, card) in self.db.approvals_to_close(self.bot).unwrap_or_default() {
-                // Channel not connected: try again on a later pass.
-                if let Some((c, ext)) = Self::chan_for(&chans, a.chat_id, &self.db) {
-                    c.draft_edit(&ext, &card, &verdict(&a)).await;
-                    let _ = self.db.approval_mark_closed(a.id);
-                }
+        }
+    }
+
+    /// An ask whose card couldn't be sent: a plain message saying to answer in the app. True if it went.
+    async fn ask_note(&self, c: &Chan, ext: &str, a: &Approval) -> bool {
+        let note = trf("I need your OK for something, but couldn't send its buttons here: {what}. Open Mimir to answer it, in Needs you.", &[("what", &crate::tools::truncate(&a.summary, 300))]);
+        match c.post(ext, None, &note, &[], &mut 0).await {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("approval #{} note failed too: {e:#}", a.id);
+                false
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 }
@@ -2438,6 +2480,33 @@ impl Core {
 /// A card that failed to send is tried again after this, up to CARD_TRIES times in all.
 const CARD_RETRY: Duration = Duration::from_secs(20);
 const CARD_TRIES: u32 = 4;
+
+/// Cards that failed to send, by approval: when each was last tried, and how often. Its own chat's, and the decisions
+/// chat's (with those given up on there, so they aren't tried again in this process).
+#[derive(Default)]
+struct CardTries {
+    cards: std::collections::HashMap<i64, (std::time::Instant, u32)>,
+    mirrors: std::collections::HashMap<i64, (std::time::Instant, u32)>,
+    mirrors_lost: std::collections::HashSet<i64>,
+}
+
+impl CardTries {
+    /// Tried a moment ago: wait before trying again.
+    fn waiting(tries: &std::collections::HashMap<i64, (std::time::Instant, u32)>, id: i64) -> bool {
+        tries.get(&id).is_some_and(|(at, _)| at.elapsed() < CARD_RETRY)
+    }
+
+    /// Another try failed: true when that was the last one.
+    fn failed(tries: &mut std::collections::HashMap<i64, (std::time::Instant, u32)>, id: i64) -> bool {
+        let n = tries.get(&id).map_or(0, |f| f.1) + 1;
+        if n >= CARD_TRIES {
+            tries.remove(&id);
+            return true;
+        }
+        tries.insert(id, (std::time::Instant::now(), n));
+        false
+    }
+}
 
 /// How long a message waits on its chat's routine or earlier reply before saying so.
 const BUSY_NOTE_AFTER: Duration = Duration::from_secs(4);
@@ -2700,6 +2769,225 @@ mod tests {
         assert!(db.due(1, crate::db::now() + 86400).unwrap().iter().all(|x| x.id != once.id), "not on its own");
         db.hold_clear(&key, true).unwrap();
         assert!(db.due(1, crate::db::now()).unwrap().iter().any(|x| x.id == once.id), "Run again");
+    }
+
+    #[tokio::test]
+    async fn a_usage_limit_wait_leaves_the_network_tries() {
+        let p = std::env::temp_dir().join(format!("mimir-quota-tries-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let now = crate::db::now();
+        // Its next slot is far off (29 February), so each try's time is the one that counts.
+        let r = db.routine_create(1, 0, "0 8 29 2 *", "brief me", false).unwrap();
+        let fresh = |db: &Db| db.routine(r.id).unwrap().unwrap();
+        // Two plan-limit waits: waits, not tries.
+        let limited = core_on(&db, &fake_ai("429 Too Many Requests", r#"{"error":{"message":"You exceeded your current quota","type":"insufficient_quota"}}"#).await);
+        for _ in 0..2 {
+            limited.run_routine(&[], fresh(&db), None).await.unwrap();
+            assert_eq!(fresh(&db).retries, 0, "a usage limit isn't a try");
+        }
+        // Then a network blip still gets 5, 15 and 30 minutes.
+        let down = core_on(&db, "http://127.0.0.1:9/v1");
+        for (n, mins) in [(1, 5), (2, 15), (3, 30)] {
+            down.run_routine(&[], fresh(&db), None).await.unwrap();
+            let after = fresh(&db);
+            assert!(after.retries == n && after.next_fire <= crate::db::now() + mins * 60 + 5 && after.next_fire >= now + mins * 60 - 5, "{n}: {after:?}");
+        }
+        assert_eq!(fresh(&db).fails, 0, "tries and waits aren't failures in a row");
+    }
+
+    #[tokio::test]
+    async fn ten_failures_in_a_row_pause_a_routine_until_you_resume_it() {
+        let p = std::env::temp_dir().join(format!("mimir-ten-fails-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let r = db.routine_create(1, 0, "0 9 * * *", "news", false).unwrap();
+        db.c().execute("UPDATE routines SET delivery='digest' WHERE id=?1", [r.id]).unwrap();
+        let fresh = |db: &Db| db.routine(r.id).unwrap().unwrap();
+        let said = |db: &Db, what: &str| -> i64 { db.c().query_row("SELECT count(*) FROM digest_items WHERE routine_id=?1 AND text LIKE ?2", rusqlite::params![r.id, format!("%{what}%")], |x| x.get(0)).unwrap() };
+        let mine = |db: &Db| db.runs_failed(0).unwrap().into_iter().filter(|f| f.routine_id == Some(r.id)).collect::<Vec<_>>();
+        let bad = core_on(&db, &fake_ai("400 Bad Request", r#"{"error":{"message":"model exploded"}}"#).await);
+        let ok = core_on(&db, &fake_ai("200 OK", r#"{"choices":[{"message":{"role":"assistant","content":"Three headlines."}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#).await);
+        // Any success starts the count over.
+        bad.run_routine(&[], fresh(&db), None).await.unwrap();
+        bad.run_routine(&[], fresh(&db), None).await.unwrap();
+        assert_eq!(fresh(&db).fails, 2);
+        ok.run_routine(&[], fresh(&db), None).await.unwrap();
+        assert_eq!(fresh(&db).fails, 0);
+        // Ten in a row: the third points at the fix, once; the tenth pauses it.
+        for n in 1..=10 {
+            bad.run_routine(&[], fresh(&db), None).await.unwrap();
+            let x = fresh(&db);
+            assert_eq!((x.fails, x.paused, x.failing), (n, n == 10, n == 10), "{n}");
+            if n < 10 {
+                let items = mine(&db);
+                assert_eq!((items.len(), items[0].streak, items[0].repeats), (1, n, n), "one item for the streak");
+            }
+            if n == 3 {
+                assert_eq!(said(&db, "3 failures in a row; try the fix above"), 1);
+            }
+        }
+        assert_eq!(said(&db, "failures in a row; try the fix above"), 1, "once per streak");
+        assert_eq!(said(&db, "10 failures in a row, so I've paused this routine"), 1);
+        let key = crate::db::failing_key(r.id);
+        let held = db.holds(crate::db::now()).unwrap();
+        let h = held.iter().find(|h| h.0 == key).expect("Needs you says so");
+        assert!(h.2 == Some(r.id) && h.3.why.contains("10 times in a row") && h.3.why.contains("model exploded"), "{h:?}");
+        assert!(mine(&db).is_empty(), "the pause is its one item");
+        // An eleventh tick doesn't run it, today or tomorrow.
+        assert!(db.due(1, crate::db::now() + 2 * 86400).unwrap().iter().all(|x| x.id != r.id));
+        // It stays paused across a restart, and isn't taken for a pause you chose.
+        drop(db);
+        let db = Db::open(&p).unwrap();
+        assert!(fresh(&db).paused && fresh(&db).failing);
+        let mine_paused = db.routine_create(1, 0, "0 7 * * *", "weather", false).unwrap();
+        db.routine_update(0, mine_paused.id, "0 7 * * *", "weather", false, true, None).unwrap();
+        let x = db.routine(mine_paused.id).unwrap().unwrap();
+        assert!(x.paused && !x.failing);
+        // Resume: runs again from its next time, and the count starts over.
+        db.hold_clear(&key, true).unwrap();
+        let x = fresh(&db);
+        assert!(!x.paused && !x.failing && x.fails == 0 && x.next_fire > crate::db::now(), "{x:?}");
+        assert!(db.holds(crate::db::now()).unwrap().iter().all(|h| h.0 != key));
+        assert!(db.due(1, x.next_fire).unwrap().iter().any(|y| y.id == r.id), "runs again");
+        let bad = core_on(&db, &fake_ai("400 Bad Request", r#"{"error":{"message":"model exploded"}}"#).await);
+        bad.run_routine(&[], fresh(&db), None).await.unwrap();
+        assert_eq!((fresh(&db).fails, fresh(&db).paused), (1, false));
+        // Turning it back on in Routines after a pause counts as resuming too.
+        db.c().execute("UPDATE settings SET value='10' WHERE key=?1", [format!("routine-fails:{}", r.id)]).unwrap();
+        db.routine_update(0, r.id, "0 9 * * *", "news", false, true, None).unwrap();
+        db.routine_update(0, r.id, "0 9 * * *", "news", false, false, None).unwrap();
+        assert_eq!(fresh(&db).fails, 0);
+        // A run you stopped isn't a failure.
+        let run = db.run_start(1, 0, "routine", Some(r.id), "m").unwrap();
+        db.c().execute("UPDATE runs SET status='error', error='Stopped by you' WHERE id=?1", [run]).unwrap();
+        assert_eq!(db.routine_failed(&fresh(&db), Some(run), "Stopped by you").unwrap(), 0);
+        // Nor does a one-off count: one failure already makes it wait for you.
+        let once = db.routine_once(1, 0, crate::db::now() + 60, "book it", false).unwrap();
+        assert_eq!(db.routine_failed(&once, None, "x").unwrap(), 0);
+    }
+
+    /// A Telegram double whose cards (messages with buttons) fail while `cards_fail` is set, and every message while
+    /// `all_fail` is: (address, plain messages sent, card attempts).
+    async fn flaky_telegram(cards_fail: Arc<std::sync::atomic::AtomicBool>, all_fail: Arc<std::sync::atomic::AtomicBool>) -> (String, Arc<std::sync::atomic::AtomicUsize>, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (plain, cards) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let (p, c) = (plain.clone(), cards.clone());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let card = req.contains("inline_keyboard");
+                if card {
+                    c.fetch_add(1, SeqCst);
+                }
+                let fail = all_fail.load(SeqCst) || card && cards_fail.load(SeqCst);
+                if !fail && !card && (req.contains("/sendMessage") || req.contains("/sendRichMessage")) {
+                    p.fetch_add(1, SeqCst);
+                }
+                let body = if fail { r#"{"ok":false,"error_code":400,"description":"Bad Request: nope"}"# } else { r#"{"ok":true,"result":{"message_id":7}}"# };
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}"), plain, cards)
+    }
+
+    #[tokio::test]
+    async fn a_card_that_never_goes_ends_in_a_plain_note() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let p = std::env::temp_dir().join(format!("mimir-card-note-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let core = core_on(&db, "http://127.0.0.1:9");
+        let (cards_fail, all_fail) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        let (api, plain, cards) = flaky_telegram(cards_fail.clone(), all_fail.clone()).await;
+        let chans = vec![Chan::Telegram(Tg::at(&api, "t").unwrap())];
+        let chat = db.pair_external("telegram", "42", "42").unwrap();
+        db.chat_set_owner(chat, "42").unwrap();
+        let mut tries = CardTries::default();
+        // As if CARD_RETRY had passed since each failed try.
+        let later = |t: &mut CardTries| {
+            for v in t.cards.values_mut().chain(t.mirrors.values_mut()) {
+                v.0 = std::time::Instant::now().checked_sub(CARD_RETRY).unwrap();
+            }
+        };
+        let pending = |id| db.approvals_to_notify(1).unwrap().iter().any(|a| a.id == id);
+        let id = db.approval_create(1, chat, "file_write", "Create notes.md", 300, "rule", None).unwrap();
+        core.approvals_pass(&chans, &mut tries).await;
+        core.approvals_pass(&chans, &mut tries).await;
+        assert_eq!(cards.load(SeqCst), 1, "not tried again straight away");
+        for _ in 1..CARD_TRIES - 1 {
+            later(&mut tries);
+            core.approvals_pass(&chans, &mut tries).await;
+        }
+        assert!(pending(id) && plain.load(SeqCst) == 0, "not marked sent while there are tries left");
+        // The last try fails too: a plain note says where to answer, and it isn't tried again.
+        later(&mut tries);
+        core.approvals_pass(&chans, &mut tries).await;
+        assert!(!pending(id) && plain.load(SeqCst) == 1);
+        assert!(db.approval(id).unwrap().unwrap().delivery.unwrap().starts_with("shown:telegram as a plain note"));
+        let n = cards.load(SeqCst);
+        later(&mut tries);
+        core.approvals_pass(&chans, &mut tries).await;
+        assert_eq!(cards.load(SeqCst), n, "no more cards");
+        // The note can't go either: the app still says the card failed.
+        all_fail.store(true, SeqCst);
+        let lost = db.approval_create(1, chat, "file_write", "Create todo.md", 300, "rule", None).unwrap();
+        for _ in 0..CARD_TRIES {
+            later(&mut tries);
+            core.approvals_pass(&chans, &mut tries).await;
+        }
+        assert!(!pending(lost) && db.approval(lost).unwrap().unwrap().delivery.unwrap().starts_with("failed:telegram"));
+    }
+
+    #[tokio::test]
+    async fn a_decisions_chat_card_that_fails_is_tried_again_not_taken_as_sent() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let p = std::env::temp_dir().join(format!("mimir-mirror-retry-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let core = core_on(&db, "http://127.0.0.1:9");
+        let (cards_fail, all_fail) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        let (api, _, cards) = flaky_telegram(cards_fail.clone(), all_fail.clone()).await;
+        let chans = vec![Chan::Telegram(Tg::at(&api, "t").unwrap())];
+        let chat = db.pair_external("telegram", "42", "42").unwrap();
+        db.chat_set_owner(chat, "42").unwrap();
+        let mut tries = CardTries::default();
+        let later = |t: &mut CardTries| {
+            for v in t.cards.values_mut().chain(t.mirrors.values_mut()) {
+                v.0 = std::time::Instant::now().checked_sub(CARD_RETRY).unwrap();
+            }
+        };
+        // A routine's ask from the app goes to the decisions chat too: a failed card there isn't taken as sent, and is tried again.
+        db.pair(crate::host::LOCAL_CHAT, "This computer").unwrap();
+        db.set_setting("decisions_chat", &chat.to_string()).unwrap();
+        let ask = db.approval_create(1, crate::host::LOCAL_CHAT, "email_send", "send it", 3600, "rule", None).unwrap();
+        db.approval_park(ask, "{}", false).unwrap();
+        core.approvals_pass(&chans, &mut tries).await;
+        assert!(db.approval_mirror(ask).unwrap().is_none() && db.approvals_to_mirror(1, chat).unwrap().iter().any(|a| a.id == ask));
+        cards_fail.store(false, SeqCst);
+        later(&mut tries);
+        core.approvals_pass(&chans, &mut tries).await;
+        assert_eq!(db.approval_mirror(ask).unwrap(), Some(chat));
+        assert_eq!(db.mirrors_to_close(1).unwrap().len(), 0, "still pending");
+        // Out of tries there and the note fails too: not marked sent, and not tried again in this process.
+        cards_fail.store(true, SeqCst);
+        all_fail.store(true, SeqCst);
+        let gone = db.approval_create(1, crate::host::LOCAL_CHAT, "email_send", "send that", 3600, "rule", None).unwrap();
+        db.approval_park(gone, "{}", false).unwrap();
+        for _ in 0..CARD_TRIES {
+            later(&mut tries);
+            core.approvals_pass(&chans, &mut tries).await;
+        }
+        assert!(db.approval_mirror(gone).unwrap().is_none());
+        let n = cards.load(SeqCst);
+        later(&mut tries);
+        core.approvals_pass(&chans, &mut tries).await;
+        assert_eq!(cards.load(SeqCst), n, "given up, not retried forever");
     }
 
     #[test]

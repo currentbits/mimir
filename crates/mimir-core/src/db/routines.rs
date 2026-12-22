@@ -75,7 +75,18 @@ pub struct Routine {
     /// The person's "only tell me when …" ("" = whenever there's something): otherwise the run stays silent.
     #[serde(default)]
     pub only_when: String,
+    /// Runs in a row that failed for good (see `Db::routine_failed`); 0 once one works or it's resumed.
+    #[serde(default)]
+    pub fails: i64,
+    /// Paused by Mimir after FAILS_PAUSE failures in a row, not by the person (`paused` is set too).
+    #[serde(default)]
+    pub failing: bool,
 }
+
+/// Failures in a row after which a repeating routine pauses until the person resumes it.
+pub const FAILS_PAUSE: i64 = 10;
+/// Failures in a row at which Needs you and the chat suggest a fix.
+pub const FAILS_FIX: i64 = 3;
 
 /// Routines waiting: until a usage limit resets, or a daily cap's day is over, or (until IDLE) for the person to say
 /// run a one-off again. `why` finishes "Missed 3 runs, …: ".
@@ -228,12 +239,22 @@ fn running_key(id: i64) -> String {
 fn slot_key(id: i64) -> String {
     format!("routine-slot:{id}")
 }
+
+/// A routine's failures in a row.
+fn fails_key(id: i64) -> String {
+    format!("routine-fails:{id}")
+}
+
+/// The hold (until IDLE) that says, in Needs you, that Mimir paused a routine for failing; Resume clears it.
+pub fn failing_key(id: i64) -> String {
+    format!("hold:failing:{id}")
+}
 const NEW_ID: &str = "(SELECT max(coalesce((SELECT max(id) FROM routines), 0), coalesce((SELECT max(routine_id) FROM runs), 0)) + 1)";
 
 impl Routine {
     /// Not a stored routine: what a rehearsal runs as (a one-off, results only in the run log).
     pub fn rehearsal(bot: i64, chat: i64) -> Self {
-        Routine { id: 0, bot_id: bot, chat_id: chat, cron: String::new(), prompt: String::new(), next_fire: 0, quiet: false, paused: false, delivery: String::new(), tainted: false, once: true, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false, only_when: String::new() }
+        Routine { id: 0, bot_id: bot, chat_id: chat, cron: String::new(), prompt: String::new(), next_fire: 0, quiet: false, paused: false, delivery: String::new(), tainted: false, once: true, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false, only_when: String::new(), fails: 0, failing: false }
     }
 }
 
@@ -363,7 +384,9 @@ impl Db {
     pub(super) fn routines_where(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<Routine>> {
         let c = self.c();
         let mut st = c.prepare(&format!("SELECT id, chat_id, cron, prompt, next_fire, bot_id, quiet, paused, delivery, tainted, once, watch, retries, urgent, ends, followup,
-                goal_id IS NOT NULL AND goal_id NOT IN (SELECT id FROM goals WHERE status IN ('active','blocked','review')), goal_id IS NOT NULL, only_when FROM routines WHERE {sql} ORDER BY id"))?;
+                goal_id IS NOT NULL AND goal_id NOT IN (SELECT id FROM goals WHERE status IN ('active','blocked','review')), goal_id IS NOT NULL, only_when,
+                coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'routine-fails:' || routines.id), 0),
+                EXISTS (SELECT 1 FROM settings WHERE key = 'hold:failing:' || routines.id) FROM routines WHERE {sql} ORDER BY id"))?;
         let v = st
             .query_map(p, |r| {
                 Ok(Routine {
@@ -386,6 +409,8 @@ impl Db {
                     goal_held: r.get(16)?,
                     for_goal: r.get(17)?,
                     only_when: r.get(18)?,
+                    fails: r.get(19)?,
+                    failing: r.get(20)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -530,6 +555,10 @@ impl Db {
         if done && !same {
             tx.execute("DELETE FROM routine_events WHERE routine_id=?1", [id])?;
             tx.execute("UPDATE routines SET retries=0 WHERE id=?1", [id])?;
+        }
+        // Turned back on: its failures in a row start over, and Mimir's pause for them (if that's why) is over.
+        if done && r.paused && !paused {
+            tx.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [fails_key(id), failing_key(id)])?;
         }
         tx.commit()?;
         Ok(done)
@@ -699,11 +728,29 @@ impl Db {
         Ok(())
     }
 
+    /// After a usage limit: run again at `at`, like `routine_retry`, but it isn't a try. Waiting for the plan doesn't use
+    /// up the tries a network error gets (5, 15 and 30 minutes).
+    pub fn routine_wait(&self, r: &Routine, at: i64) -> Result<()> {
+        self.c().execute("UPDATE routines SET next_fire=min(next_fire, ?2) WHERE id=?1", params![r.id, at])?;
+        self.c().execute("DELETE FROM settings WHERE key=?1", [running_key(r.id)])?;
+        Ok(())
+    }
+
     /// A routine's run is over and won't be tried again: a one-off is gone, and so is one whose next slot is past its
     /// end. When it worked, its earlier failures leave Needs you (it healed), and the count of tries starts over.
     /// A one-off (a reminder) that failed isn't lost: it waits in Needs you until the person says run it again. Nor is
     /// a first-match event routine ("tell me when the invoice comes"): it waits there with what came.
     pub fn routine_done(&self, r: &Routine, worked: bool) -> Result<()> {
+        self.routine_over(r, worked, worked)
+    }
+
+    /// A watched quiet check that found nothing changed: over like a run that worked (the tries start over, a one-off
+    /// is gone), but no AI ran, so it proves nothing: earlier failures stay in Needs you and still count in a row.
+    pub fn routine_unchanged(&self, r: &Routine) -> Result<()> {
+        self.routine_over(r, true, false)
+    }
+
+    fn routine_over(&self, r: &Routine, worked: bool, healed: bool) -> Result<()> {
         self.c().execute("DELETE FROM settings WHERE key=?1", [running_key(r.id)])?;
         if r.once && !worked {
             return self.hold_set(&format!("hold:routine:{}", r.id), &Hold { until: IDLE, why: "its run failed".into(), waive: None });
@@ -716,13 +763,50 @@ impl Db {
             c.execute("DELETE FROM routine_events WHERE routine_id=?1", [r.id])?;
             c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)", [format!("webhook:{}", r.id), crate::tools::routine_private_key(r.id), crate::tools::drift_key(r.id), slot_key(r.id)])?;
             c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [routine_cap_key(r.id), format!("cap_waived:own:{}", r.id), format!("cap_waived:routine:{}", r.id)])?;
+            c.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [fails_key(r.id), failing_key(r.id)])?;
         } else {
             c.execute("UPDATE routines SET retries=0 WHERE id=?1", [r.id])?;
             c.execute("DELETE FROM settings WHERE key=?1", [slot_key(r.id)])?;
         }
-        if worked {
+        if healed {
             c.execute("INSERT OR IGNORE INTO inbox_dismissed(kind, ref) SELECT 'run', id FROM runs WHERE routine_id=?1 AND status='error'", [r.id])?;
+            c.execute("DELETE FROM settings WHERE key=?1", [fails_key(r.id)])?;
         }
+        Ok(())
+    }
+
+    /// A run that failed for good (after `routine_done(r, false)`): not a usage-limit wait, a try again, a missed slot,
+    /// an interrupted run or one you stopped (none of those come here or count). Returns the failures in a row, counted
+    /// until a run works or the person resumes it. At FAILS_PAUSE a repeating routine pauses, so it stops spending, and
+    /// Needs you says so with Resume (the hold, kept in the database, is what tells this pause from one you chose).
+    /// Not counted for a one-off: one failure already makes it wait for you. A goal's routine counts but doesn't pause:
+    /// its goal's budget and review govern it, and pausing one routine would stall the goal without the goal saying so.
+    pub fn routine_failed(&self, r: &Routine, run: Option<i64>, error: &str) -> Result<i64> {
+        let stopped = match run {
+            Some(id) => self.c().query_row("SELECT coalesce(error, '') = 'Stopped by you' FROM runs WHERE id=?1", [id], |x| x.get(0)).optional()?.unwrap_or(false),
+            None => false,
+        };
+        // Gone already (a one-off, or past its end).
+        let goal: Option<bool> = self.c().query_row("SELECT goal_id IS NOT NULL FROM routines WHERE id=?1", [r.id], |x| x.get(0)).optional()?;
+        let Some(goal) = goal.filter(|_| !r.once && !stopped) else { return Ok(0) };
+        let n = self.setting(&fails_key(r.id))?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0) + 1;
+        self.set_setting(&fails_key(r.id), &n.to_string())?;
+        if n >= FAILS_PAUSE && !goal {
+            self.c().execute("UPDATE routines SET paused=1 WHERE id=?1", [r.id])?;
+            let why = format!("it failed {n} times in a row (latest: {})", crate::tools::truncate(error.lines().next().unwrap_or(""), 160));
+            self.hold_set(&failing_key(r.id), &Hold { until: IDLE, why, waive: None })?;
+        }
+        Ok(n)
+    }
+
+    /// Resume a routine Mimir paused for failing: it goes on from its next time (no catch-up runs, nothing shown as
+    /// missed), and its failures in a row start over.
+    fn routine_resume_failing(&self, id: i64) -> Result<()> {
+        if let Some(r) = self.routine(id)? {
+            let next = if r.once { r.next_fire } else { next_fire(&r.cron, now())? };
+            self.c().execute("UPDATE routines SET paused=0, retries=0, next_fire=?2 WHERE id=?1", params![id, next])?;
+        }
+        self.c().execute("DELETE FROM settings WHERE key IN (?1, ?2)", [fails_key(id), failing_key(id)])?;
         Ok(())
     }
 
@@ -826,6 +910,10 @@ impl Db {
     /// End a hold. `go_on`: the person said to run anyway, so a daily cap's lets the rest of today go over it, and the
     /// hold is left ended rather than gone (the scheduler removes it, and says why the routine ran late).
     pub fn hold_clear(&self, key: &str, go_on: bool) -> Result<()> {
+        // Needs you's Resume on a routine Mimir paused for failing.
+        if let Some(id) = key.strip_prefix("hold:failing:").and_then(|i| i.parse().ok()) {
+            return self.routine_resume_failing(id);
+        }
         match self.hold(key)? {
             Some(mut h) if go_on => {
                 // A one-off waiting for the person (cut off, or failed): Run again runs it at the next pass.
@@ -861,7 +949,7 @@ impl Db {
                 continue;
             }
             let rest = k.strip_prefix("hold:").unwrap_or_default();
-            if let Some(id) = rest.strip_prefix("routine:").and_then(|i| i.parse().ok()) {
+            if let Some(id) = rest.strip_prefix("routine:").or_else(|| rest.strip_prefix("failing:")).and_then(|i| i.parse().ok()) {
                 let bot: Option<i64> = self.c().query_row("SELECT bot_id FROM routines WHERE id=?1", [id], |r| r.get(0)).optional()?;
                 if let Some(bot) = bot {
                     out.push((k, bot, Some(id), h));
@@ -1082,6 +1170,7 @@ impl Db {
                 crate::tools::routine_private_key(id), crate::tools::drift_key(id), running_key(id), slot_key(id),
             ])?;
             tx.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [routine_cap_key(id), format!("cap_waived:own:{}", id), format!("cap_waived:routine:{id}")])?;
+            tx.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [fails_key(id), failing_key(id)])?;
             tx.execute("DELETE FROM routine_events WHERE routine_id=?1", [id])?;
         }
         tx.commit()?;
@@ -1121,11 +1210,13 @@ impl Db {
     }
 
     /// Repeating routines that came due while they couldn't run move on to their next time, as if they'd run.
+    /// A one-off that came due meanwhile is due now: it still runs once, and isn't logged as missed (it was paused).
     fn skip_missed(&self, bot: Option<i64>) -> Result<()> {
         let t = now();
         for r in self.routines_where("(?1 IS NULL OR bot_id = ?1) AND next_fire <= ?2 AND once = 0", params![bot, t])? {
             self.c().execute("UPDATE routines SET next_fire=?2, retries=0 WHERE id=?1", params![r.id, next_fire(&r.cron, t)?])?;
         }
+        self.c().execute("UPDATE routines SET next_fire=?2 WHERE (?1 IS NULL OR bot_id = ?1) AND next_fire < ?2 AND once = 1", params![bot, t])?;
         Ok(())
     }
 
@@ -1323,5 +1414,41 @@ mod tests {
         db.routine_running(&fine, 0).unwrap();
         db.routine_retry(&fine, now() + 300).unwrap();
         assert!(db.setting(&running_key(r.id)).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_unchanged_check_keeps_real_failures() {
+        let db = open("unchanged-fails");
+        let r = db.routine_create(1, 0, "*/15 * * * *", "watch the page", true).unwrap();
+        let run = db.run_start(1, 0, "routine", Some(r.id), "claude -p").unwrap();
+        db.run_finish(run, Err("Not logged in · Please run /login")).unwrap();
+        db.routine_retry(&r, now() + 300).unwrap();
+        db.routine_done(&r, false).unwrap();
+        assert_eq!(db.routine_failed(&r, Some(run), "Not logged in").unwrap(), 1);
+        // The page hasn't changed, so no AI ran: the tries start over, but the account is still signed out.
+        db.routine_retry(&r, now() + 300).unwrap();
+        db.routine_unchanged(&db.routine(r.id).unwrap().unwrap()).unwrap();
+        let x = db.routine(r.id).unwrap().unwrap();
+        assert_eq!((x.retries, x.fails), (0, 1));
+        assert!(db.runs_failed(0).unwrap().iter().any(|f| f.id == run), "still in Needs you");
+        // A run that works heals it.
+        db.routine_done(&x, true).unwrap();
+        assert!(db.runs_failed(0).unwrap().is_empty() && db.routine(r.id).unwrap().unwrap().fails == 0);
+    }
+
+    #[test]
+    fn a_one_off_due_in_a_pause_runs_after_it_without_showing_as_missed() {
+        let db = open("pause-one-off");
+        let once = db.routine_once(1, 0, now() + 60, "call mum", false).unwrap();
+        let every = db.routine_create(1, 0, "0 * * * *", "check", false).unwrap();
+        // Both came due two hours ago, in the pause.
+        db.c().execute("UPDATE routines SET next_fire=?1 WHERE id IN (?2, ?3)", params![now() - 7200, once.id, every.id]).unwrap();
+        db.pause_set(None, 0).unwrap();
+        db.pause_end(None).unwrap();
+        let o = db.routine(once.id).unwrap().unwrap();
+        assert!(o.next_fire >= now() - 2 && o.next_fire <= now(), "due now, still once: {o:?}");
+        assert_eq!(db.routine_missed(&o, now(), ASLEEP).unwrap(), None, "paused, not missed");
+        assert!(db.due(1, now()).unwrap().iter().any(|x| x.id == once.id));
+        assert!(db.routine(every.id).unwrap().unwrap().next_fire > now(), "a repeating one moves on to its next time");
     }
 }

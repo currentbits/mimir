@@ -473,17 +473,31 @@ impl Db {
         self.approvals_where("status = 'expired' AND chat_id != -1 AND created_at > ?1 AND id NOT IN (SELECT ref FROM inbox_dismissed WHERE kind='approval')", since)
     }
 
-    /// Failed runs since `since` (not yet dismissed from the inbox), newest first: one item per routine and cause (a
-    /// routine failing every 15 minutes is one item, with how often), and results that couldn't be sent.
+    /// Failed runs since `since` (not yet dismissed from the inbox), newest first: one item per routine's failures in a
+    /// row (a routine failing every 15 minutes is one item, with how often and its streak), and results that couldn't be sent.
     pub fn runs_failed(&self, since: i64) -> Result<Vec<Run>> {
         let gone: std::collections::HashSet<i64> = {
             let c = self.c();
             let mut st = c.prepare("SELECT ref FROM inbox_dismissed WHERE kind='run'")?;
             st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
-        let failed = |r: &Run| r.status == "missed" || r.status == "error" && r.error.as_deref() != Some("Stopped by you") || r.delivered.as_deref().is_some_and(|d| d.starts_with(NOT_SENT));
+        // A routine's failures in a row, and those Mimir paused for failing: the pause (in holds) is their one item.
+        let (streaks, paused): (std::collections::HashMap<i64, i64>, std::collections::HashSet<i64>) = {
+            let c = self.c();
+            let mut st = c.prepare("SELECT key, value FROM settings WHERE key LIKE 'routine-fails:%' OR key LIKE 'hold:failing:%'")?;
+            let rows: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            let id = |k: &str, p: &str| k.strip_prefix(p).and_then(|i| i.parse::<i64>().ok());
+            (rows.iter().filter_map(|(k, v)| Some((id(k, "routine-fails:")?, v.parse().ok()?))).collect(), rows.iter().filter_map(|(k, _)| id(k, "hold:failing:")).collect())
+        };
+        let failed = |r: &Run| {
+            (r.status == "missed" || r.status == "error" && r.error.as_deref() != Some("Stopped by you") || r.delivered.as_deref().is_some_and(|d| d.starts_with(NOT_SENT)))
+                && !r.routine_id.is_some_and(|id| r.status == "error" && paused.contains(&id))
+        };
+        // A routine's failures, whatever their cause, are one item until it works again (a streak); a usage limit is a
+        // wait, not a failure, and is its own.
         let key = |r: &Run| match r.routine_id {
-            Some(id) if r.status == "error" => format!("{id}:{:?}", crate::cause(r.error.as_deref().unwrap_or(""))),
+            Some(id) if r.status == "error" && crate::cause(r.error.as_deref().unwrap_or("")) == crate::Cause::Quota => format!("{id}:quota"),
+            Some(id) if r.status == "error" => format!("{id}:failed"),
             Some(id) if r.status == "missed" => format!("{id}:missed"),
             Some(id) => format!("{id}:delivery"),
             None => format!("run:{}", r.id),
@@ -497,7 +511,8 @@ impl Db {
                 Some(&i) => out[i].repeats += i64::from(!gone.contains(&r.id)),
                 None => {
                     seen.insert(key(&r), out.len());
-                    out.push(r);
+                    let streak = r.routine_id.filter(|_| key(&r).ends_with(":failed")).and_then(|id| streaks.get(&id).copied()).unwrap_or(0);
+                    out.push(Run { streak, ..r });
                 }
             }
         }

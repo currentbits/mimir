@@ -156,8 +156,10 @@ the `X-Mimir-Event` header says the same. `link` opens Needs you and is only the
 `mimir server`). Message text (the result, the error, the reply, what the approval is for) is only sent as `text` when
 you turn on **Include the text**. Each body is signed like the calls Mimir takes, `X-Hub-Signature-256: sha256=<HMAC-SHA256
 hex>`, with the signing secret shown there (kept in the keychain, or the server's database). A send goes through the
-outbox: if the address doesn't answer with 2xx, it's tried again every 5 minutes, up to 5 times. A quiet check that
-found nothing to say doesn't count as finished.
+outbox: if the address doesn't answer with 2xx, it's tried again every 5 minutes, up to 5 times. A redirect isn't
+followed and doesn't count as sent: the error names the host it points to, so you can save that address instead. If
+the signing secret is set but can't be read (a locked keychain), nothing goes out unsigned: the send fails and is
+tried again. A quiet check that found nothing to say doesn't count as finished.
 
 The scheduler checks every 30 seconds, so a routine runs within half a minute of its time, as long as Mimir is running.
 On a laptop, **Settings → Keep this computer awake** helps; for 24/7, [self-host](self-hosting.md).
@@ -248,14 +250,25 @@ What happens next depends on why:
   still apply. If the fallback hits its own limit, its routines wait for the bot's own account after all. Replies to
   your messages stay on the bot's own account.
 - **Couldn't reach the AI** (the network, a local model that's starting): it tries again after 5, 15 and 30 minutes,
-  without messaging you, and only then says it failed.
+  without messaging you, and only then says it failed. Waiting for a usage limit doesn't use up these tries.
 - **The AI account isn't set up** (not installed, signed out): Mimir checks this before each run, so nothing is spent;
   it retries like a network error, so signing in again is enough.
 - **Anything else**: it says so where the routine speaks, as before.
 
-A routine that keeps failing the same way is **one** item in Needs you ("4 times"), and once it works again its
-failures leave Needs you by themselves. A one-off (a reminder) that fails this way is kept, not lost: it waits in Needs
-you until you press **Run again**.
+A routine that keeps failing is **one** item in Needs you ("4 times"), whatever the cause, and once it works again its
+failures leave Needs you by themselves. A quiet check that finds its page unchanged runs no AI, so it doesn't count as
+working: the failures stay. A one-off (a reminder) that fails this way is kept, not lost: it waits in Needs you until
+you press **Run again**.
+
+**Failures in a row.** Mimir counts a routine's runs that failed in a row: not usage-limit waits, missed or interrupted
+runs, network tries that are still going, or runs you stopped. At the **third**, the message and its Needs you item
+point at a suggested fix, worked out from the error (sign in again, check the AI account, pick a model…), not by asking
+the AI, so a failing routine doesn't spend more. At the **tenth**, Mimir pauses it and says so where it speaks, and
+Needs you shows it under *Paused* with **Resume**; Routines shows it as *Paused: kept failing*. The pause is kept
+across restarts. Resume (or turning it back on in Routines) runs it again from its next time and starts the count over;
+any run that works starts it over too. One-offs aren't counted, since one failure already makes them wait for you. A
+goal's routines are counted but not paused: the goal's own budget and review keep them in check, and pausing one would
+stall the goal without it saying so.
 
 If Mimir stops in the middle of a one-off (it was quit, crashed, or the computer lost power), the one-off isn't run
 again on its own, since it may have done part of it already (sent an email, say). Next time Mimir starts, it waits in

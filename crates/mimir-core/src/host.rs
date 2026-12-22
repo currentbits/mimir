@@ -20,6 +20,10 @@ use std::sync::{Arc, Mutex};
 /// own database when self-hosted.
 pub trait SecretStore: Send + Sync {
     fn get(&self, name: &str) -> Option<String>;
+    /// Like `get`, but a store that couldn't be read (a locked keychain) is an error, not "none set".
+    fn try_get(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.get(name))
+    }
     /// "" deletes.
     fn set(&self, name: &str, value: &str) -> Result<()>;
 }
@@ -32,6 +36,9 @@ pub struct DbSecrets(pub Db);
 impl SecretStore for DbSecrets {
     fn get(&self, name: &str) -> Option<String> {
         self.0.setting(&format!("secret:{name}")).ok().flatten().filter(|s| !s.is_empty())
+    }
+    fn try_get(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.0.setting(&format!("secret:{name}"))?.filter(|s| !s.is_empty()))
     }
     fn set(&self, name: &str, value: &str) -> Result<()> {
         self.0.set_setting(&format!("secret:{name}"), value)
@@ -49,6 +56,11 @@ pub fn install_secrets(s: Arc<dyn SecretStore>) {
 
 pub fn secret_get(name: &str) -> Option<String> {
     SECRETS.get()?.get(name)
+}
+
+/// `secret_get`, telling "none set" from "couldn't read it" (no store in this process counts as the second).
+pub fn secret_try_get(name: &str) -> Result<Option<String>> {
+    SECRETS.get().context("no secret store in this process")?.try_get(name)
 }
 
 pub fn secret_set(name: &str, value: &str) -> Result<()> {

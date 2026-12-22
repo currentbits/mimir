@@ -422,6 +422,9 @@ export function inboxCounts(i: Inbox | null, troubled: number): Record<TierId, n
 }
 
 /** A failed run in plain words, with the fix that most likely helps. */
+/** A routine's failures in a row: at FAILS_FIX Needs you suggests a fix, at FAILS_PAUSE Mimir pauses it (db::FAILS_FIX, db::FAILS_PAUSE). */
+const FAILS_FIX = 3, FAILS_PAUSE = 10
+
 export function failure(error: string | null, status?: Run['status'], delivered?: string | null): { title: string; fix: 'bot' | 'chat' | 'routines' | null; fixLabel?: string } {
   if (status !== 'error' && delivered?.startsWith('not sent')) return { title: `A routine ran, but its result couldn't be sent ${delivered.replace(/^not sent to (\w+).*/, (_, k: string) => `to ${k[0].toUpperCase()}${k.slice(1)}`)}`, fix: 'chat', fixLabel: 'Read it in the chat' }
   if (status === 'missed') return { title: error ?? 'A routine didn’t run on time', fix: 'routines', fixLabel: 'See routines' }
@@ -688,6 +691,7 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
                   <div className="inbox-title">{f.title}</div>
                   <div className="inbox-desc">{b.name} · {RUN_TITLE[r.trigger]} in {where(r.chat_id)} · {ago(r.started_at)}{(r.repeats ?? 1) > 1 ? ` · ${r.repeats} times` : ''}</div>
                   {retry && <div className="inbox-desc">{retry}</div>}
+                  {(r.streak ?? 0) >= FAILS_FIX && <div className="inbox-desc">Failed {r.streak} times in a row.{f.fixLabel ? ` Suggested fix: ${f.fixLabel.toLowerCase()}.` : ''} After {FAILS_PAUSE} in a row it pauses until you resume it.</div>}
                   {r.delivered?.startsWith('not sent') && <details className="inbox-raw"><summary>Details</summary><code className="selectable">{r.delivered}</code></details>}
                   {r.error && r.status !== 'missed' && <details className="inbox-raw"><summary>Details</summary><code className="selectable">{r.error}</code></details>}
                 </div>
@@ -728,6 +732,24 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
                   </div>
                 </div>
               )
+              // Paused by Mimir after failing FAILS_PAUSE times in a row (not by you): Resume starts the count over.
+              if (h.key.startsWith('hold:failing:')) {
+                const f = failure(h.why)
+                return (
+                  <div key={h.key} className="inbox-row">
+                    <Avatar id={b.id} name={b.name} size={28} mood="sad" />
+                    <div className="inbox-main">
+                      <div className="inbox-title">{what} is paused because it kept failing</div>
+                      <div className="inbox-desc selectable">Mimir paused it: {h.why}.</div>
+                      <div className="inbox-desc">{f.fixLabel ? `Suggested fix: ${f.fixLabel.toLowerCase()}. ` : ''}Then resume it: it runs again from its next time, and the count starts over.</div>
+                    </div>
+                    <div className="row-ctl">
+                      <button className="btn btn-sm" aria-label={`Resume ${what}`} onClick={() => invoke('hold_clear', { key: h.key }).then(reload, e => tell(`Couldn't resume it: ${e}`))}>Resume</button>
+                      {f.fix === 'bot' && <button className="btn btn-sm btn-ghost" onClick={() => openBot(h.bot_id)}>{f.fixLabel}</button>}
+                    </div>
+                  </div>
+                )
+              }
               // A one-off cut off mid-run, or failed: it waits for you (db::IDLE), not for a time.
               if (h.until >= IDLE) return (
                 <div key={h.key} className="inbox-row">
