@@ -482,7 +482,27 @@ await api('target_rules', { rules: [{ kind: 'email', pattern: '!acme.com', actio
 await p.getByRole('button', { name: 'Settings', exact: true }).click()
 const settingsSearch = p.getByLabel('Search settings')
 await settingsSearch.fill('Browser notifications')
-check('approval notifications start off', await until(() => p.getByText('Off for this browser.', { exact: true }).isVisible()))
+const notificationSwitch = p.getByRole('switch', { name: 'Notify me about approvals' })
+// Headless Chromium can deny notifications even after grantPermissions. Simulate both permission
+// states and trigger the same refresh as returning from the browser's site settings.
+const permission = value => p.evaluate(v => {
+  if (v) {
+    if (!('originalPermission' in window)) window.originalPermission = Object.getOwnPropertyDescriptor(Notification, 'permission')
+    Object.defineProperty(Notification, 'permission', { value: v, configurable: true })
+  } else {
+    if (window.originalPermission) Object.defineProperty(Notification, 'permission', window.originalPermission)
+    else delete Notification.permission
+    delete window.originalPermission
+  }
+  document.dispatchEvent(new Event('visibilitychange'))
+}, value)
+await notificationSwitch.waitFor()
+await permission('denied')
+check('blocked notifications explain how to enable them', await until(() => p.getByText(/^Notifications are blocked for this site/).isVisible())
+  && await notificationSwitch.isDisabled() && !await notificationSwitch.isChecked())
+await permission('granted')
+check('approval notifications start off', await until(() => p.getByText('Off for this browser.', { exact: true }).isVisible())
+  && await notificationSwitch.isEnabled() && !await notificationSwitch.isChecked() && !(await api('web_push_status')).subscribed)
 check('the app can install its notification worker', await p.evaluate(async () => {
   const reg = await navigator.serviceWorker.register('/sw.js')
   const ready = await navigator.serviceWorker.ready
@@ -490,6 +510,7 @@ check('the app can install its notification worker', await p.evaluate(async () =
   await reg.unregister()
   return ok
 }))
+await permission(null)
 await settingsSearch.fill('Usage forecast')
 await byTest('forecast-projected').waitFor()
 check('the usage forecast covers two weeks', await byTest('forecast-history').locator('li').count() === 14)

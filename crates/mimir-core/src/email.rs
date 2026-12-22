@@ -1008,7 +1008,7 @@ mod tests {
     }
 
     /// A token endpoint answering each POST with the next of `answers`; the bodies it was sent are kept.
-    async fn token_server(answers: Vec<&'static str>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    async fn token_server(answers: Vec<String>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://127.0.0.1:{}/token", l.local_addr().unwrap().port());
@@ -1064,7 +1064,7 @@ mod tests {
         let id = |email: &str| id_token(serde_json::json!({"aud": GID, "iss": "https://accounts.google.com", "exp": chrono::Utc::now().timestamp() + 600, "email": email, "email_verified": true}));
         let first = format!(r#"{{"access_token":"g1","refresh_token":"r1","expires_in":3599,"id_token":"{}"}}"#, id(&me));
         let again = format!(r#"{{"access_token":"g3","refresh_token":"r2","expires_in":3599,"id_token":"{}"}}"#, id(&me));
-        let (token_url, bodies) = token_server(vec![Box::leak(first.into_boxed_str()), r#"{"access_token":"g2","expires_in":3599}"#, Box::leak(again.into_boxed_str())]).await;
+        let (token_url, bodies) = token_server(vec![first, r#"{"access_token":"g2","expires_in":3599}"#.into(), again]).await;
         *super::GOOGLE_TOKEN_TEST.lock().unwrap() = Some(token_url);
 
         assert!(super::gmail_sign_in(&db, "3f2c-not-google", "GOCSPX-x", false).await.is_err(), "not a Google client ID");
@@ -1106,7 +1106,7 @@ mod tests {
         // Signing in again (the kept secret, as none is given) replaces the old sign-in: one mailbox, old tokens gone.
         let url = url::Url::parse(&start("").await.unwrap()).unwrap();
         assert!(super::gmail_sign_in(&db, "999-other.apps.googleusercontent.com", "", false).await.is_err(), "another app's secret isn't reused");
-        let url = if super::gmail_signing_in() { url } else { url::Url::parse(&start("").await.unwrap()).unwrap() };
+        assert!(super::gmail_signing_in(), "the refused start didn't replace the one in progress");
         let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
         let answer = crate::oauth::paste(&format!("http://127.0.0.1:33418/?code=c2&state={state}")).await.unwrap();
         let flow = super::GMAIL.lock().unwrap().take().unwrap();

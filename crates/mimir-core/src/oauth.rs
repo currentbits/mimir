@@ -176,6 +176,12 @@ pub fn begin(key: &str, what: &str, authorize: &str, saved: Saved, redirect: Red
 
 /// Stop a sign-in that's still waiting: its port closes and `finish` returns "cancelled".
 pub fn cancel() {
+    // A server has no listener. Invalidate the pasted callback and release the pending client secret too.
+    FLOW.lock().unwrap().take();
+    stop_listener();
+}
+
+fn stop_listener() {
     if let Some(h) = CANCEL.lock().unwrap().take() {
         h.abort();
     }
@@ -195,8 +201,8 @@ pub async fn paste(address: &str) -> Result<Value> {
     let url = url::Url::parse(address.trim()).context("paste the whole address from your browser's address bar (it starts with http://)")?;
     let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
     let out = complete(&pairs).await;
-    if out.is_ok() {
-        cancel();
+    if out.is_ok() && pending_key().is_none() {
+        stop_listener();
     }
     out
 }

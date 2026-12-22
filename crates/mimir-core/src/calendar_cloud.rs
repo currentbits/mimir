@@ -616,7 +616,9 @@ mod tests {
     async fn disconnect_forgets_everything() {
         let _one = crate::oauth::SERIAL.lock().await;
         secrets();
+        // Isolate this account from concurrent tests of calendar availability.
         const RECORD: &str = "test_calendar_cloud_disconnect";
+        disconnect_at(RECORD).unwrap(); // idempotent when already disconnected
         signed_in_as("oauth:calendar:d1", "tok");
         crate::host::secret_set(RECORD, &serde_json::to_string(&Connected { provider: Provider::Google, user: "me@x.com".into(), key: "oauth:calendar:d1".into() }).unwrap()).unwrap();
         assert_eq!(account_at(RECORD).unwrap().user, "me@x.com");
@@ -644,5 +646,6 @@ mod tests {
         assert_eq!((u.host_str(), u.path()), (Some("login.microsoftonline.com"), "/common/oauth2/v2.0/authorize"));
         assert_eq!(u.query_pairs().find(|(k, _)| k == "scope").unwrap().1, MS_SCOPES);
         crate::oauth::cancel();
+        assert!(!signing_in(), "a cancelled browser return cannot complete");
     }
 }
