@@ -3687,17 +3687,21 @@ mod tests {
         };
 
         // First: a routine holds the chat, so the message waits its turn. Mimir stops before it's started.
+        // It still holds it as Mimir stops: let go of first, the reply could start and count as one being written in the
+        // next "process" too (`live` is this test's whole process's).
         let first = process();
-        first.block_on(async {
+        let busy = first.block_on(async {
             let core = Arc::new(core_on(&db, &silent().await));
             let tg = Tg::at(&fake_telegram().await.0, "t").unwrap();
             let chan = Chan::Telegram(tg.clone());
-            let _busy = core.chat_lock(chat).lock_owned().await;
+            let busy = core.chat_lock(chat).lock_owned().await;
             tg.queue(&chan, &core, None, item(1, "Book the padel court and email Ana"), true);
             tokio::time::sleep(Duration::from_millis(400)).await;
             assert_eq!(core.tg_held().len(), 1, "not started yet: still kept for the next process");
+            busy
         });
         first.shutdown_background();
+        drop(busy);
         assert!(runs().is_empty());
 
         // Second: it's answered after all, once. Its reply starts (it's let go of then), and Mimir stops mid-reply.
