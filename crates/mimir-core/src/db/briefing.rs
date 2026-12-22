@@ -197,25 +197,31 @@ impl Db {
         let this = ["this morning", "today", "this week"][w.kind];
         let mut sections = vec![];
         let mut hidden = vec![];
-        let mut done_by_bot: HashMap<i64, i64> = HashMap::new();
-        let recap = match prefs.get("bots").map(String::as_str) {
+        let include = |i: usize| match prefs.get(CATEGORIES[i]).map(String::as_str) {
             Some("never") => false,
             Some("always") => true,
-            _ => BASE[w.kind][6] > 0,
+            _ => BASE[w.kind][i] > 0,
         };
+        // The recap counts all completed tasks, even if the person hides the standalone list.
+        let mut done_by_bot: HashMap<i64, i64> = HashMap::new();
+        let mut completed = vec![];
+        if CATEGORIES.iter().enumerate().any(|(i, c)| matches!(*c, "done" | "bots") && include(i)) {
+            completed = self.briefing_done(w, &name)?;
+            for bot in completed.iter().filter_map(|it| it.bot_id) {
+                *done_by_bot.entry(bot).or_default() += 1;
+            }
+        }
 
         for (i, cat) in CATEGORIES.iter().enumerate() {
             let pref = prefs.get(*cat).cloned();
-            if pref.as_deref() == Some("never") {
-                hidden.push(Category { id: cat, title: category_title(cat), pref });
+            if !include(i) {
+                if pref.as_deref() == Some("never") {
+                    hidden.push(Category { id: cat, title: category_title(cat), pref });
+                }
                 continue;
             }
             let base = BASE[w.kind][i];
             let always = pref.as_deref() == Some("always");
-            // Off by default for this kind: skip the work unless you asked for it (the recap by bot needs tasks done).
-            if base == 0 && !always && !(*cat == "done" && recap) {
-                continue;
-            }
             let (title, tone, count, items, empty, all) = match *cat {
                 "decisions" => {
                     let items = self.briefing_decisions(w, &name)?;
@@ -234,15 +240,7 @@ impl Db {
                     (title.to_string(), tone, n, items, "Nothing is due today.".to_string(), Some(Go { to: "tasks", id: 0, chat_id: None }))
                 }
                 "done" => {
-                    let items = self.briefing_done(w, &name)?;
-                    for it in &items {
-                        if let Some(b) = it.bot_id {
-                            *done_by_bot.entry(b).or_default() += 1;
-                        }
-                    }
-                    if base == 0 && !always {
-                        continue;
-                    }
+                    let items = std::mem::take(&mut completed);
                     let n = items.len() as i64;
                     let title = ["Done since yesterday", "Done today", "Done this week"][w.kind];
                     (title.to_string(), "done", n, items, format!("No tasks were finished {}.", ["since yesterday", "today", "this week"][w.kind]), Some(Go { to: "tasks", id: 0, chat_id: None }))
@@ -666,9 +664,9 @@ mod tests {
     #[test]
     fn evening_counts_what_got_done_and_whats_tomorrow_on_the_viewers_calendar() -> Result<()> {
         let db = db("evening")?;
-        let t = now();
         let done = task(&db, "Write report", "2030-01-05")?;
         db.task_save(&json!({"id": done, "status": "done"}))?;
+        let t = now();
         let open = task(&db, "Reply to Kim", "2030-01-05")?;
         let next = task(&db, "Dentist", "2030-01-06")?;
         let r = db.routine_once(2, 12, t - 10 * 3600 + DAY + 3600, "Check the trains", false)?;
@@ -709,7 +707,9 @@ mod tests {
         let id = db.task_save(&json!({"title": "Book flights", "bot_id": 1}))?.id;
         db.task_save(&json!({"id": id, "status": "done"}))?;
 
-        let b = db.briefing_at(&window(2, t, "2030-01-05"))?;
+        // Take the snapshot after task_save records the completion, even across a clock tick.
+        let w = window(2, now(), "2030-01-05");
+        let b = db.briefing_at(&w)?;
         assert_eq!(b.sections[0].category, "bots");
         let bots = section(&b, "bots").unwrap();
         assert_eq!(bots.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Ada", "Bo"]);
@@ -721,6 +721,10 @@ mod tests {
         assert_eq!(issues.items[0].title, "Login expired");
         assert_eq!(issues.items[0].go, Go { to: "run", id: last, chat_id: Some(12) });
         assert_eq!(issues.items[0].detail, "Bo · 2 times");
+        db.briefing_pref_set(&json!({"set":{"category":"done","pref":"never"}}))?;
+        let hidden = db.briefing_at(&w)?;
+        assert!(section(&hidden, "done").is_none());
+        assert_eq!(section(&hidden, "bots").unwrap().items[0].detail, "3 results · 1 task done");
         Ok(())
     }
 

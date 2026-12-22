@@ -277,14 +277,17 @@ impl Db {
             let from = [Some(t), hold, resume].into_iter().flatten().max().unwrap_or(t);
             if from < day_end && !r.paused && !r.goal_held && !away && r.next_fire < IDLE && (r.ends == 0 || r.next_fire <= r.ends) {
                 let repeats = !(r.once || r.cron.is_empty());
-                let mut slot = Some(r.next_fire);
-                if r.next_fire < from {
-                    // Late with nothing in the way: it runs once now, then goes on from its next slot. Waiting (a hold,
-                    // a pause): its slots meanwhile are skipped, and a one-off runs when the wait is over.
-                    if from == t || !repeats {
-                        runs_left += i64::from(from < day_end);
+                // Resuming a user pause skips missed repeats. A usage hold leaves the next
+                // occurrence due, so the first pass after the hold runs it once, even if late.
+                let mut slot = match resume {
+                    Some(end) if repeats && r.next_fire <= end => next_fire(&r.cron, end).ok(),
+                    _ => Some(r.next_fire),
+                };
+                if let Some(late) = slot.filter(|s| *s < from) {
+                    if r.ends == 0 || (late <= r.ends && from < r.ends.saturating_add(MISSED_AFTER)) {
+                        runs_left += 1;
                     }
-                    slot = if repeats { next_fire(&r.cron, from.max(t)).ok() } else { None };
+                    slot = if repeats { next_fire(&r.cron, from).ok() } else { None };
                 }
                 while let Some(s) = slot.filter(|s| *s < day_end && runs_left < MAX_SLOTS) {
                     if r.ends > 0 && s > r.ends {
@@ -575,6 +578,24 @@ mod tests {
         assert_eq!(db.setting(&format!("cap_waived:own:{}", again.id)).unwrap(), None);
         assert_eq!(db.routine_cap(again.id).unwrap(), None);
         assert_eq!(db.setting(&format!("hold:routine:{}", again.id)).unwrap(), None);
+    }
+
+    #[test]
+    fn usage_holds_catch_up_but_user_pauses_skip_the_missed_slot() -> Result<()> {
+        let db = open("held");
+        let morning = crate::day_start() + 8 * 3600;
+        let t = morning + 3600;
+        let r = db.routine_create(1, 0, "0 8 * * *", "Morning report", false)?;
+        db.c().execute("UPDATE routines SET next_fire=?1 WHERE id=?2", [morning, r.id])?;
+        run(&db, 1, 0, "routine", Some(r.id), 700, morning - 86_400);
+        let until = t + 4 * 3600;
+        db.hold_set("hold:1", &Hold { until, why: "usage limit".into(), waive: None })?;
+        let f = db.forecast_at(t)?;
+        assert_eq!(f.routines[0].runs_left, 1);
+        assert_eq!(f.today.projected_routines, 700);
+        db.set_setting("pause:1", &until.to_string())?;
+        assert_eq!(db.forecast_at(t)?.routines[0].runs_left, 0);
+        Ok(())
     }
 
     #[test]
