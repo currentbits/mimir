@@ -2,12 +2,13 @@
 dedupe of a replayed MESSAGE_CREATE, an approval card answered by a button tap, interactions answered within
 3s and heartbeats kept while a slow catch-up runs (#378), a reconnect when heartbeats go unacknowledged (#213),
 a "yes" reply to a card allowing it (#375), and one chat's slow file holding up neither another chat nor "/stop"
-in its own (#378). known() is for a bug still open: KNOWN, not FAIL, until it's fixed.
+in its own (#378), and a webhook out from `mimir serve` signed with the stored secret. known() is for a bug still open: KNOWN, not FAIL, until it's fixed.
 
     cargo build -p mimir && cp $CARGO_TARGET_DIR/debug/mimir /tmp/e2e-discord/mimir   # worktrees share the target: copy it out
     python3 scripts/e2e-discord.py /tmp/e2e-discord
 """
-import json, os, re, sqlite3, subprocess, sys, time, urllib.request
+import hashlib, hmac, json, os, re, sqlite3, subprocess, sys, threading, time, urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 W = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 DIR = sys.argv[1] if len(sys.argv) > 1 else "/tmp/e2e-discord"
@@ -177,6 +178,27 @@ try:
     t2 = time.time(); dm("/stop")
     stopped = until(lambda: any("Stopped" in x for x in texts(t2)), 8)
     check("/stop cuts the reply off while the chat downloads a slow file (#378)", stopped and time.time() - t2 < 8, texts(t))
+
+    # A webhook out is signed with the secret kept in the database, which `mimir serve` has to be able to read.
+    hooks = []
+
+    class Hook(BaseHTTPRequestHandler):
+        def do_POST(self):
+            hooks.append((self.headers.get("x-hub-signature-256"), self.rfile.read(int(self.headers["content-length"]))))
+            self.send_response(204); self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Hook)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    db = sqlite3.connect(f"{HOME}/mimir.db")
+    for k, v in [("webhook_out_url", f"http://127.0.0.1:{srv.server_port}/hook"), ("webhook_out_events", "reply_sent"), ("secret:webhook_out_secret", "s3cret")]:
+        db.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
+    db.commit(); db.close()
+    dm("hello hook")
+    check("a webhook out is sent", until(lambda: hooks, 20), open(f"{DIR}/serve.log").read()[-500:])
+    check("…signed with the stored secret", hooks and hooks[0][0] == "sha256=" + hmac.new(b"s3cret", hooks[0][1], hashlib.sha256).hexdigest(), hooks)
 finally:
     for p in procs:
         p.kill()

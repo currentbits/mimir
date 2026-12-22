@@ -421,10 +421,10 @@ export function inboxCounts(i: Inbox | null, troubled: number): Record<TierId, n
   }
 }
 
-/** A failed run in plain words, with the fix that most likely helps. */
 /** A routine's failures in a row: at FAILS_FIX Needs you suggests a fix, at FAILS_PAUSE Mimir pauses it (db::FAILS_FIX, db::FAILS_PAUSE). */
 const FAILS_FIX = 3, FAILS_PAUSE = 10
 
+/** A failed run in plain words, with the fix that most likely helps. */
 export function failure(error: string | null, status?: Run['status'], delivered?: string | null): { title: string; fix: 'bot' | 'chat' | 'routines' | null; fixLabel?: string } {
   if (status !== 'error' && delivered?.startsWith('not sent')) return { title: `A routine ran, but its result couldn't be sent ${delivered.replace(/^not sent to (\w+).*/, (_, k: string) => `to ${k[0].toUpperCase()}${k.slice(1)}`)}`, fix: 'chat', fixLabel: 'Read it in the chat' }
   if (status === 'missed') return { title: error ?? 'A routine didn’t run on time', fix: 'routines', fixLabel: 'See routines' }

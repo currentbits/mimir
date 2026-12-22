@@ -4,6 +4,28 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Reliability and safety
+- **A reply cut off by a restart says so.** If Mimir stops in the middle of a reply (a crash, a quit, an update), your
+  message stays in the chat with a note naming anything it had already done. It isn't run again on its own. In the app,
+  **Try again** sends it again. On Telegram, a message still waiting its turn is answered after the restart, once.
+- **Approvals reach you.** When a card's buttons can't be sent, Mimir tries a few times, then sends a plain message
+  asking you to answer in the app. The copy in your decisions chat is tried again too.
+- **Routines that keep failing speak up.** They show as one item in Needs you, with a suggested fix after three
+  failures in a row, and pause after ten until you press **Resume**. Waiting for a usage limit no longer uses up the
+  retries, and a reminder due during a pause runs afterwards without showing as missed.
+- **Webhooks out are honest.** A redirect no longer counts as delivered, and nothing goes out unsigned when the signing
+  secret can't be read.
+- **Skills remember where they came from.** One taught, imported or saved after reading a web page says "Made from
+  outside content", as does every later version of it, and a bot that reads it is as careful as after a web page.
+  Adding a library skill for all bots keeps a bot's own skill of the same name.
+- **One busy chat doesn't hold up the others.** On Slack and Discord, a long voice note or scanned PDF only delays its
+  own chat, and `/stop` gets through meanwhile. Slack reconnects by itself after two silent minutes, and a stranger's
+  @-mention no longer changes whom a reply is addressed to.
+- **WhatsApp says what didn't arrive.** A message it reports as undelivered shows as not sent in Runs. The 24-hour
+  window is remembered over a restart, messages sent while the bot connects arrive when Meta retries, and files over
+  20 MB are refused.
+- **Corrections and `/skill` commands work as replies.** Quoting a message no longer hides what you wrote.
+
 ### Personalization and integrations
 - **About you** groups preferences, people, facts and commitments. Search by date and inspect why a memory matched.
 - **Compare results** by sorting a table, filtering rows and starring a shortlist. Copy or save visible rows as CSV.
