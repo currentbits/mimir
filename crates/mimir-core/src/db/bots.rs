@@ -134,6 +134,11 @@ impl Db {
              UPDATE approvals SET status='expired' WHERE status='pending' AND (bot_id={id} OR run_id IN (SELECT id FROM runs WHERE bot_id={id}));
              DELETE FROM runs WHERE bot_id={id}; DELETE FROM messages WHERE bot_id={id};
              DELETE FROM signals WHERE bot_id={id}; DELETE FROM cases WHERE bot_id={id}; DELETE FROM digest_items WHERE bot_id={id}; DELETE FROM cards WHERE bot_id={id}; DELETE FROM grants WHERE bot_id={id};
+             DELETE FROM settings WHERE key IN (
+                SELECT prefix || id FROM routines CROSS JOIN
+                (SELECT 'routine_cap:' AS prefix UNION ALL SELECT 'cap_waived:own:' UNION ALL SELECT 'cap_waived:routine:' UNION ALL SELECT 'hold:routine:')
+                WHERE bot_id={id}
+             );
              DELETE FROM routines WHERE bot_id={id}; DELETE FROM sessions WHERE bot_id={id}; DELETE FROM conv_taint WHERE bot_id={id};
              DELETE FROM settings WHERE key LIKE 'seen:{id}:%' OR key LIKE 'private:{id}:%' OR key IN ('pause:{id}', 'fallback:{id}', 'fallback_spent:{id}', 'api_credits:{id}', 'hands_off:{id}');
              INSERT INTO settings(key, value) SELECT 'last_deleted_bot', id FROM bots WHERE id={id}

@@ -61,6 +61,7 @@ Setting it all up takes about ten minutes: [Getting started](getting-started.md)
 ## Using Mimir
 
 - [Tasks and projects](tasks-and-projects.md) covers deadlines, commitments, project memory and team requests.
+- [Briefings and automation](briefings-and-automation.md) explains how to personalize Today, review suggestions, use workflow templates and budget for routines.
 - [Bots and chats](bots-and-chats.md): bots, roles and templates, Telegram / Slack / Discord, the built-in chat, quick
   ask, photos, voice notes and PDFs, incognito, handing tasks to another bot.
 - [AI accounts](ai-accounts.md): Claude, ChatGPT, Codex, Grok, OpenRouter, xAI, local models, any OpenAI-compatible

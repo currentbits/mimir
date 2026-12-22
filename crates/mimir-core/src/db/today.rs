@@ -43,22 +43,41 @@ impl Db {
         self.today_at(t, since.unwrap_or(t - DAY).clamp(t - 7 * DAY, t), until.unwrap_or_else(routines::midnight).clamp(t, t + 26 * 3600))
     }
 
-    fn today_at(&self, t: i64, since: i64, until: i64) -> Result<Today> {
-        let mut upcoming = if self.away().is_some() {
-            vec![]
-        } else {
-            self.routines_where(
-                &format!("{OWN_CHATS} AND paused = 0 AND next_fire >= ?2 AND next_fire < ?3 AND (ends = 0 OR next_fire <= ends)
-                    AND NOT EXISTS (SELECT 1 FROM settings WHERE key IN ('pause:all', 'pause:' || routines.bot_id)
-                        AND (value = '0' OR CAST(value AS INTEGER) > routines.next_fire))"),
-                [crate::INCOGNITO_CHAT, t, until],
-            )?
-        };
+    /// Today and the evening briefing must agree on which routines can actually run.
+    pub(super) fn upcoming_routines(&self, t: i64, from: i64, until: i64) -> Result<Vec<Routine>> {
+        if self.away().is_some() {
+            return Ok(vec![]);
+        }
+        let mut upcoming = self.routines_where(
+            &format!("{OWN_CHATS} AND paused = 0 AND next_fire < ?3 AND (next_fire >= ?2 OR (once=0 AND ?4 > ?2))
+                AND (ends=0 OR ends >= ?4)"),
+            [crate::INCOGNITO_CHAT, t, until, from],
+        )?;
         let holds = self.holds(t)?;
-        upcoming.retain(|r| !r.goal_held && !holds.iter().any(|(key, bot, routine, hold)| {
-            *bot == r.bot_id && !key.starts_with("hold:person:") && routine.is_none_or(|id| id == r.id) && hold.until > r.next_fire
-        }));
+        let pauses = self.settings_like("pause:")?;
+        upcoming.retain_mut(|r| {
+            if r.goal_held { return false; }
+            let bot_pause = format!("pause:{}", r.bot_id);
+            let resume = pauses.iter().filter(|(k, _)| k == "pause:all" || k == &bot_pause)
+                .filter_map(|(_, v)| v.parse::<i64>().ok()).map(|v| if v == 0 { IDLE } else { v }).max().unwrap_or(t);
+            let held = holds.iter().filter(|(key, bot, routine, _)| {
+                *bot == r.bot_id && !key.starts_with("hold:person:") && routine.is_none_or(|id| id == r.id)
+            }).map(|(_, _, _, h)| h.until).max().unwrap_or(t);
+            let earliest = from.max(resume).max(held);
+            if earliest >= until { return false; }
+            // Only project a later slot for a future day's briefing. Keep Today's actual next-fire semantics.
+            if r.next_fire < earliest {
+                if r.once || from == t { return false; }
+                r.next_fire = next_fire(&r.cron, earliest - 1).unwrap_or(IDLE);
+            }
+            r.next_fire < until && (r.ends == 0 || r.next_fire <= r.ends)
+        });
         upcoming.sort_by_key(|r| (r.next_fire, r.id));
+        Ok(upcoming)
+    }
+
+    fn today_at(&self, t: i64, since: i64, until: i64) -> Result<Today> {
+        let mut upcoming = self.upcoming_routines(t, t, until)?;
         let upcoming_count = upcoming.len();
         upcoming.truncate(LIMIT);
 

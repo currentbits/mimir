@@ -12,15 +12,18 @@ use std::time::Duration;
 
 mod approvals;
 mod bots;
+mod briefing;
 mod cards;
 mod tool_cards;
 mod chats;
 mod follow;
+mod forecast;
 mod goals;
 mod grants;
 mod meetings;
 mod memory;
 mod messages;
+mod opportunities;
 mod outbox;
 mod routines;
 mod runs;
@@ -806,6 +809,35 @@ mod tests {
         let next = d.routine_once(1, 9, now() + 600, "water the plants", false).unwrap();
         assert_eq!(next.id, r.id);
         assert_eq!(d.setting(&crate::tools::routine_private_key(next.id)).unwrap(), None);
+    }
+
+    #[test]
+    fn allowing_a_routine_past_its_own_budget_keeps_the_shared_limit() -> Result<()> {
+        let d = db();
+        let r = d.routine_create(1, 0, "0 9 * * *", "price check", true)?;
+        d.set_setting("cap_routine", "200")?;
+        d.routine_cap_set(r.id, Some(100))?;
+        let charge = || -> Result<()> {
+            let run = d.run_start(1, 0, "routine", Some(r.id), "test")?;
+            d.run_finish(run, Ok(&Usage { tokens_in: 100, ..Default::default() }))?;
+            Ok(())
+        };
+        charge()?;
+        let (key, hold) = d.over_cap(&r, 0)?.unwrap();
+        d.hold_set(&key, &hold)?;
+        d.routine_cap_set(r.id, Some(150))?;
+        assert!(d.hold(&key)?.is_none());
+        d.routine_cap_set(r.id, Some(100))?;
+        d.hold_set(&key, &hold)?;
+        d.hold_clear(&key, true)?;
+        assert!(d.over_cap(&r, 0)?.is_none());
+        charge()?;
+        let (_, shared) = d.over_cap(&r, 0)?.expect("the higher limit needs a separate decision");
+        assert_ne!(hold.waive, shared.waive);
+        d.hold_set(&key, &shared)?;
+        d.routine_cap_set(r.id, None)?;
+        assert_eq!(d.hold(&key)?.unwrap().waive, shared.waive);
+        Ok(())
     }
 
     #[test]
@@ -1783,9 +1815,12 @@ mod tests {
         assert_eq!(d.messages(5, 10).unwrap().iter().map(|m| m.bot_id).collect::<Vec<_>>(), vec![1, id]);
 
         d.routine_create(id, 5, "0 9 * * *", "x", false).unwrap();
+        let budgeted = d.routine_create(id, 0, "0 9 * * *", "morning inventory", false).unwrap();
+        d.routine_cap_set(budgeted.id, Some(250)).unwrap();
         let project = d.project_save(&serde_json::json!({"name":"Home", "members":[1,id]})).unwrap();
         let todo = d.task_save(&serde_json::json!({"title":"Paint", "project_id":project.id, "bot_id":id})).unwrap();
         d.bot_delete(id).unwrap();
+        assert_eq!(d.setting(&routine_cap_key(budgeted.id)).unwrap(), None);
         assert_eq!(d.project(project.id).unwrap().members, [1]);
         assert_eq!(d.task(todo.id).unwrap().bot_id, None);
         assert_eq!(d.export_all().unwrap()["tasks"][0]["title"], "Paint");

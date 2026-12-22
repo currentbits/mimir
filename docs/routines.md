@@ -1,5 +1,7 @@
 # Routines
 
+See [Briefings and automation](briefings-and-automation.md) for workflow templates, routine suggestions, run explanations and usage forecasts.
+
 A routine is a task a bot runs on a schedule: "every weekday at 7:30, brief me on tech news", "every Sunday evening,
 review my week". Ask in plain words and the bot creates it (`routine_create`), or add one in the **Routines** tab with a
 schedule picker. For daily, weekday, weekly, hourly and custom clock schedules, the editor shows up to three upcoming
@@ -209,7 +211,8 @@ morning".
 ## Caps
 
 **Settings → Limits** sets daily caps, in tokens: for each routine, for each bot, and for all bots together (none
-by default). A routine whose run would go over one pauses until midnight instead of running (one routine for its own
+by default). Mimir checks usage before each routine starts, so a run can take you over a cap.
+Once you reach a cap, the next routine waits until midnight (one routine for its own
 cap; all of a bot's routines for the bot's or the day's), says so where it speaks, and **Needs you** asks: *Let it go
 on today* lifts that cap for the rest of the day. Otherwise the routine runs once after midnight, and the run log says
 which times it skipped and why. Replies to your own messages are never stopped by a cap, though they count towards

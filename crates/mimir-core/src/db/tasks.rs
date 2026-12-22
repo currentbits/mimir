@@ -217,6 +217,13 @@ fn check_assignment(c: &Connection, bot: Option<i64>, project: Option<i64>) -> R
     Ok(())
 }
 
+impl Task {
+    // One completed occurrence satisfies a repeating prerequisite even after its next due date is set.
+    pub(super) fn blocks_dependents(&self) -> bool {
+        self.status != "done" && (self.repeat == "none" || self.completed.is_empty())
+    }
+}
+
 /// Dependencies exist, share the task's project and don't loop back to it.
 fn check_dependencies(tasks: &[Task], t: &Task) -> Result<()> {
     let by_id: std::collections::HashMap<i64, &Task> = tasks.iter().map(|x| (x.id, x)).collect();
@@ -391,7 +398,7 @@ impl Db {
             }
             let was_done = t.status == "done";
             if s == "done" && !was_done {
-                tasks.retain(|x| t.depends_on.contains(&x.id) && x.status != "done" && (x.repeat == "none" || x.completed.is_empty()));
+                tasks.retain(|x| t.depends_on.contains(&x.id) && x.blocks_dependents());
                 if let Some(x) = tasks.first() {
                     bail!("\"{}\" has to be done first", x.title);
                 }
