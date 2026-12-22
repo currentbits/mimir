@@ -159,8 +159,9 @@ async fn serve(db: Db, home: PathBuf) -> Result<()> {
     if channels.telegram.is_none() && channels.slack.is_none() && channels.discord.is_none() && channels.signal.is_none() {
         eprintln!("no channel configured (TELEGRAM_BOT_TOKEN / SLACK_BOT_TOKEN+SLACK_APP_TOKEN / DISCORD_BOT_TOKEN / SIGNAL_NUMBER); running routines only");
     }
+    // The language first: closing out replies a restart cut off tells their chats so.
+    mimir_core::say::load(&db);
     db.close_interrupted()?;
     let provider = Arc::new(Provider::from_env(home)?);
-    mimir_core::say::load(&db);
     runtime::serve(db, cli_bot(), provider, channels, Default::default()).await
 }

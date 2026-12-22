@@ -341,7 +341,7 @@ impl Tg {
     /// after it. `fresh` (just fetched): kept in the database until it's handed on, since the next getUpdates confirms
     /// it and Telegram won't send it again after a restart; one Telegram sends again (a restart before that
     /// confirmation) is skipped once taken.
-    fn queue(&self, me: &Chan, core: &Arc<Core>, me_id: Option<i64>, item: Value, fresh: bool) {
+    pub(crate) fn queue(&self, me: &Chan, core: &Arc<Core>, me_id: Option<i64>, item: Value, fresh: bool) {
         let m = &item["update"]["message"];
         let chat = address(m, core.topics());
         if fresh {
@@ -360,16 +360,26 @@ impl Tg {
         }
     }
 
-    /// One chat's messages, one at a time; each is let go of once it's handed on.
+    /// One chat's messages, one at a time; each is let go of once it's handed on (a reply's, once that reply has started).
     fn worker(&self, me: &Chan, core: &Arc<Core>, me_id: Option<i64>) -> tokio::sync::mpsc::UnboundedSender<Value> {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
         let (tg, me, core) = (self.clone(), me.clone(), core.clone());
         tokio::spawn(async move {
             while let Some(item) = rx.recv().await {
-                if let Err(e) = tg.on_message(&me, &core, me_id, &item).await {
-                    eprintln!("telegram update: {e:#}");
+                let update = item["update"]["update_id"].as_i64().unwrap_or(0);
+                // A reply it starts takes it over (`HANDING`), and lets go of it once its run has started.
+                let handing = std::cell::RefCell::new(Some(core.tg_key(update)));
+                let taken = crate::runtime::HANDING
+                    .scope(handing, async {
+                        if let Err(e) = tg.on_message(&me, &core, me_id, &item).await {
+                            eprintln!("telegram update: {e:#}");
+                        }
+                        crate::runtime::HANDING.with(|h| h.borrow().is_none())
+                    })
+                    .await;
+                if !taken {
+                    core.tg_release(update);
                 }
-                core.tg_release(item["update"]["update_id"].as_i64().unwrap_or(0));
             }
         });
         tx

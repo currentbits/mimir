@@ -69,6 +69,8 @@ pub struct ToolCtx {
     pub images: Vec<std::path::PathBuf>,
     /// A reply to someone other than you: whose daily allowance it counts against (`Db::allowance_person`).
     pub person: Option<i64>,
+    /// The Telegram message this reply answers, kept until its run starts (`Db::run_start_message`). Host-side only.
+    pub(crate) held: Option<String>,
     /// External tool servers started during this turn (killed when the turn's context is dropped).
     pub(crate) ext: Arc<tokio::sync::Mutex<std::collections::HashMap<String, crate::ext::Client>>>,
     /// The browser's current page, for checking where a saved login may be typed.
@@ -110,6 +112,7 @@ impl ToolCtx {
             try_skill: None,
             images: vec![],
             person: None,
+            held: None,
             ext: Arc::default(),
             page_url: Arc::default(),
             raw_result: Arc::default(),

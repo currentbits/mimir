@@ -20,7 +20,7 @@ pub(crate) fn hands_off(ctx: &ToolCtx) -> bool {
 }
 
 /// Tools that only read: built-in READ_ONLY, or external tools their server marks read-only.
-pub(super) fn is_read_only(db: &Db, tool: &str) -> bool {
+pub(crate) fn is_read_only(db: &Db, tool: &str) -> bool {
     READ_ONLY.contains(&tool) || tool == "computer_screenshot" || crate::ext::find(db, tool).is_some_and(|t| t.read_only)
 }
 

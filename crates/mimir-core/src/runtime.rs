@@ -296,6 +296,12 @@ pub(crate) struct Core {
 pub(crate) static TURNS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(i64, i64), tokio::task::AbortHandle>>> =
     std::sync::LazyLock::new(Default::default);
 
+tokio::task_local! {
+    /// The Telegram message being handed on (its `tg_hold` key). The reply it starts takes it, and it's let go of only
+    /// as that reply's run starts: a restart before then answers it after all, one after doesn't answer it twice.
+    pub(crate) static HANDING: std::cell::RefCell<Option<String>>;
+}
+
 /// Tasks handed to another bot that are running, by delegation id: pausing or removing their goal cuts them off.
 static HANDED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<i64, tokio::task::AbortHandle>>> = std::sync::LazyLock::new(Default::default);
 
@@ -950,13 +956,18 @@ impl Core {
     /// A Telegram message taken but not handed on yet (behind a file in its chat, or a file downloading): kept, so a
     /// restart picks it up (Telegram won't send it again once a later poll has confirmed it).
     pub(crate) fn tg_hold(&self, update: i64, item: &serde_json::Value) {
-        if let Err(e) = self.db.set_setting(&format!("tg_held:{}:{update}", self.bot), &item.to_string()) {
+        if let Err(e) = self.db.set_setting(&self.tg_key(update), &item.to_string()) {
             eprintln!("telegram: {e:#}");
         }
     }
 
     pub(crate) fn tg_release(&self, update: i64) {
-        let _ = self.db.setting_take(&format!("tg_held:{}:{update}", self.bot));
+        let _ = self.db.setting_take(&self.tg_key(update));
+    }
+
+    /// Where `tg_hold` keeps a message.
+    pub(crate) fn tg_key(&self, update: i64) -> String {
+        format!("tg_held:{}:{update}", self.bot)
     }
 
     /// What `tg_hold` kept, oldest first.
@@ -1238,16 +1249,17 @@ impl Core {
                 if images.is_empty() && crate::live::steer(self.bot, chat, &text) {
                     return Ok(());
                 }
-                self.clone().answer(chan.clone(), ext.to_string(), chat, conv, text, images, late, person, self.provider.clone());
+                let held = HANDING.try_with(|h| h.borrow_mut().take()).ok().flatten();
+                self.clone().answer(chan.clone(), ext.to_string(), chat, conv, text, images, late, person, self.provider.clone(), held);
             }
         }
         Ok(())
     }
 
     /// Write the reply to a message in its own task, on `provider` (the bot's own account, or its fallback). `person`:
-    /// whose daily allowance it counts against (None: yours).
+    /// whose daily allowance it counts against (None: yours). `held`: the Telegram message it answers (`HANDING`).
     #[allow(clippy::too_many_arguments)]
-    fn answer(self: Arc<Self>, chan: Chan, ext: String, chat: i64, conv: i64, text: String, images: Vec<std::path::PathBuf>, late: Option<String>, person: Option<i64>, provider: Arc<Provider>) {
+    fn answer(self: Arc<Self>, chan: Chan, ext: String, chat: i64, conv: i64, text: String, images: Vec<std::path::PathBuf>, late: Option<String>, person: Option<i64>, provider: Arc<Provider>, held: Option<String>) {
         let core = self;
         tokio::spawn(async move {
             // Typing at once, even when this chat is still busy; a wait past a few seconds says why, once.
@@ -1268,6 +1280,7 @@ impl Core {
             ctx.conv = conv;
             ctx.images = images;
             ctx.person = person;
+            ctx.held = held.clone();
             let own = Arc::ptr_eq(&provider, &core.provider);
             let kind = provider.kind();
             let asked = text.clone();
@@ -1275,6 +1288,10 @@ impl Core {
             let tid = task.id();
             TURNS.lock().unwrap().insert((core.bot, chat), task.abort_handle());
             let out = task.await;
+            // Stopped (or failed) before its run started: it's dealt with, and isn't answered after a restart.
+            if let Some(key) = &held {
+                let _ = core.db.setting_take(key);
+            }
             // Only this reply's own entry: never a newer one's.
             {
                 let mut turns = TURNS.lock().unwrap();
@@ -1551,7 +1568,7 @@ impl Core {
                 let provider = Provider::new(&kind, Some(model.clone()), None, crate::host::api_key(&kind), crate::data_dir()?)?;
                 let conv = self.conv(chan, ext, chat)?;
                 let person = self.db.allowance_person(chat, from.id)?;
-                self.clone().answer(chan.clone(), ext.to_string(), chat, conv, asked, vec![], None, person, Arc::new(provider));
+                self.clone().answer(chan.clone(), ext.to_string(), chat, conv, asked, vec![], None, person, Arc::new(provider), None);
                 trf("Answering with {account}…", &[("account", &with.unwrap_or_else(|| account_label(&kind, &model)))])
             }
             TapFor::Routine { id, prompt, said, outside } => {
@@ -3611,6 +3628,99 @@ mod tests {
         core.tg_release(3);
         assert_eq!(core.tg_held(), vec![json!({"text": "after"})]);
         assert!(core_on(&db, "http://127.0.0.1:9").tg_held().len() == 1, "kept for the next process");
+    }
+
+    /// #243: a Telegram message is answered once across restarts. One still waiting its turn when Mimir stops is
+    /// answered after it; one whose reply had started (a run exists for it) isn't run again, since it may have sent an
+    /// email already: its chat is told instead, through the outbox, and what was asked stays in the history. Each
+    /// "process" is a runtime of its own, shut down mid-reply as a crash would.
+    #[test]
+    fn a_telegram_message_is_answered_once_across_restarts() {
+        let p = std::env::temp_dir().join(format!("mimir-tg-restart-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let ext = "4243001";
+        let chat = db.pair_external("telegram", ext, "Me").unwrap();
+        db.chat_set_owner(chat, ext).unwrap();
+        let item = |id: i64, text: &str| {
+            let m = json!({"message_id": id, "date": crate::db::now(), "chat": {"id": 4243001, "type": "private"}, "from": {"id": 4243001}, "text": text});
+            json!({"update": {"update_id": id, "message": m}, "text": text})
+        };
+        let runs = || db.runs(Some(chat), 99).unwrap();
+        // An AI that never answers: a reply that starts stays mid-run until its process dies.
+        let silent = || async {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = l.local_addr().unwrap();
+            tokio::spawn(async move {
+                let mut open = vec![];
+                while let Ok((s, _)) = l.accept().await {
+                    open.push(s);
+                }
+            });
+            format!("http://{addr}/v1")
+        };
+        let process = || tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        // As `Tg::listen` starts: runs closed out, then what was held over handed on.
+        let start = |core: &Arc<Core>, tg: &Tg, chan: &Chan| {
+            db.close_interrupted().unwrap();
+            for held in core.tg_held() {
+                tg.queue(chan, core, None, held, false);
+            }
+        };
+
+        // First: a routine holds the chat, so the message waits its turn. Mimir stops before it's started.
+        let first = process();
+        first.block_on(async {
+            let core = Arc::new(core_on(&db, &silent().await));
+            let tg = Tg::at(&fake_telegram().await.0, "t").unwrap();
+            let chan = Chan::Telegram(tg.clone());
+            let _busy = core.chat_lock(chat).lock_owned().await;
+            tg.queue(&chan, &core, None, item(1, "Book the padel court and email Ana"), true);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert_eq!(core.tg_held().len(), 1, "not started yet: still kept for the next process");
+        });
+        first.shutdown_background();
+        assert!(runs().is_empty());
+
+        // Second: it's answered after all, once. Its reply starts (it's let go of then), and Mimir stops mid-reply.
+        let second = process();
+        second.block_on(async {
+            let core = Arc::new(core_on(&db, &silent().await));
+            let tg = Tg::at(&fake_telegram().await.0, "t").unwrap();
+            let chan = Chan::Telegram(tg.clone());
+            start(&core, &tg, &chan);
+            for _ in 0..200 {
+                if !runs().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(runs().len(), 1, "answered once");
+            assert!(core.tg_held().is_empty(), "let go of as its run started");
+        });
+        second.shutdown_background();
+        let cut = runs()[0].id;
+
+        // Third: nothing is run again; the chat is told it was cut off, and the message is kept in the history.
+        let third = process();
+        third.block_on(async {
+            let core = Arc::new(core_on(&db, &silent().await));
+            let tg = Tg::at(&fake_telegram().await.0, "t").unwrap();
+            let chan = Chan::Telegram(tg.clone());
+            start(&core, &tg, &chan);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        });
+        third.shutdown_background();
+        let all = runs();
+        assert_eq!((all.len(), all[0].status.as_str(), all[0].error.as_deref()), (1, "error", Some("interrupted")), "not run again");
+        let said = db.recent(1, chat, 9).unwrap();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said[0], ("user".to_string(), "Book the padel court and email Ana".to_string()));
+        assert!(said[1].0 == "assistant" && said[1].1.contains("restarted"), "{said:?}");
+        let out = db.outbox_take(1, crate::db::now()).unwrap();
+        assert_eq!(out.len(), 1, "one note, sent by the next pass of the outbox");
+        assert!(out[0].ext == ext && out[0].text.contains("Book the padel court") && out[0].text.contains("Send it again"), "{}", out[0].text);
+        assert_eq!(db.messages(chat, 9).unwrap()[1].run_id, Some(cut));
     }
 
     #[tokio::test]

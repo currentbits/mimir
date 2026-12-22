@@ -280,7 +280,11 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
         Trigger::Delegated { .. } => ("delegated", None),
         Trigger::Reported { .. } => ("reported", None),
     };
-    let run = ctx.db.run_start(ctx.bot_id, ctx.chat_id, kind, routine_id, &provider.name())?;
+    let run = match &trigger {
+        // What was asked stays with its run until the reply is saved: a restart in between still owns up to it.
+        Trigger::Message(t) => ctx.db.run_start_message(ctx.bot_id, ctx.chat_id, ctx.conv, &provider.name(), (!ctx.incognito()).then_some(*t), ctx.held.as_deref())?,
+        _ => ctx.db.run_start(ctx.bot_id, ctx.chat_id, kind, routine_id, &provider.name())?,
+    };
     // Tied to the task it runs in, so Stop reaches this run and no other (`live::run_begin`). A reply's run finishing
     // means what was asked and answered is saved: Stop then has nothing to save.
     let task = live::run_begin(run, kind == "message");

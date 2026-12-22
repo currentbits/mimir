@@ -270,6 +270,7 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 22 {
         skills::migrate_skills_outside(c)?;
+        runs::migrate_interrupted(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {
@@ -736,6 +737,7 @@ impl Db {
 
     /// Closes out runs a crash left 'running'. Once at startup, before the scheduler's first pass, not on every open.
     pub fn close_interrupted(&self) -> Result<()> {
+        self.note_interrupted()?;
         self.c().execute("UPDATE runs SET status='error', error='interrupted', ended_at=started_at WHERE status='running'", [])?;
         // A one-off still parked at IDLE (routine_advance) was cut off mid-run. It may have done part of it (sent an
         // email), so it isn't run again on its own: it waits in Needs you for the person to say run it again.
@@ -1448,6 +1450,68 @@ mod tests {
         assert_eq!((m[0]["title"].as_str(), m[0]["words"].as_i64()), (Some("Standup"), Some(7)));
         assert_eq!(d.meeting_lines(id).unwrap()[0].2, "Morning all", "in time order");
         assert!(d.meeting_delete(id).unwrap() && d.meeting_lines(id).unwrap().is_empty());
+    }
+
+    /// #243: replies Mimir stopped in the middle of. What was asked stays in the history with one note after it, naming
+    /// what the reply had already done; a chat app gets the note through the outbox, in its topic. Never twice, never for
+    /// an incognito chat, guest mode, a bot's part of another's reply, a routine or a rehearsal, nor a reply that was
+    /// finished or saved already (its process died sending it). The app offers Try again with the message it answered.
+    #[test]
+    fn a_reply_cut_off_by_a_restart_is_owned_up_to_once() {
+        let d = db();
+        let msg = |chat: i64, conv: i64, said: &str| d.run_start_message(1, chat, conv, "test", Some(said), None).unwrap();
+        // The app's chat: it had looked something up and sent an email; the event it was refused didn't happen.
+        let app = msg(0, 0, "Book padel for Thursday and email Ana");
+        d.tool_call_log(Some(app), 0, "web_search", "Search padel courts", "allow", true, "").unwrap();
+        d.tool_call_log(Some(app), 0, "email_send", "Send an email to ana@example.com: \"Padel\"", "allow", true, "sent").unwrap();
+        d.tool_call_log(Some(app), 0, "calendar_create", "Add to Home: Thu 14:00, \"Padel\" at Club", "deny", false, "").unwrap();
+        // A Telegram topic, a conversation of its own; the message replied to one of the bot's.
+        let tg = d.pair_external("telegram", "555", "Me").unwrap();
+        let topic = d.topic_conv(tg, 9).unwrap();
+        let quoted = "<replying_to_your_message>old</replying_to_your_message>\nand Friday?";
+        msg(tg, topic, quoted);
+        // None of these.
+        d.run_start_message(1, crate::INCOGNITO_CHAT, crate::INCOGNITO_CHAT, "test", None, None).unwrap();
+        let guest = d.guest_mode_conv(tg).unwrap();
+        msg(tg, guest, "what's on?");
+        let child = d.run_start(2, 0, "delegated", None, "test").unwrap();
+        d.run_set_parent(child, app).unwrap();
+        d.run_start(1, 0, "routine", None, "test").unwrap();
+        d.run_start(1, 0, "rehearsal", None, "test").unwrap();
+        let saved = msg(0, 0, "and Sunday?");
+        d.log(1, 0, "user", "and Sunday?", None).unwrap();
+        d.log(1, 0, "assistant", "Sunday's free.", Some(saved)).unwrap();
+        let finished = msg(tg, tg, "thanks");
+        d.run_finish(finished, Ok(&Usage::default())).unwrap();
+        d.outbox_add(1, tg, "telegram", "555", None, "You're welcome", "[]", "[]", None).unwrap();
+
+        d.close_interrupted().unwrap();
+        d.close_interrupted().unwrap();
+        assert!(d.running_runs(0).unwrap().is_empty(), "all closed");
+        let kept: i64 = d.c().query_row("SELECT count(*) FROM runs WHERE said IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 0, "what was asked is kept on a run only while it runs");
+        let status = |id: i64| d.runs(None, 50).unwrap().into_iter().find(|r| r.id == id).map(|r| (r.status, r.error)).unwrap();
+        assert_eq!(status(app), ("error".into(), Some("interrupted".into())));
+        assert_eq!(status(finished).0, "ok");
+        assert_eq!(status(saved).0, "ok", "its reply was saved: it answered");
+
+        let m = d.messages(0, 10).unwrap();
+        let said: Vec<(&str, &str)> = m.iter().map(|m| (m.role.as_str(), m.content.as_str())).collect();
+        assert_eq!(said.len(), 4, "the saved reply once, then what was asked and one note: {said:?}");
+        assert_eq!(said[2], ("user", "Book padel for Thursday and email Ana"));
+        let note = &m[3];
+        assert_eq!((note.role.as_str(), note.run_id, note.retry.as_deref()), ("assistant", Some(app), Some("Book padel for Thursday and email Ana")));
+        assert!(note.content.contains("restarted") && note.content.contains("may already have happened"), "{}", note.content);
+        assert!(note.content.contains("Sent an email to ana@example.com") && !note.content.contains("Search padel") && !note.content.contains("Padel\" at Club"), "{}", note.content);
+        assert!(!note.content.contains("Send it again"), "the app has a Try again button");
+        assert_eq!((m[1].retry.as_deref(), note.actions.len()), (None, 3), "its steps are shown under it");
+
+        let t = d.messages(topic, 10).unwrap();
+        assert_eq!((t.len(), t[0].content.as_str()), (2, quoted), "{t:?}");
+        assert!(t[1].content.contains("“and Friday?”") && t[1].content.contains("Send it again") && !t[1].content.contains("Already done"), "{}", t[1].content);
+        let out = d.outbox_take(1, now()).unwrap();
+        assert_eq!(out.iter().map(|o| (o.ext.as_str(), o.text.as_str())).collect::<Vec<_>>(), [("555:9", t[1].content.as_str())], "one note, to its topic");
+        assert!(d.messages(tg, 10).unwrap().is_empty() && d.messages(guest, 10).unwrap().is_empty() && d.messages(crate::INCOGNITO_CHAT, 10).unwrap().is_empty());
     }
 
     #[test]

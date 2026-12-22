@@ -266,6 +266,18 @@ pub fn needs_others(done_when: &str) -> bool {
     OUTCOMES.iter().any(|w| d.contains(w))
 }
 
+/// What a run (and the bots it asked) did that changed something, as logged: what a reply cut off part-way had done
+/// already. A receipt where there is one ("Sent an email to …"), else the step's own summary. Not what only reads, nor
+/// steps that only shape the reply itself (a checklist, buttons, a plan offered, a file to attach to it).
+pub fn changed(db: &Db, run: i64) -> anyhow::Result<Vec<String>> {
+    const REPLY_ONLY: &[&str] = &["progress_set", "ask_choice", "plan_propose", "send_file", "ask_bot"];
+    Ok(calls_of(db, run)?
+        .iter()
+        .filter(|c| done(c) && !REPLY_ONLY.contains(&c.tool.as_str()) && !crate::tools::is_read_only(db, &c.tool))
+        .map(|c| receipt(c).unwrap_or_else(|| c.summary.clone()))
+        .collect())
+}
+
 /// Every call a run made, and those of the runs it handed tasks to (what another bot did counts for the reply).
 pub fn calls_of(db: &Db, run: i64) -> anyhow::Result<Vec<ToolCall>> {
     let mut calls = db.tool_calls(run)?;
