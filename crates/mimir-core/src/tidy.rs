@@ -1158,7 +1158,7 @@ mod tests {
         let (_, d2, b2) = parse_skill_md("---\r\nname: x\r\ndescription: >\r\n  Use it when\r\n  filing claims\r\n---\r\n- Step one\r\n- Step two").unwrap();
         assert_eq!((d2.as_str(), b2.lines().next()), ("Use it when filing claims", Some("- Step one")), "block description; first bullet kept");
         assert!(parse_skill_md("---\nname: x\n---\nno description").is_none());
-        let k = crate::db::Skill { id: 1, bot_id: 1, name: n, description: d, body: b, run_id: None, status: "active".into(), created_at: 0, kind: "learned".into(), reason: String::new(), replaces: vec![], uses: 0, last_used: None };
+        let k = crate::db::Skill { id: 1, bot_id: 1, name: n, description: d, body: b, run_id: None, status: "active".into(), created_at: 0, kind: "learned".into(), reason: String::new(), replaces: vec![], uses: 0, last_used: None, outside: false };
         let back = parse_skill_md(&skill_md(&k)).unwrap();
         assert_eq!(back.0, "Expense claims");
         assert!(back.2.contains("2. Submit in Expensify") && back.2.contains("## Limits"));

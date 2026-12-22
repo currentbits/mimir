@@ -510,9 +510,12 @@ pub fn skill_menu_name(name: &str) -> Option<String> {
 }
 
 /// "/book-padel Thursday 18:00" (or Telegram's "/book_padel@MyBot …") naming one of the bot's skills → the instruction
-/// to use it, with the rest as its input. Anything else (another command, plain text) is None.
+/// to use it, with the rest as its input. Anything else (another command, plain text) is None. Sent as a reply, it's
+/// the person's own words that count (a quoted message starting with "/" runs nothing); the quote stays ahead of it.
 pub fn skill_command(db: &db::Db, scope: &str, bot: i64, text: &str) -> Option<String> {
-    let rest = text.trim().strip_prefix('/')?;
+    let own = own_part(text);
+    let quote = &text[..text.len() - own.len()];
+    let rest = own.trim().strip_prefix('/')?;
     let (cmd, input) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let cmd = cmd.split('@').next().unwrap_or(cmd).replace('_', "-").to_lowercase();
     // The full name, or the shorter ASCII form Telegram's menu sends ("Café booking" → /caf_booking).
@@ -523,7 +526,7 @@ pub fn skill_command(db: &db::Db, scope: &str, bot: i64, text: &str) -> Option<S
         .find(|k| skill_slug(&k.name) == cmd || skill_menu_name(&k.name).is_some_and(|m| m.replace('_', "-") == cmd))?;
     let input = input.trim();
     Some(format!(
-        "[The person asked you to use your skill \"{}\"{}.] Read it with skill_view first, then do it.",
+        "{quote}[The person asked you to use your skill \"{}\"{}.] Read it with skill_view first, then do it.",
         k.name,
         if input.is_empty() { String::new() } else { format!(" for: {input}") }
     ))
@@ -2070,6 +2073,10 @@ echo '{{"type":"result","result":"ok","session_id":"s1","usage":{{"input_tokens"
         assert!(skill_command(&d, "chat:5", 1, "/book-padel").unwrap().contains("\"Book padel\"."));
         assert!(skill_command(&d, "chat:5", 1, "/memory").is_none() && skill_command(&d, "chat:5", 1, "book padel").is_none());
         assert!(skill_command(&d, "chat:5", 2, "/book-padel").is_none(), "another bot's");
+        // Sent as a reply: their own words count, the quote stays ahead of the instruction; a quoted command runs nothing.
+        let t = skill_command(&d, "chat:5", 1, &crate::with_reply("/book-padel Friday", "Booked Thursday")).unwrap();
+        assert!(t.starts_with("<replying_to_your_message>Booked Thursday</replying_to_your_message>\n[The person asked") && t.contains("for: Friday"), "{t}");
+        assert!(skill_command(&d, "chat:5", 1, &crate::with_reply("again please", "/book-padel Thursday")).is_none());
         // Telegram's menu form of a name it can't show in full.
         let cafe = d.skill_propose("chat:5", 1, "Café booking", "When booking the café", "1. Call", None).unwrap().unwrap();
         d.skill_decide("chat:5", cafe, true).unwrap();

@@ -32,7 +32,9 @@ that changes data asks you first, even if its rule says allow. The mark sticks f
 - into routines a bot creates while marked (every run of them starts marked);
 - into approvals that wait in your inbox;
 - into what a later search of the conversation finds;
-- into the history some AI accounts are handed again.
+- into the history some AI accounts are handed again;
+- into skills saved from it, and into every skill made from a taught, imported or such a skill (fixes, new versions,
+  merges): a run that reads one starts the mark again.
 
 Reading stays allowed after outside content, except when the read itself would carry your data out. That covers:
 

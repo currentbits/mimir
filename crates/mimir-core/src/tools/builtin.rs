@@ -749,7 +749,7 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
         "skill_save" => {
             let (title, description, body) = (s(args, "title")?, s(args, "description")?, s(args, "body")?);
             // Only from what this conversation did: with nothing done here, there's nothing proven to save.
-            let steps = ctx.db.recent_steps(ctx.bot_id, ctx.chat_id, 4)?;
+            let (steps, read_outside) = ctx.db.recent_steps(ctx.bot_id, ctx.chat_id, 4)?;
             if steps.is_empty() {
                 bail!("nothing has been done in this conversation yet to save as a skill; do the task first (or teach it from a link in Memory → Skills)");
             }
@@ -757,10 +757,12 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
                 bail!("not saved: that contains {why}");
             }
             let mut reason = format!("You asked to save this from the conversation. What it did: {}.", truncate(&steps.join(" → "), 400));
-            if ctx.is_tainted() {
+            // Any of the runs its steps come from, not only this one: a page read a turn ago is in them too.
+            let outside = read_outside || ctx.is_tainted();
+            if outside {
                 reason.push_str(" The conversation had read outside content: check the steps.");
             }
-            match ctx.db.skill_saved_propose(&scope, ctx.bot_id, title, description, body, &reason, ctx.run_id)? {
+            match ctx.db.skill_saved_propose(&scope, ctx.bot_id, title, description, body, &reason, ctx.run_id, outside)? {
                 // A bot set to "Don't ask me first" keeps it straight away (its reason, with the steps, stays on it).
                 Some(id) if crate::tools::hands_off(ctx) => {
                     ctx.db.skill_decide(&scope, id, true)?;
@@ -776,14 +778,18 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             if let Some(p) = ctx.try_skill.filter(|_| ctx.rehearsing()).map(|id| ctx.db.skill_proposal(&scope, id)).transpose()?.flatten()
                 && p.name.eq_ignore_ascii_case(name.trim())
             {
+                if p.outside {
+                    ctx.taint();
+                }
                 return Ok(format!("{}\n{}", p.name, skill_part(&p.body, args["section"].as_str())));
             }
             match ctx.db.skills_active(&scope, ctx.bot_id)?.into_iter().find(|k| k.name.eq_ignore_ascii_case(name.trim())) {
                 Some(k) => {
                     // Each use is counted: how skills earn their keep, and which run to look at when one goes wrong.
                     ctx.db.skill_used(k.id, ctx.run_id)?;
-                    // Taught from a link, a file or a SKILL.md: its words came from outside, even though you accepted it.
-                    if k.kind == "taught" {
+                    // Taught from a link, a file or a SKILL.md, saved after a page, or made from one that was: its words
+                    // came from outside, even though you accepted it.
+                    if k.outside {
                         ctx.taint();
                     }
                     format!("{}\n{}", k.name, skill_part(&k.body, args["section"].as_str()))

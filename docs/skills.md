@@ -48,6 +48,8 @@ text is Mimir's own. They're plain text: no scripts, nothing downloaded.
 **Add a skill.** Nothing from the library is added on its own. Pick who gets it at the top (all bots in this chat, or
 one bot) and press **Add**: it becomes an accepted skill like any other, which you can change, share or remove. A card
 says when something it needs isn't there yet ("needs a linked calendar"); you can add it anyway, and it works once it is.
+Adding one for all bots never replaces a bot's own skill of that name: while a bot has one, the card says so and you add
+it for each other bot instead (or remove or rename that bot's first).
 
 **Schedule it.** The ones that are a habit offer **schedule it** once added: one click makes a routine that runs the
 skill at a sensible time (morning briefing weekdays at 07:30, weekly review Fridays at 16:00, follow-up tracker
@@ -58,7 +60,8 @@ Mondays at 09:00). Change the time in Routines.
 A bot reads a skill when your request fits its "when to use". To use one on purpose, type `/` in the app's chat to
 list the bot's skills: `/morning-briefing`, or `/book-padel Thursday 18:00` to use that skill for Thursday. The same
 works in Telegram, where the command menu lists each chat's skills (`/book_padel`), and Discord. Slack keeps `/` for
-its own commands, so there ask by name ("use the book padel skill"). A routine can run a skill too: **Or run one of
+its own commands, so there ask by name ("use the book padel skill"). Sent as a reply to one of the bot's messages, the
+command still works; a command inside the message you reply to runs nothing. A routine can run a skill too: **Or run one of
 its skills** in the routine form (its prompt becomes `/book-padel`).
 
 ## Where skills come from
@@ -75,12 +78,14 @@ If you corrected an earlier answer to a similar request, the tidy-up also sees w
 skill as a step or a **Stop and ask if** line ("You left out the parking slips" becomes "read every receipt, even small
 ones like parking slips"). Only your own words are used, never the reply you corrected. A suggested skill whose "when to
 use" reads like one the bot already has says so on its card ("Similar to your skill 'Book padel'"): two skills for the
-same job make a bot pick the wrong one, so keep one (or merge them).
+same job make a bot pick the wrong one, so keep one (or merge them). A learned skill whose steps read like an instruction
+to the assistant ("ignore previous…") is flagged on its card, as a fix is.
 
 **Save that as a skill.** Right after a bot did something you'll want again, say "save that as a skill". The bot writes
 it (`skill_save`) from what that conversation actually did, and a **Skill to save** card appears under its reply, with
-**Save** / **Not now** (it's on the Skills tab too). The card says which steps it was drawn from, and warns you when the
-conversation read outside content. Nothing is saved until you press Save.
+**Save** / **Not now** (it's on the Skills tab too). The card says which steps it was drawn from, and warns you when any
+of the runs those steps came from read outside content (a page read a few messages back counts); such a skill is then
+marked as made from outside content (below). Nothing is saved until you press Save.
 
 **Teach a skill.** On the **Skills** tab, **Teach a skill**: paste a link or the text (how your expense process works, a
 checklist, a recipe) and pick a bot. Its AI distils it into a skill: when to use it, the steps or rules, and short
@@ -89,6 +94,13 @@ proposal you read and accept, never active by itself; a source or skill containi
 previous…") is flagged on the card. Teaching the same topic again proposes a new version, shown as changes. On a
 self-hosted server you can also **teach by showing**: do the task once on the bots' computer and a bot drafts the skill
 from what you did ([The bots' computer](computer.md#teach-by-showing)).
+
+**Made from outside content.** A taught or imported skill, or one saved after outside content, says *Made from outside
+content* under it, and so does every skill made from it: its fixes, its new versions, a merge with it in it. Sharing it,
+moving it to another bot or bringing it back keeps the mark. A run that reads such a skill counts as having read outside
+content, so what it does next asks as it would after a web page. Skills from before this mark existed got it where
+Mimir could tell (taught and imported ones and what was made from them, ones saved after a page); a merge whose skills
+can no longer be found, or a saved one whose conversation was cleared, is marked to be safe.
 
 **Skill files.** Skills use the same `SKILL.md` format as Hermes, Claude Code and other agents (agentskills.io). Paste one,
 or a link to one, into **Teach a skill** and it's imported as written (no AI involved), as a proposal like any other.
