@@ -50,7 +50,10 @@ Each bot has a tool allowlist on its page; tools outside it are hidden from that
 Every tool has a rule under **Settings → Permissions**: *allow*, *ask* or *deny*. *Ask* sends Approve / Deny buttons
 to Telegram, Slack or Discord and shows a card in the app with **Deny…**, **Allow for…** and **Allow once**. **Allow
 once** is always the main button, however often you've allowed the same thing before: saying yes a few times isn't a
-yes for longer. **Allow for…** lists the longer answers that card can have, each with what it covers:
+yes for longer. If the buttons can't be sent (the app is down, a rate limit), Mimir tries again a few times over a
+minute; then it sends a plain message saying it needs your OK and to answer in the app. If even that can't be sent, the
+app's card says the chat-app card failed. A routine's ask copied to your decisions chat is tried again the same way.
+**Allow for…** lists the longer answers that card can have, each with what it covers:
 
 | Answer | Who | Until | After outside content |
 |---|---|---|---|

@@ -44,6 +44,23 @@ impl Db {
         Ok(c.last_insert_rowid())
     }
 
+    /// The run a message this process is sending right now is the result of, found by its bot, chat and what it says:
+    /// a channel that hears later whether it arrived (WhatsApp's delivery statuses) can say so there. Only rows being
+    /// sent (claimed by this process in the last OUTBOX_STALE, so not one waiting to be tried again), and none if two
+    /// runs there say the same ("Nothing new today"): never the wrong run.
+    pub fn outbox_run(&self, bot: i64, kind: &str, ext: &str, text: &str) -> Result<Option<i64>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT DISTINCT run_id FROM outbox WHERE bot_id=?1 AND kind=?2 AND ext=?3 AND text=?4 AND run_id IS NOT NULL
+             AND claimed_by=?5 AND claimed_at >= ?6 LIMIT 2",
+        )?;
+        let runs: Vec<i64> = st.query_map(params![bot, kind, ext, text, *SENDER, now() - OUTBOX_STALE], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(match runs[..] {
+            [run] => Some(run),
+            _ => None,
+        })
+    }
+
     /// Sent: gone from the outbox.
     pub fn outbox_sent(&self, id: i64) -> Result<()> {
         self.c().execute("DELETE FROM outbox WHERE id=?1", [id])?;

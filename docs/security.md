@@ -32,7 +32,9 @@ that changes data asks you first, even if its rule says allow. The mark sticks f
 - into routines a bot creates while marked (every run of them starts marked);
 - into approvals that wait in your inbox;
 - into what a later search of the conversation finds;
-- into the history some AI accounts are handed again.
+- into the history some AI accounts are handed again;
+- into skills saved from it, and into every skill made from a taught, imported or such a skill (fixes, new versions,
+  merges): a run that reads one starts the mark again.
 
 Reading stays allowed after outside content, except when the read itself would carry your data out. That covers:
 
@@ -119,9 +121,26 @@ the bot takes the computer again after waiting for an OK, so a bot that used the
 another bot's login (even on the same site). It keeps that login for that bot and that registrable domain only. The card's link holds no server, token or site: the form is behind your Mimir sign-in, uses the card the server
 has waiting, works once and runs out after 10 minutes. A plain Approve can't complete a sign-in card; only the form can.
 
+**Secrets aren't repeated.** A bot that reads a key or a saved password in an email, a page or a tool's result could
+say it back. Before a reply or a routine's result is saved, shown in the app or sent to a chat app, a webhook or the
+digest, Mimir hides what looks like a secret behind "•••• (a secret, not shown)": API keys and tokens by their shape
+(`sk-`, `xoxb-`, `ghp_`, AWS, Google, Telegram bot tokens and the like), sign-in tokens (JWTs), private keys, app
+passwords and authenticator keys on a line that names them (or the next), and anything one of your saved logins holds. Ordinary
+prices, phone and order numbers, commit hashes, ids, addresses and code pass untouched, and so does a password in plain
+words ("the wifi password is …"): that's often just what you asked for. Streamed drafts hold back what may be the start
+of a secret, so one arriving in pieces never shows in part. The run log says something was hidden and what kind, never
+the value, and the hidden value isn't kept anywhere: there's no "reveal", since a secret worth hiding in the app is one
+to look up where it lives. Saved logins are compared by keyed hash: read from the keychain once (and again only after a
+login changes, or a minute after a keychain that was locked), never once per message. Mimir's own pairing code and
+one-time codes aren't secrets in this sense and still show. Approval cards show their tool's arguments as they are, so
+you see what you approve. Errors leave out addresses that are secrets themselves: a private calendar link, a tool
+server with its key in the path (named by its site), a watched address, a webhook out (named by its site), Discord's
+interaction tokens and the signed file addresses Slack and WhatsApp hand out.
+
 **Only you talk to your bot.** A chat is paired by one person with a one-time code, and only that person's messages
 and button presses count there. In a group, everyone else is ignored. Shared senders (an anonymous admin, a channel)
-can't pair. Replies never ping @everyone, @here or roles, and never show link previews (the apps fetch those on
+can't pair. The code is on the bot's page; only `mimir serve`, which has no app, prints it, once at startup (a new
+one after a pairing is never written to the log). Replies never ping @everyone, @here or roles, and never show link previews (the apps fetch those on
 their own, so a link could otherwise leak data unclicked).
 
 **The server.** The admin token is checked before a request's body is read, compared in constant time, and is at
@@ -171,7 +190,11 @@ half is built into the app); a tampered download is refused. It never restarts o
   the one conversation you chose (its query is limited to that chat), but macOS can't hold it to that.
 
 - A message with a photo goes to Grok on its command line (it has no file form for that), where other accounts on the
-  same computer could read it.
+  same computer could read it. Claude Code opens a photo itself: it may read that turn's photos only, from a folder
+  of the turn's own, never the media folder with other chats' photos.
+- Secrets are hidden by shape and by your saved logins' values: any other password the bot reads still goes out if it
+  repeats it, and so do the email and calendar app passwords and other keys Mimir keeps outside saved logins, unless
+  their shape gives them away. Keep a password that matters as a saved login.
 - After outside content, clicks in the browser on a site you set to "always" don't ask (typing your memories there
   does).
 - Heuristics have limits: after a web page (not your email or a meeting), a bot could still spell data into short web

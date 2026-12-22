@@ -69,6 +69,8 @@ pub struct ToolCtx {
     pub images: Vec<std::path::PathBuf>,
     /// A reply to someone other than you: whose daily allowance it counts against (`Db::allowance_person`).
     pub person: Option<i64>,
+    /// The Telegram message this reply answers, kept until its run starts (`Db::run_start_message`). Host-side only.
+    pub(crate) held: Option<String>,
     /// External tool servers started during this turn (killed when the turn's context is dropped).
     pub(crate) ext: Arc<tokio::sync::Mutex<std::collections::HashMap<String, crate::ext::Client>>>,
     /// The browser's current page, for checking where a saved login may be typed.
@@ -110,6 +112,7 @@ impl ToolCtx {
             try_skill: None,
             images: vec![],
             person: None,
+            held: None,
             ext: Arc::default(),
             page_url: Arc::default(),
             raw_result: Arc::default(),
@@ -629,7 +632,7 @@ pub(crate) const PAGE_MAX: usize = 2_000_000;
 pub(crate) async fn capped_text(mut res: reqwest::Response, max: usize) -> Result<String> {
     let mut bytes = vec![];
     while bytes.len() < max
-        && let Some(chunk) = res.chunk().await?
+        && let Some(chunk) = res.chunk().await.map_err(|e| e.without_url())?
     {
         bytes.extend_from_slice(&chunk);
     }
@@ -694,14 +697,13 @@ fn html_text(html: &str, lines: bool) -> String {
     out.lines().map(flat).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-/// Passwords, tokens and keys don't belong in memory. Checks the vault's own values and common key shapes.
+/// Passwords, tokens and keys don't belong in memory. Checks the vault's own values and the shapes replies are masked
+/// for (redact.rs: keys and tokens, private keys, app passwords, authenticator keys).
 pub(crate) fn looks_secret(db: &Db, text: &str) -> Option<&'static str> {
     if crate::ext::vault_values(db).iter().any(|(_, v)| v.len() >= 4 && text.contains(v.as_str())) {
         return Some("one of your saved logins");
     }
-    const KEY_PREFIXES: [&str; 9] = ["sk-", "sk_live_", "xoxb-", "xoxp-", "xapp-", "ghp_", "github_pat_", "AKIA", "AIza"];
-    let keyish = text.split(|c: char| c.is_whitespace() || "\"'`,;()<>".contains(c)).any(|w| w.len() >= 20 && KEY_PREFIXES.iter().any(|p| w.starts_with(p)));
-    keyish.then_some("what looks like an API key or token")
+    crate::redact::shaped(text)
 }
 
 #[cfg(test)]
@@ -2131,6 +2133,74 @@ mod tests {
         assert!(call(&bare, "memory_store", &json!({"type": "knowledge", "title": "Gym", "body": "Mondays", "source": "x"})).await.unwrap().starts_with("REHEARSAL"));
         let from_args = crate::mcp::ctx_from_args(db.clone(), &ctx.mcp_args()).unwrap();
         assert!(from_args.rehearsal);
+    }
+
+    #[tokio::test]
+    async fn a_skill_from_outside_marks_every_run_that_reads_it_in_any_form() {
+        let p = std::env::temp_dir().join(format!("mimir-skill-outside-tool-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let s = "chat:0";
+        // Whether reading `name` marks a fresh run.
+        async fn taints(db: &Db, name: &str) -> bool {
+            let ctx = ToolCtx::new(db.clone(), 1, 0);
+            assert!(!exec(&ctx, "skill_view", &json!({"name": name})).await.unwrap().starts_with("no skill"), "{name}");
+            ctx.is_tainted()
+        }
+        let taught = db.skill_taught_propose(s, 1, "Pay invoices", "When paying invoices", "1. Open the bank\n2. Pay", "Taught from a page.").unwrap().unwrap();
+        db.skill_decide(s, taught, true).unwrap();
+        let mine = db.skill_propose(s, 1, "Pay bills", "When paying bills", "1. Open the bank", None).unwrap().unwrap();
+        db.skill_decide(s, mine, true).unwrap();
+        assert!(taints(&db, "Pay invoices").await && !taints(&db, "Pay bills").await);
+        // Merged: the page's words are in its steps.
+        let merged = db.skill_merge_propose(s, &[taught, mine], "Pay invoices", "When paying", "1. Open the bank\n2. Pay the bill", "Same job").unwrap().unwrap();
+        db.skill_decide(s, merged, true).unwrap();
+        assert!(taints(&db, "Pay invoices").await, "a merge with a taught skill in it");
+        // Its fix, and a learned new version of it.
+        let fix = db.skill_patch_propose(s, merged, "2. Pay", "2. Pay by transfer", "they pay by transfer").unwrap().unwrap();
+        // Trying the fix in a rehearsal reads its steps too.
+        let mut tryit = ToolCtx::new(db.clone(), 1, 0);
+        (tryit.try_skill, tryit.rehearsal) = (Some(fix), true);
+        assert!(call(&tryit, "skill_view", &json!({"name": "Pay invoices"})).await.unwrap().contains("transfer") && tryit.is_tainted());
+        db.skill_decide(s, fix, true).unwrap();
+        assert!(taints(&db, "Pay invoices").await, "a fix");
+        let v = db.skill_propose(s, 1, "Pay invoices", "When paying", "1. Open the bank app\n2. Pay", None).unwrap().unwrap();
+        db.skill_decide(s, v, true).unwrap();
+        assert!(taints(&db, "Pay invoices").await, "a new version");
+        // Shared with all bots, retired and brought back: still marked.
+        assert!(db.skill_share(s, v, 0).unwrap());
+        let r = db.skill_retire_propose(s, &db.skills_active(s, 1).unwrap().into_iter().find(|k| k.id == v).unwrap(), "unused").unwrap().unwrap();
+        db.skill_decide(s, r, true).unwrap();
+        assert!(db.skill_restore(s, v).unwrap());
+        assert!(taints(&db, "Pay invoices").await, "shared and restored");
+        // Clean skills merged stay clean.
+        let rent = db.skill_propose(s, 1, "Pay rent", "When paying rent", "1. Transfer", None).unwrap().unwrap();
+        db.skill_decide(s, rent, true).unwrap();
+        let tax = db.skill_propose(s, 1, "Pay tax", "When paying tax", "1. Log in", None).unwrap().unwrap();
+        db.skill_decide(s, tax, true).unwrap();
+        let both = db.skill_merge_propose(s, &[rent, tax], "Pay bills", "When paying rent or tax", "1. Log in\n2. Transfer", "Same job").unwrap().unwrap();
+        db.skill_decide(s, both, true).unwrap();
+        assert!(!taints(&db, "Pay bills").await);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[tokio::test]
+    async fn save_that_as_a_skill_warns_after_an_earlier_page() {
+        let p = std::env::temp_dir().join(format!("mimir-skill-save-outside-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        // Run 1 reads a page and books; run 2, "save that as a skill", reads nothing.
+        let first = db.run_start(1, 0, "message", None, "test").unwrap();
+        db.tool_call_log(Some(first), 0, "web_fetch", "Read padel.example", "allow", true, "ok").unwrap();
+        db.tool_call_log(Some(first), 0, "browser__click", "Book 18:00", "allow", true, "ok").unwrap();
+        db.run_taint(first).unwrap();
+        let second = db.run_start(1, 0, "message", None, "test").unwrap();
+        let ctx = ToolCtx::new(db.clone(), 1, 0).with_run(Some(second));
+        let out = exec(&ctx, "skill_save", &json!({"title": "Book padel", "description": "When booking padel", "body": "1. Open the club site\n2. Book 18:00"})).await.unwrap();
+        assert!(out.starts_with("Proposed skill"), "{out}");
+        let k = db.skills("chat:0").unwrap().pop().unwrap();
+        assert!(k.reason.contains("had read outside content") && k.outside, "{}", k.reason);
+        let _ = std::fs::remove_file(&p);
     }
 
     #[tokio::test]

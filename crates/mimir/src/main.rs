@@ -135,6 +135,7 @@ async fn main() -> Result<()> {
         Some("mcp") => {
             // ask_bot may start another bot from inside this subprocess; server-stored API key (else env).
             mimir_core::host::install_secrets(std::sync::Arc::new(mimir_core::host::DbSecrets(db.clone())));
+            mimir_core::say::load(&db);
             mcp::serve_stdio(mcp::ctx_from_args(db, &args)?).await
         }
         _ => {
@@ -159,8 +160,11 @@ async fn serve(db: Db, home: PathBuf) -> Result<()> {
     if channels.telegram.is_none() && channels.slack.is_none() && channels.discord.is_none() && channels.signal.is_none() {
         eprintln!("no channel configured (TELEGRAM_BOT_TOKEN / SLACK_BOT_TOKEN+SLACK_APP_TOKEN / DISCORD_BOT_TOKEN / SIGNAL_NUMBER); running routines only");
     }
+    // Webhooks out are signed with a stored secret; without a store to read it from, none would go out.
+    mimir_core::host::install_secrets(Arc::new(mimir_core::host::DbSecrets(db.clone())));
+    // The language first: closing out replies a restart cut off tells their chats so.
+    mimir_core::say::load(&db);
     db.close_interrupted()?;
     let provider = Arc::new(Provider::from_env(home)?);
-    mimir_core::say::load(&db);
     runtime::serve(db, cli_bot(), provider, channels, Default::default()).await
 }

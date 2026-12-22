@@ -95,6 +95,7 @@ static NL: &[(&str, &str)] = &[
     ("Paired ✅ Talk to me normally. Commands: /memory, /routines, /new, /stop, /undo, /why", "Gekoppeld ✅ Praat gewoon met me. Commando's: /memory, /routines, /new, /stop, /undo, /why"),
     ("Wrong pairing code. Too many tries: try again in an hour.", "Verkeerde koppelcode. Te vaak geprobeerd: probeer het over een uur opnieuw."),
     ("Wrong pairing code.", "Verkeerde koppelcode."),
+    ("•••• (a secret, not shown)", "•••• (een geheim, niet getoond)"),
     ("this bot", "deze bot"),
     (
         "Hi! I'm {name}, a private assistant. If you set me up, send pair followed by the code shown on my page in the Mimir app.",
@@ -129,6 +130,10 @@ static NL: &[(&str, &str)] = &[
     ("Branch off a new conversation from here (reply to a message to branch from it)", "Begin hier een nieuw gesprek (antwoord op een bericht om vanaf dat bericht te beginnen)"),
     ("_Stopped before replying._", "_Gestopt voordat ik antwoordde._"),
     ("_Stopped._", "_Gestopt._"),
+    ("_Mimir restarted before I finished answering “{asked}”, so some steps may already have happened. Send it again if you still need it._", "_Mimir is opnieuw opgestart voordat ik klaar was met mijn antwoord op “{asked}”, dus misschien is een deel al gebeurd. Stuur het nog eens als je het nog nodig hebt._"),
+    ("_Mimir restarted before I finished answering this, so some steps may already have happened._", "_Mimir is opnieuw opgestart voordat ik hierop klaar was met antwoorden, dus misschien is een deel al gebeurd._"),
+    ("Already done:", "Al gedaan:"),
+    ("and {n} more", "en nog {n}"),
     ("Sorry for the slow reply: I was offline when you wrote {ago}.", "Sorry voor het late antwoord: ik was offline toen je {ago} schreef."),
     ("{n} minutes ago", "{n} minuten geleden"),
     ("an hour ago", "een uur geleden"),
@@ -273,6 +278,11 @@ static NL: &[(&str, &str)] = &[
     // The decisions chat.
     ("From: {chat}", "Uit: {chat}"),
     ("From {chat}: {text}", "Uit {chat}: {text}"),
+    ("I need your OK for something, but couldn't send its buttons here: {what}. Open Mimir to answer it, in Needs you.", "Ik heb je akkoord nodig, maar kon de knoppen hier niet sturen: {what}. Open Mimir om te antwoorden, in Needs you."),
+    // A routine that keeps failing.
+    ("⏸ That's {n} failures in a row, so I've paused this routine. Fix what's wrong, then press Resume in Mimir's Needs you.", "⏸ Dat is {n} keer achter elkaar mislukt, dus ik heb deze routine op pauze gezet. Los op wat er mis is en druk dan op Resume in Mimirs Needs you."),
+    ("That's {n} failures in a row; try the fix above.", "Dat is {n} keer achter elkaar mislukt; probeer de oplossing hierboven."),
+    ("That's {n} failures in a row; try the fix above. At {max} in a row I'll pause this routine until you resume it in Mimir.", "Dat is {n} keer achter elkaar mislukt; probeer de oplossing hierboven. Bij {max} keer achter elkaar zet ik deze routine op pauze tot je hem in Mimir hervat."),
     ("🧠 1 memory suggestion for {chat}: accept or dismiss it in Mimir's Needs you.", "🧠 1 voorstel voor het geheugen van {chat}: neem het aan of wijs het af in Mimirs Needs you."),
     ("🧠 {n} memory suggestions for {chat}: accept or dismiss them in Mimir's Needs you.", "🧠 {n} voorstellen voor het geheugen van {chat}: neem ze aan of wijs ze af in Mimirs Needs you."),
     // The digest.

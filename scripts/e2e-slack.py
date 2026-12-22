@@ -1,7 +1,9 @@
 """Slack via Socket Mode, end to end against scripts/mock-slack.py and fake-ai.py (issue #385):
 envelope ack and retry with mark_seen's dedupe; a card's thread kept answering after an approval card, a plain
-reply there being chat, not a denial (#375); and interactions acked within 3s, including one that comes while a
-message waits on a Slack API call (#378). known() is for a bug still open: KNOWN, not FAIL, until it's fixed.
+reply there being chat, not a denial (#375); interactions acked within 3s, including one that comes while a
+message waits on a Slack API call (#378); a streamed reply addressed to the paired person, not a stranger who
+mentioned the bot meanwhile (#383); and one channel's slow message holding up neither another channel nor "stop"
+in its own (#378). known() is for a bug still open: KNOWN, not FAIL, until it's fixed.
 
     cargo build -p mimir && cp $CARGO_TARGET_DIR/debug/mimir /tmp/e2e-slack/mimir   # worktrees share the target
     python3 scripts/e2e-slack.py /tmp/e2e-slack
@@ -104,6 +106,15 @@ def pair(channel, code):
     check(f"{channel} paired", until(lambda: any("aired" in x for x in posted(channel, t)), 10), posted(channel, t))
 
 
+def new_code():
+    """Another pairing code: one isn't logged after a pairing (#381), `mimir serve` prints it when it starts."""
+    log = lambda: open(f"{DIR}/serve.log").read()
+    check("the next pairing code isn't in the log (#381)", not re.search(r"pairing code is [0-9A-F]{10}", log()), log()[-300:])
+    at = len(log()); procs[-1].kill(); procs[-1].wait()
+    procs[-1] = subprocess.Popen([BIN, "serve"], env=env, stderr=err, stdout=err)
+    return until(lambda: "slack connected" in log()[at:] and (m := re.search(r"/pair (\S+)", log()[at:])) and m[1], 20)
+
+
 def chat_id(channel):
     return q("SELECT chat_id FROM chats WHERE channel='slack' AND external=?", channel)[0][0]
 
@@ -111,10 +122,8 @@ def chat_id(channel):
 try:
     code1 = until(lambda: (m := re.search(r"/pair (\S+)", open(f"{DIR}/serve.log").read())) and m[1], 15)
     pair("C1", code1)
-    code2 = until(lambda: (ms := re.findall(r"next pairing code is (\S+)", open(f"{DIR}/serve.log").read())) and ms[0], 10)
-    pair("C2", code2)
-    code3 = until(lambda: (ms := re.findall(r"next pairing code is (\S+)", open(f"{DIR}/serve.log").read())) and len(ms) > 1 and ms[1], 10)
-    pair("C3", code3)
+    pair("C2", new_code())
+    pair("C3", new_code())
 
     # 1. Every envelope is acked, and Slack's retry (a late ack, same ts, new envelope_id) is deduped by mark_seen:
     # answered once, not twice.
@@ -171,6 +180,41 @@ try:
     r4 = push_interactive({"type": "block_actions", "actions": [{"value": "noop"}], "channel": {"id": "C3"}, "user": {"id": "U1"}, "message": {"ts": "0.000001", "blocks": []}})
     lat4 = until(lambda: ack_latency(r4["envelope_id"], t6), 8)
     check("a tap while a message waits on a Slack API call is still acked under 3s (#378)", lat4 is not None and lat4 < 3, lat4)
+
+    # A streamed reply is addressed to the person who paired the channel, even when a stranger mentions the bot
+    # while it's being written (#383).
+    t7 = time.time()
+    push_event(mention("C1", "SLOW 3 TRICKLE 2 plan my week"))
+    time.sleep(0.5)
+    push_event(mention("C1", "hello bot", user="U2"))
+    streams = until(lambda: [c for c in calls(t7) if c.get("method") == "chat.startStream" and c.get("channel") == "C1"], 15)
+    check("a stranger's mention doesn't change whom a streamed reply is for (#383)", streams and all(c.get("recipient_user_id") == "U1" for c in streams), streams)
+    until(lambda: any("word" in x for x in posted("C1", t7)) and time.time() - t7 > 7, 15)
+
+    # One channel busy with a slow message (a thread lookup here; a voice note or a scan in life) doesn't hold up
+    # another channel (#378).
+    m5 = mention("C3", "one more")
+    t8 = time.time(); push_event(m5)
+    until(lambda: any("OK: one more" in x for x in posted("C3", t8)), 10)
+    control("slow", {"method": "conversations.replies", "secs": 8})
+    t9 = time.time()
+    push_event(chat_msg("C3", "and this", m5["ts"]))
+    time.sleep(0.5)
+    push_event(mention("C1", "other channel"))
+    got = until(lambda: any("OK: other channel" in x for x in posted("C1", t9)), 6)
+    check("another channel is answered while one waits on a slow message (#378)", got and time.time() - t9 < 6, posted("C1", t9))
+    until(lambda: any("and this" in x for x in posted("C3", t9)), 15)
+
+    # "stop" gets through while its own channel is still busy with an earlier, slow message (#378).
+    m6 = mention("C1", "SLOW 30 a long answer")
+    t10 = time.time(); push_event(m6)
+    time.sleep(1)
+    control("slow", {"method": "conversations.replies", "secs": 10})
+    push_event(chat_msg("C1", "also this", m6["ts"]))
+    time.sleep(0.5)
+    t11 = time.time(); push_event(mention("C1", "stop"))
+    stopped = until(lambda: any("Stopped" in x for x in posted("C1", t11)), 8)
+    check("stop cuts the reply off while the channel waits on a slow message (#378)", stopped and time.time() - t11 < 8, posted("C1", t10))
 finally:
     for p in procs:
         p.kill()

@@ -24,7 +24,7 @@ type UsedMemory = { created_at?: number; origin?: string; for_bot?: number; tain
 
 type Used = { memories: UsedMemory[]; skills: [number, string][]; pages: string[] }
 
-type Message = { id: number; bot_id: number; role: string; content: string; ts: number; actions?: Action[]; run_id?: number; routine_id?: number; used?: Used; cards?: ToolCardData[] }
+type Message = { id: number; bot_id: number; role: string; content: string; ts: number; actions?: Action[]; run_id?: number; routine_id?: number; used?: Used; cards?: ToolCardData[]; retry?: string }
 
 /** What a reply did, in a few words: ["memory", "Saved to memory · Dentist"]. Lookups and listings aren't worth a line. */
 function actionLine(a: Action): [string, string] | null {
@@ -653,6 +653,8 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
           {files.map(f => <SentFile key={f} chatId={chat.chat_id} name={f} />)}
           {/* Only under the latest message: once anything follows, it's been answered one way or another. */}
           {m.content.includes(NO_REMINDER) && m === msgs[msgs.length - 1] && <button type="button" className="btn btn-sm" onClick={() => send(`@${b.name} Set the reminder you said you would.`)} disabled={working}>Set it</button>}
+          {/* A reply Mimir's restart cut off: sent again only if you ask (it may have done part of it already). */}
+          {m.retry && local && !incognito && m === msgs[msgs.length - 1] && <button type="button" className="btn btn-sm" onClick={() => send(bots.length > 1 ? `@${b.name} ${m.retry}` : m.retry)} disabled={working}><Icon name="retry" size={13} />Try again</button>}
           {m.actions && <Actions actions={m.actions} chatId={chat.chat_id} runId={m.run_id} onChange={() => { log.reload(); onTurn() }} />}
           {m.used && <UsedLine used={m.used} chatId={chat.chat_id} onChange={() => log.reload()} />}
           {m.routine_id && m.run_id && !incognito && <>

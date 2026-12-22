@@ -49,6 +49,10 @@ pub struct Run {
     pub delivered: Option<String>,
     /// In Needs you: how many times this same failure happened (one item for all of them).
     pub repeats: i64,
+    /// In Needs you, a routine's failure: its runs in a row that failed (see `Db::routine_failed`).
+    pub streak: i64,
+    /// With a streak: it pauses at FAILS_PAUSE in a row (not a goal's routine, which its goal looks after).
+    pub pauses: bool,
     /// Of tokens_in, read back from the prompt cache.
     pub cache_read: i64,
     /// Of tokens_in, written to the prompt cache.
@@ -136,18 +140,138 @@ pub struct Totals {
     pub cost_usd: f64,
 }
 
+/// A new run; a reply's (`trigger` 'message') counts toward the chat's goal.
+const RUN_START: &str = "INSERT INTO runs(bot_id, chat_id, trigger, routine_id, provider, started_at, goal_id)
+     VALUES (?1,?2,?3,?4,?5,?6,CASE WHEN ?3='message' THEN
+       (SELECT id FROM goals WHERE chat_id=?2 AND status IN ('active','blocked','review')) END)";
+
+/// Version 22 (#243): a reply's run keeps the message it answers, as sent, and its conversation, but only while it runs
+/// (once it ends the message is in the history), so a reply cut off by a restart can be owned up to where it was asked.
+pub(super) fn migrate_interrupted(c: &Connection) -> Result<()> {
+    for (col, ty) in [("said", "TEXT"), ("conv", "INTEGER")] {
+        if !c.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name=?1")?.exists([col])? {
+            c.execute_batch(&format!("ALTER TABLE runs ADD COLUMN {col} {ty}"))?;
+        }
+    }
+    c.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS runs_said_ends AFTER UPDATE OF status ON runs WHEN new.status != 'running' AND new.said IS NOT NULL
+         BEGIN UPDATE runs SET said = NULL WHERE id = new.id; END;",
+    )?;
+    Ok(())
+}
+
+/// The note for a reply cut off by a restart: what it was answering (in a chat app, which can't offer Try again), and
+/// what it had done already, so the person can judge whether to ask again.
+fn interrupted_note(said: &str, done: &[String], chat_app: bool) -> String {
+    use crate::say::{tr, trf};
+    let first = crate::own_part(said).lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let asked: String = if first.chars().count() > 80 { format!("{}…", first.chars().take(80).collect::<String>().trim_end()) } else { first.to_string() };
+    let mut note = if chat_app {
+        trf("_Mimir restarted before I finished answering “{asked}”, so some steps may already have happened. Send it again if you still need it._", &[("asked", &asked)])
+    } else {
+        tr("_Mimir restarted before I finished answering this, so some steps may already have happened._").to_string()
+    };
+    if !done.is_empty() {
+        let mut lines: Vec<String> = done.iter().take(5).map(|d| format!("• {d}")).collect();
+        if done.len() > 5 {
+            lines.push(format!("• {}", trf("and {n} more", &[("n", &(done.len() - 5).to_string())])));
+        }
+        note = format!("{note}\n\n{}\n{}", tr("Already done:"), lines.join("\n"));
+    }
+    note
+}
+
 impl Db {
     // ---------- run log ----------
 
     pub fn run_start(&self, bot: i64, chat: i64, trigger: &str, routine_id: Option<i64>, provider: &str) -> Result<i64> {
         let c = self.c();
-        c.execute(
-            "INSERT INTO runs(bot_id, chat_id, trigger, routine_id, provider, started_at, goal_id)
-             VALUES (?1,?2,?3,?4,?5,?6,CASE WHEN ?3='message' THEN
-               (SELECT id FROM goals WHERE chat_id=?2 AND status IN ('active','blocked','review')) END)",
-            params![bot, chat, trigger, routine_id, provider, now()],
-        )?;
+        c.execute(RUN_START, params![bot, chat, trigger, routine_id, provider, now()])?;
         Ok(c.last_insert_rowid())
+    }
+
+    /// A reply's run, keeping the message it answers as sent (`said`; None for an incognito chat, which keeps nothing)
+    /// and its conversation until it ends, so a restart in between can own up to it (`note_interrupted`). `held`: the
+    /// Telegram message it answers (`Core::tg_hold`), let go of in the same step: a restart before this answers it
+    /// after all, and one after doesn't answer it again (it may have sent an email by then).
+    pub fn run_start_message(&self, bot: i64, chat: i64, conv: i64, provider: &str, said: Option<&str>, held: Option<&str>) -> Result<i64> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        tx.execute(RUN_START, params![bot, chat, "message", None::<i64>, provider, now()])?;
+        let id = tx.last_insert_rowid();
+        tx.execute("UPDATE runs SET said=?2, conv=?3 WHERE id=?1", params![id, said, conv])?;
+        if let Some(key) = held {
+            tx.execute("DELETE FROM settings WHERE key=?1", [key])?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Replies Mimir stopped in the middle of (a crash, a quit, an update, a flat battery), just before
+    /// `close_interrupted` closes their runs: what was asked goes into the history, and one note after it says the reply
+    /// was cut off and what it had done already, so the person can judge whether to ask again. Never run again on its
+    /// own: it may have sent an email or booked something. A chat app gets the note through the outbox; the message a
+    /// streamed draft was posted as isn't kept, so a half-written draft stays above it. Not a reply that was saved
+    /// already (the process died while sending it: the outbox has it, and its run closes as done), a guest-mode one
+    /// (posted in someone else's chat), an incognito chat's (nothing is kept there), nor a bot's part of another's reply,
+    /// a routine or a rehearsal (they have their own way of saying so). One transaction: a second restart finds nothing
+    /// to say again.
+    pub(super) fn note_interrupted(&self) -> Result<()> {
+        let cut: Vec<(i64, i64, i64, i64, String, i64)> = {
+            let c = self.c();
+            let mut st = c.prepare(
+                "SELECT id, bot_id, chat_id, coalesce(conv, chat_id), said, started_at FROM runs r WHERE status='running' AND trigger='message'
+                   AND parent_run IS NULL AND said IS NOT NULL AND chat_id != ?1 AND NOT EXISTS(SELECT 1 FROM messages WHERE run_id = r.id)",
+            )?;
+            st.query_map([crate::INCOGNITO_CHAT], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<Result<_, _>>()?
+        };
+        let mut notes = vec![];
+        for (run, bot, chat, conv, said, started) in cut {
+            if self.is_guest_mode(conv) {
+                continue;
+            }
+            // Where it was said: a Telegram topic is its chat's address and the topic's own number.
+            let address = match self.chat_address(chat)? {
+                Some((kind, ext)) if kind == "telegram" && conv != chat => {
+                    let topic: Option<String> = self
+                        .c()
+                        .query_row("SELECT substr(key, length(?1) + 1) FROM settings WHERE substr(key, 1, length(?1)) = ?1 AND CAST(value AS INTEGER)=?2", params![format!("topic:{chat}:"), conv], |r| r.get(0))
+                        .optional()?;
+                    Some((kind, topic.map_or(ext.clone(), |t| format!("{ext}:{t}"))))
+                }
+                a => a,
+            };
+            // Masked like a reply (it goes straight to the outbox): what it quotes first, so a key isn't cut short of its shape.
+            let asked = crate::redact::mask(self, &said).text;
+            let text = crate::redact::mask(self, &interrupted_note(&asked, &crate::receipts::changed(self, run)?, address.is_some())).text;
+            notes.push((run, bot, chat, conv, said, started, text, address));
+        }
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        // A reply saved just before Mimir stopped did answer: its run is done, not cut off (the outbox has it, if it got
+        // that far).
+        tx.execute(
+            "UPDATE runs SET status='ok', ended_at=(SELECT max(ts) FROM messages WHERE run_id=runs.id) WHERE status='running' AND trigger='message'
+               AND EXISTS(SELECT 1 FROM messages WHERE run_id=runs.id)",
+            [],
+        )?;
+        for (run, bot, chat, conv, said, started, text, address) in notes {
+            // Saved already when it stopped, just before its reply: not twice.
+            let last: Option<(String, String)> =
+                tx.query_row("SELECT role, content FROM messages WHERE bot_id=?1 AND chat_id=?2 ORDER BY id DESC LIMIT 1", [bot, conv], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            if last.is_none_or(|(role, content)| role != "user" || content != said) {
+                tx.execute("INSERT INTO messages(bot_id, chat_id, role, content, ts) VALUES (?1,?2,'user',?3,?4)", params![bot, conv, said, started])?;
+            }
+            // Tied to its run: the app shows what it did under the note, and offers to try again.
+            tx.execute("INSERT INTO messages(bot_id, chat_id, role, content, ts, run_id) VALUES (?1,?2,'assistant',?3,?4,?5)", params![bot, conv, text, now(), run])?;
+            // Not claimed by anyone: the outbox's first pass sends it (`outbox_take`).
+            if let Some((kind, ext)) = address {
+                tx.execute("INSERT INTO outbox(bot_id, chat_id, kind, ext, text, created_at) VALUES (?1,?2,?3,?4,?5,?6)", params![bot, chat, kind, ext, text, now()])?;
+            }
+            tx.execute("UPDATE runs SET status='error', error='interrupted', ended_at=started_at WHERE id=?1", [run])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// A reply to someone other than you: it counts against their daily allowance (`Db::over_allowance`).
@@ -569,6 +693,8 @@ impl Db {
                     parent_run: r.get(16)?,
                     delivered: r.get(17)?,
                     repeats: 1,
+                    streak: 0,
+                    pauses: false,
                     cache_read: r.get(18)?,
                     estimated: r.get(19)?,
                     cache_write: r.get(20)?,

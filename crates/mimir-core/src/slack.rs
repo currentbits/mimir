@@ -7,7 +7,8 @@
 //! message.channels (message.groups for private ones), and channels:read, users:read to go by names instead of ids.
 
 use crate::db::Approval;
-use crate::runtime::{Chan, Core, File, Row, Sender, Slot, card_text, parse_decision, verdict_for};
+use crate::lanes::Lanes;
+use crate::runtime::{Chan, Command, Core, File, Row, Sender, Slot, card_text, parse_command, parse_decision, verdict_for};
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -29,6 +30,19 @@ pub(crate) struct Slack {
     streams: Arc<Mutex<HashMap<String, String>>>,
     /// A channel's or person's id → the names they go by, for `slack:` routines.
     names: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    /// Each channel's messages, in order, beside the others' (kept across reconnects, so a chat's order holds then too).
+    lanes: Lanes,
+    /// How long the socket may stay silent before it's taken as dead (QUIET; shorter in tests).
+    quiet: Duration,
+}
+
+/// Slack pings and sends `hello`/`disconnect` often: this long with nothing at all is a socket that went half-open (a
+/// laptop that slept, a network that changed) and would sit "connected" hearing nothing until TCP gave up.
+const QUIET: Duration = Duration::from_secs(120);
+
+/// The next frame, or an error once none has come for `quiet`.
+async fn next_frame<S: futures_util::Stream + Unpin>(ws: &mut S, quiet: Duration) -> Result<Option<S::Item>> {
+    tokio::time::timeout(quiet, ws.next()).await.map_err(|_| anyhow::anyhow!("Slack went quiet for {}s: reconnecting", quiet.as_secs()))
 }
 
 /// How long a mention's thread stays the place to answer (later posts, e.g. routines, go to the channel).
@@ -78,6 +92,8 @@ impl Slack {
             asked: Default::default(),
             streams: Default::default(),
             names: Default::default(),
+            lanes: Default::default(),
+            quiet: QUIET,
         })
     }
 
@@ -177,7 +193,8 @@ impl Slack {
         let (Some(url), Some(id)) = (v["upload_url"].as_str(), v["file_id"].as_str()) else {
             bail!("slack files.getUploadURLExternal: {}", v["error"].as_str().unwrap_or("unknown error"));
         };
-        self.http.post(url).body(bytes).send().await?.error_for_status()?;
+        // A signed upload address: kept out of errors.
+        self.http.post(url).body(bytes).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url())?;
         let mut done = json!({"files": [{"id": id, "title": name}], "channel_id": channel});
         if let Some(ts) = self.post(channel, json!({})).get("thread_ts") {
             done["thread_ts"] = ts.clone();
@@ -343,21 +360,20 @@ impl Slack {
             .to_string();
         let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await?;
         slot.connected(format!("{} in {}", auth["user"].as_str().unwrap_or("bot"), auth["team"].as_str().unwrap_or("Slack")));
-        // Messages are handled one at a time, in order, beside the socket: it acks every envelope within Slack's 3 s
-        // while one waits on Slack's API, the AI or a download. What came while away goes first. A tap is answered
-        // on its own, not behind them. The worker ends once this socket does and it's done.
+        // Messages are handed to their channel's lane beside the socket: it acks every envelope within Slack's 3 s
+        // while one waits on Slack's API, the AI or a download, and one channel's voice note doesn't hold up another.
+        // What came while away goes first. A tap is answered on its own, not behind them. This hand-off ends once the
+        // socket does and it's done.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(Value, bool)>();
         let (sl, me2, core2, user) = (self.clone(), me.clone(), core.clone(), my_user.clone());
         tokio::spawn(async move {
             sl.catch_up(&me2, &core2, &user).await;
             while let Some((ev, retry)) = rx.recv().await {
-                if let Err(e) = sl.on_message(&me2, &core2, &ev, &user, retry).await {
-                    eprintln!("slack event: {e:#}");
-                }
+                sl.hand_on(&me2, &core2, ev, &user, retry);
             }
         });
 
-        while let Some(msg) = ws.next().await {
+        while let Some(msg) = next_frame(&mut ws, self.quiet).await? {
             let text = match msg? {
                 Message::Text(t) => t,
                 Message::Close(f) => bail!("socket closed: {f:?}"),
@@ -386,6 +402,28 @@ impl Slack {
         bail!("socket ended")
     }
 
+    /// A live message event to its channel's lane. "stop" for the reply being written there is done at once, not
+    /// behind a file the channel is still busy with; it's still marked seen in its turn (marking it now would make
+    /// that file's message look already seen).
+    fn hand_on(&self, me: &Chan, core: &Arc<Core>, ev: Value, my_user: &str, retry: bool) {
+        let ch = ev["channel"].as_str().unwrap_or("").to_string();
+        let key = ev["ts"].as_str().and_then(ts_key);
+        let stopped = !retry
+            && key.is_some_and(|k| core.seen(me, &ch).is_none_or(|s| s < k))
+            && message_for_bot(&ev, my_user).is_some_and(|t| matches!(parse_command(&t), Command::Stop(_)))
+            && core.stop(me, &ch, Sender { id: ev["user"].as_str().unwrap_or(""), dm: ev["channel_type"] == "im" }).unwrap_or(false);
+        let (sl, me, core, user) = (self.clone(), me.clone(), core.clone(), my_user.to_string());
+        self.lanes.push(&ch.clone(), async move {
+            if stopped {
+                if let Some(k) = key {
+                    core.mark_seen(&me, &ch, k);
+                }
+            } else if let Err(e) = sl.on_message(&me, &core, &ev, &user, retry).await {
+                eprintln!("slack event: {e:#}");
+            }
+        });
+    }
+
     /// A message event (live, or fetched on reconnect): text, or files with it. `retry`: Slack sent it again.
     async fn on_message(&self, me: &Chan, core: &Arc<Core>, ev: &Value, my_user: &str, retry: bool) -> Result<()> {
         let ch = ev["channel"].as_str().unwrap_or("");
@@ -410,14 +448,15 @@ impl Slack {
         {
             return Ok(());
         }
-        // Only the paired person's mention decides where replies go (a stranger's would make the owner's next answer
-        // land in their thread).
-        if ev["type"] == "app_mention" && core.is_owner(me, ch, ev["user"].as_str().unwrap_or("")) {
+        // Only the paired person's message decides where replies go and whom a streamed one is for (a stranger's would
+        // make the owner's next answer land in their thread, or address it to them).
+        let owner = core.is_owner(me, ch, ev["user"].as_str().unwrap_or(""));
+        if ev["type"] == "app_mention" && owner {
             // Answer in the thread: the one it was asked in, or a new one under the mention.
             let ts = ev["thread_ts"].as_str().or(ev["ts"].as_str()).unwrap_or("").to_string();
             self.threads.lock().unwrap().insert(ch.to_string(), (ts, Instant::now()));
         }
-        if let (Some(user), Some(team)) = (ev["user"].as_str(), ev["team"].as_str()) {
+        if owner && let (Some(user), Some(team)) = (ev["user"].as_str(), ev["team"].as_str()) {
             self.asked.lock().unwrap().insert(ch.to_string(), (user.to_string(), team.to_string()));
         }
         let title = if ev["channel_type"] == "im" { format!("Slack DM {}", ev["user"].as_str().unwrap_or("")) } else { format!("Slack {ch}") };
@@ -456,7 +495,8 @@ impl Slack {
     }
 
     /// What came in the paired chats while Mimir was away (Socket Mode doesn't replay it), up to a day back: DMs, and
-    /// @-mentions in channels. (Replies inside threads aren't in a channel's history.)
+    /// @-mentions in channels. (Replies inside threads aren't in a channel's history.) Each goes to its channel's lane
+    /// before anything live does.
     async fn catch_up(&self, me: &Chan, core: &Arc<Core>, my_user: &str) {
         let day_ago = (crate::db::now() - crate::runtime::CATCH_UP_SECS).max(0) as u128 * 1_000_000;
         for (ch, dm) in core.paired_on(me) {
@@ -498,13 +538,16 @@ impl Slack {
                     m["type"] = json!("app_mention");
                     m["channel_type"] = json!("channel");
                 }
-                if let Err(e) = self.on_message(me, core, &m, my_user, false).await {
-                    eprintln!("slack catch-up {ch}: {e:#}");
-                }
-                // Chatter not meant for the bot is seen too, so the next catch-up starts after it.
-                if let Some(k) = m["ts"].as_str().and_then(ts_key) {
-                    core.mark_seen(me, &ch, k);
-                }
+                let (sl, me, core, ch, user) = (self.clone(), me.clone(), core.clone(), ch.clone(), my_user.to_string());
+                self.lanes.push(&ch.clone(), async move {
+                    if let Err(e) = sl.on_message(&me, &core, &m, &user, false).await {
+                        eprintln!("slack catch-up {ch}: {e:#}");
+                    }
+                    // Chatter not meant for the bot is seen too, so the next catch-up starts after it.
+                    if let Some(k) = m["ts"].as_str().and_then(ts_key) {
+                        core.mark_seen(&me, &ch, k);
+                    }
+                });
             }
         }
     }
@@ -515,13 +558,13 @@ impl Slack {
         if u.scheme() != "https" || u.host_str() != Some("files.slack.com") {
             bail!("that file isn't on Slack's file host");
         }
-        let r = self.http.get(u).bearer_auth(&self.bot_token).send().await?.error_for_status()?;
+        let r = self.http.get(u).bearer_auth(&self.bot_token).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url())?;
         // Without the files:read scope Slack answers with its sign-in page instead of the file.
         let html = r.headers().get(reqwest::header::CONTENT_TYPE).and_then(|t| t.to_str().ok()).is_some_and(|t| t.starts_with("text/html"));
         if html && !mime.contains("html") {
             bail!("Slack didn't hand over the file: add the files:read scope to the Slack app and reinstall it");
         }
-        Ok(r.bytes().await?.to_vec())
+        Ok(r.bytes().await.map_err(|e| e.without_url())?.to_vec())
     }
 
     async fn on_button(&self, me: &Chan, core: &Arc<Core>, p: &Value) -> Result<()> {
@@ -681,6 +724,21 @@ mod tests {
         assert!(s.post("D9", json!({"text": "hi"}))["thread_ts"].is_null(), "other channels unaffected");
         s.threads.lock().unwrap().insert("C1".into(), ("171.5".into(), Instant::now() - THREAD_FOR));
         assert!(s.post("C1", json!({"text": "routine"}))["thread_ts"].is_null(), "an old mention: back to the channel");
+    }
+
+    #[tokio::test]
+    async fn a_silent_socket_is_given_up_on() {
+        let s = Slack { quiet: Duration::from_millis(50), ..Slack::new("xoxb-1", "xapp-1").unwrap() };
+        // A half-open socket: open, but nothing ever comes.
+        let mut dead = futures_util::stream::pending::<u8>();
+        let t = Instant::now();
+        let gave_up = tokio::time::timeout(Duration::from_secs(2), next_frame(&mut dead, s.quiet)).await;
+        assert!(gave_up.is_ok_and(|r| r.is_err()), "reconnects instead of waiting on TCP");
+        assert!(t.elapsed() < Duration::from_secs(2));
+        // A live one (a ping counts) goes on.
+        let mut live = futures_util::stream::iter([1u8]);
+        assert_eq!(next_frame(&mut live, s.quiet).await.unwrap(), Some(1));
+        assert_eq!(QUIET, Duration::from_secs(120));
     }
 
     #[test]

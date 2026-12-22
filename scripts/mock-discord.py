@@ -2,7 +2,8 @@
 
 REST: GET /users/@me; GET /channels/<id>/messages (catch-up paging, slowed by /control/slow); POST
 /channels/<id>/messages (plain or multipart upload); PATCH /channels/<id>/messages/<id>; POST
-/channels/<id>/typing; POST /interactions/<id>/<token>/callback. Every call is appended to calls.jsonl with
+/channels/<id>/typing; POST /interactions/<id>/<token>/callback; GET /files/<name>?ms=N, an attachment's file
+(a line of text, after N ms: a slow download), which mimir fetches from here when MIMIR_DISCORD_API is set. Every call is appended to calls.jsonl with
 a 't' timestamp, logged when the request arrives (before any slowdown), including the message id assigned.
 
 Gateway: GET /gateway upgrades (scripts/mockws.py). Sends HELLO (heartbeat_interval 1000ms), waits for
@@ -75,6 +76,14 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/users/@me":
             log("me")
             return self.reply({"id": BOT_ID, "username": BOT_NAME, "bot": True})
+        if self.path.startswith("/files/"):
+            path, _, qs = self.path.partition("?")
+            log("file", path=path)
+            ms = int(dict(p.split("=", 1) for p in qs.split("&") if "=" in p).get("ms", 0))
+            time.sleep(ms / 1000)
+            b = b"Dentist is on Tuesday at nine"
+            self.send_response(200); self.send_header("content-type", "text/plain"); self.send_header("content-length", str(len(b))); self.end_headers()
+            return self.wfile.write(b)
         if self.path.startswith("/channels/") and "/messages" in self.path:
             log("catchup", path=self.path)
             if slow_ms[0]:

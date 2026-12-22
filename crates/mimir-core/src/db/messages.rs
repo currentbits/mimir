@@ -22,6 +22,9 @@ pub struct Message {
     /// Replies: tool servers' interactive cards (MCP Apps) from the run.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cards: Vec<ToolCard>,
+    /// The note for a reply a restart cut off (`Db::note_interrupted`): the message it was answering, for Try again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<String>,
 }
 
 /// What one run drew on: the memories recalled for it, the skills it read, the pages it opened.
@@ -248,13 +251,15 @@ impl Db {
     pub fn messages_of(&self, chat: i64, bot: Option<i64>, before: Option<i64>, from: i64, n: usize) -> Result<Vec<Message>> {
         let c = self.c();
         let mut st = c.prepare(
-            "SELECT m.bot_id, m.role, m.content, m.ts, m.run_id, m.id, (SELECT routine_id FROM runs WHERE id = m.run_id AND m.role = 'assistant')
+            "SELECT m.bot_id, m.role, m.content, m.ts, m.run_id, m.id, (SELECT routine_id FROM runs WHERE id = m.run_id AND m.role = 'assistant'),
+               (SELECT u.content FROM messages u WHERE u.id = m.id - 1 AND u.role = 'user' AND u.bot_id = m.bot_id AND m.role = 'assistant'
+                  AND EXISTS(SELECT 1 FROM runs WHERE id = m.run_id AND trigger = 'message' AND error = 'interrupted'))
                FROM messages m WHERE m.chat_id=?1 AND (?3 IS NULL OR m.bot_id=?3)
                AND (?4 IS NULL OR m.id < ?4) AND m.id >= ?5 ORDER BY m.id DESC LIMIT ?2",
         )?;
         let mut v: Vec<(Message, Option<i64>)> = st
             .query_map(params![chat, n as i64, bot, before, from], |r| {
-                Ok((Message { id: r.get(5)?, bot_id: r.get(0)?, role: r.get(1)?, content: r.get(2)?, ts: r.get(3)?, actions: vec![], run_id: None, routine_id: r.get(6)?, used: None, cards: vec![] }, r.get(4)?))
+                Ok((Message { id: r.get(5)?, bot_id: r.get(0)?, role: r.get(1)?, content: r.get(2)?, ts: r.get(3)?, actions: vec![], run_id: None, routine_id: r.get(6)?, used: None, cards: vec![], retry: r.get(7)? }, r.get(4)?))
             })?
             .collect::<Result<_, _>>()?;
         v.reverse();

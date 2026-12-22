@@ -1,12 +1,14 @@
 """mimir's Discord channel, end to end against scripts/mock-discord.py and fake-ai.py (issue #385):
 dedupe of a replayed MESSAGE_CREATE, an approval card answered by a button tap, interactions answered within
 3s and heartbeats kept while a slow catch-up runs (#378), a reconnect when heartbeats go unacknowledged (#213),
-and a "yes" reply to a card allowing it (#375). known() is for a bug still open: KNOWN, not FAIL, until it's fixed.
+a "yes" reply to a card allowing it (#375), and one chat's slow file holding up neither another chat nor "/stop"
+in its own (#378), and a webhook out from `mimir serve` signed with the stored secret. known() is for a bug still open: KNOWN, not FAIL, until it's fixed.
 
     cargo build -p mimir && cp $CARGO_TARGET_DIR/debug/mimir /tmp/e2e-discord/mimir   # worktrees share the target: copy it out
     python3 scripts/e2e-discord.py /tmp/e2e-discord
 """
-import json, os, re, sqlite3, subprocess, sys, time, urllib.request
+import hashlib, hmac, json, os, re, sqlite3, subprocess, sys, threading, time, urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 W = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 DIR = sys.argv[1] if len(sys.argv) > 1 else "/tmp/e2e-discord"
@@ -43,14 +45,17 @@ def dispatch(t, d):
     post("/control/dispatch", {"t": t, "d": d})
 
 
-def dm(content, mid=None, ref=None):
+def dm(content, mid=None, ref=None, channel=CHANNEL, user=USER, file_ms=None):
     if mid is None:
         _mid[0] += 1
         mid = str(_mid[0])
-    d = {"id": mid, "content": content, "channel_id": CHANNEL, "author": {"id": USER, "username": "tester"},
+    d = {"id": mid, "content": content, "channel_id": channel, "author": {"id": user, "username": "tester"},
          "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())}
     if ref:
         d["referenced_message"] = {"id": ref, "author": {"id": "1"}}
+    if file_ms is not None:
+        # A text file whose download takes file_ms (a voice note being transcribed, a scan being read, in life).
+        d["attachments"] = [{"filename": "notes.txt", "content_type": "text/plain", "size": 29, "url": f"http://127.0.0.1:{MOCK}/files/notes.txt?ms={file_ms}"}]
     dispatch("MESSAGE_CREATE", d)
     return mid
 
@@ -64,12 +69,12 @@ def calls(since):
     return [c for c in map(json.loads, open(LOG)) if c["t"] >= since] if os.path.exists(LOG) else []
 
 
-def sent(since):
-    return [c for c in calls(since) if c["method"] == "post" and c.get("path", "").startswith(f"/channels/{CHANNEL}/messages")]
+def sent(since, channel=CHANNEL):
+    return [c for c in calls(since) if c["method"] == "post" and c.get("path", "").startswith(f"/channels/{channel}/messages")]
 
 
-def texts(since):
-    return [c["body"].get("content", "") for c in sent(since)]
+def texts(since, channel=CHANNEL):
+    return [c["body"].get("content", "") for c in sent(since, channel)]
 
 
 def until(pred, secs):
@@ -82,6 +87,15 @@ def until(pred, secs):
 
 def q(sql, *p):
     c = sqlite3.connect(f"{HOME}/mimir.db"); r = c.execute(sql, p).fetchall(); c.commit(); return r
+
+
+def new_code():
+    """Another pairing code: one isn't logged after a pairing (#381), `mimir serve` prints it when it starts."""
+    log = lambda: open(f"{DIR}/serve.log").read()
+    check("the next pairing code isn't in the log (#381)", not re.search(r"pairing code is [0-9A-F]{10}", log()), log()[-300:])
+    at = len(log()); procs[-1].kill(); procs[-1].wait()
+    procs[-1] = subprocess.Popen([BIN, "serve"], env=env, stderr=err, stdout=err)
+    return until(lambda: "discord connected" in log()[at:] and (m := re.search(r"/pair (\S+)", log()[at:])) and m[1], 20)
 
 
 try:
@@ -151,6 +165,49 @@ try:
     time.sleep(2)
     status4 = q("SELECT status FROM approvals WHERE id=?", a4[0][0])[0][0] if a4 else "?"
     check("a 'yes' reply to a card allows it (#375)", bool(a4) and status4 == "approved", status4)
+
+    # A second chat, paired by someone else.
+    code2 = new_code()
+    t = time.time(); dm(f"/pair {code2}", channel="201", user="501")
+    check("second chat paired", until(lambda: any("Paired" in x for x in texts(t, "201")), 10), texts(t, "201"))
+
+    # One chat busy with a slow file doesn't hold up another chat (#378).
+    t = time.time(); dm("read this", channel="201", user="501", file_ms=8000)
+    time.sleep(0.5)
+    t2 = time.time(); dm("hello other chat")
+    got = until(lambda: any("OK: hello other chat" in x for x in texts(t2)), 6)
+    check("another chat is answered while one downloads a slow file (#378)", got and time.time() - t2 < 6, texts(t2))
+    check("…and the slow file is read once it comes", until(lambda: any(x.startswith("OK:") for x in texts(t, "201")), 20), texts(t, "201"))
+
+    # "/stop" gets through while its own chat is still busy with an earlier, slow file (#378).
+    t = time.time(); dm("SLOW 30 a long answer")
+    time.sleep(1)
+    dm("and this file", file_ms=10000)
+    time.sleep(0.5)
+    t2 = time.time(); dm("/stop")
+    stopped = until(lambda: any("Stopped" in x for x in texts(t2)), 8)
+    check("/stop cuts the reply off while the chat downloads a slow file (#378)", stopped and time.time() - t2 < 8, texts(t))
+
+    # A webhook out is signed with the secret kept in the database, which `mimir serve` has to be able to read.
+    hooks = []
+
+    class Hook(BaseHTTPRequestHandler):
+        def do_POST(self):
+            hooks.append((self.headers.get("x-hub-signature-256"), self.rfile.read(int(self.headers["content-length"]))))
+            self.send_response(204); self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Hook)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    db = sqlite3.connect(f"{HOME}/mimir.db")
+    for k, v in [("webhook_out_url", f"http://127.0.0.1:{srv.server_port}/hook"), ("webhook_out_events", "reply_sent"), ("secret:webhook_out_secret", "s3cret")]:
+        db.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
+    db.commit(); db.close()
+    dm("hello hook")
+    check("a webhook out is sent", until(lambda: hooks, 20), open(f"{DIR}/serve.log").read()[-500:])
+    check("…signed with the stored secret", hooks and hooks[0][0] == "sha256=" + hmac.new(b"s3cret", hooks[0][1], hashlib.sha256).hexdigest(), hooks)
 finally:
     for p in procs:
         p.kill()

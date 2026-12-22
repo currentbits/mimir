@@ -97,6 +97,20 @@ impl SecretStore for Keychain {
         // ponytail: keys saved before the rename to Mimir stay under the old service; drop the fallback once none predate it
         read(KEYCHAIN).or_else(|| read("dev.botpoc.app"))
     }
+    fn try_get(&self, name: &str) -> anyhow::Result<Option<String>> {
+        // No entry is "none set"; any other error (a locked or unreachable keychain) is passed on.
+        let read = |service: &str| -> anyhow::Result<Option<String>> {
+            match keyring::Entry::new(service, name)?.get_password() {
+                Ok(s) => Ok(Some(s).filter(|s| !s.is_empty())),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        };
+        match read(KEYCHAIN)? {
+            Some(s) => Ok(Some(s)),
+            None => read("dev.botpoc.app"),
+        }
+    }
     fn set(&self, name: &str, value: &str) -> anyhow::Result<()> {
         // Saving or clearing replaces any pre-rename copy, so the fallback in get never resurrects it.
         if let Ok(old) = keyring::Entry::new("dev.botpoc.app", name) {
@@ -704,6 +718,7 @@ fn main() {
     if mcp_mode {
         let args: Vec<String> = std::env::args().skip(1).collect();
         mimir_core::host::install_secrets(Arc::new(Keychain));
+        mimir_core::say::load(&db);
         if let Err(err) = mcp::ctx_from_args(db, &args).and_then(|ctx| rt.block_on(mcp::serve_stdio(ctx))) {
             eprintln!("mcp: {err:#}");
             std::process::exit(1);

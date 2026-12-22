@@ -11,7 +11,7 @@ to the services you connected.
 | Bot tokens, API keys (including Brave Search's), saved logins, tool-server tokens and sign-ins, the calendar link, the email and calendar app passwords, Google and Microsoft sign-ins | The OS keychain (macOS Keychain, Windows Credential Manager, the Linux keyring); on a server, its database; the data folder is owner-only (mode 0700) |
 | Your mailboxes' server names and addresses (not their passwords), the Outlook app's client ID | `~/.mimir/mimir.db` (settings) |
 | The chats' file workspaces (notes, lists, drafts bots keep) | `~/.mimir/files/chat-<id>/`, with earlier versions under `.history/` |
-| Photos you send (and a scanned PDF's pages) | `~/.mimir/media/`, deleted after 60 days |
+| Photos you send (and a scanned PDF's pages) | `~/.mimir/media/`, deleted after 60 days (a Claude Code turn gets a private copy of its own photos only, deleted after the reply) |
 | A file's text you send (PDF, Word, Excel, text file) | In the chat's history, with your message |
 | Each bot's browser profile (its logins and cookies on sites) | `~/.mimir/browser/`; deleted with the bot |
 | The AI CLIs' own copies of conversations | Claude Code: `~/.claude/projects/` (the folder for Mimir's workspace); Codex: `~/.codex/sessions/`; Grok: `~/.mimir/grok/.grok/sessions/`. Deleted when you start fresh, delete a chat's history or delete the bot |
@@ -32,7 +32,8 @@ to the services you connected.
 - **Scanned PDFs**: their pages go to the bot's AI account as photos, unless you set a local document model
   (Settings → Scanned PDFs). Then they go to Ollama at the address you gave (this computer by default), and only
   their text, plus any page it couldn't read, reaches the AI account.
-- **Messaging apps** carry the messages you exchange there (Telegram, Slack, Discord).
+- **Messaging apps** carry the messages you exchange there (Telegram, Slack, Discord). What looks like a key or
+  token, or is one of your saved logins, is hidden in a bot's reply first, here and in the app ([Security](security.md)).
 - **Meetings**: transcription and speaker separation run on your computer. A transcript leaves only when a bot reads it
   (it then goes to that bot's AI account like any other message). Without the built-in engine, the OpenAI-compatible
   fallback sends audio to that service.

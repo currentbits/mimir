@@ -58,6 +58,7 @@ async fn propfind(c: &reqwest::Client, url: &Url, depth: &str, body: &str, user:
             .body(body.to_string())
             .send()
             .await
+            .map_err(|e| e.without_url())
             .with_context(|| format!("couldn't reach {}", u.host_str().unwrap_or("the calendar server")))?;
         if r.status().is_redirection() {
             let to = r.headers().get("location").and_then(|l| l.to_str().ok()).context("a redirect without a Location")?;
@@ -70,7 +71,7 @@ async fn propfind(c: &reqwest::Client, url: &Url, depth: &str, body: &str, user:
         if !r.status().is_success() {
             bail!("the calendar server said {}", r.status());
         }
-        return Ok((u, r.text().await?));
+        return Ok((u, r.text().await.map_err(|e| e.without_url())?));
     }
     bail!("the calendar server redirected too many times")
 }
@@ -272,6 +273,7 @@ pub async fn add(cal: &Cal, ev: &NewEvent<'_>) -> Result<()> {
         .body(ics(ev, &format!("{id}@mimir"), crate::db::now()))
         .send()
         .await
+        .map_err(|e| e.without_url())
         .context("couldn't reach the calendar server")?;
     match r.status() {
         s if s.is_success() => Ok(()),

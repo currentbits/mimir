@@ -83,15 +83,18 @@ function SkillLibrary({ chatId, onAdded }: { chatId: number; onAdded: () => void
           <h3>{c}</h3>
           <div className="mem-list">{lib.data!.filter(k => k.category === c).map(k => {
             const has = k.added.includes(0) || k.added.includes(target)
+            // For all bots, a bot's own skill of that name is never replaced: adding is refused while one has it.
+            const own = target === 0 && !has ? k.added.filter(id => id !== 0) : []
             const missing = missingFor(k)
             return (
               <article className="mem" key={k.slug}>
                 <div className="mem-actions lib-add">
                   {has ? <span className="badge live"><Icon name="check" size={11} />Added</span>
-                    : <button className="btn btn-sm" disabled={busy === k.slug} onClick={() => add(k)}>{busy === k.slug ? 'Adding…' : 'Add'}</button>}
+                    : own.length > 0 ? null : <button className="btn btn-sm" disabled={busy === k.slug} onClick={() => add(k)}>{busy === k.slug ? 'Adding…' : 'Add'}</button>}
                 </div>
                 <div className="mem-title">{k.name}</div>
                 <p className="mem-body">{k.description}</p>
+                {own.length > 0 && <p className="hint">{own.map(id => botOf(id).name).join(' and ')} {own.length === 1 ? 'has its' : 'have their'} own “{k.name}”, which stays. Pick a bot above to add this one for the others.</p>}
                 {open === k.slug && <div className="skill-steps selectable"><Markdown text={k.body} /></div>}
                 <div className="mem-meta">
                   {missing.length > 0 && <span className="badge needs" title="It can be added now; it works once these are there.">Needs {[...new Set(missing.map(t => NEED[t] ?? t))].join(', ')}</span>}
@@ -121,7 +124,12 @@ function Skills({ chatId }: { chatId: number }) {
   const all = list.data ?? []
   const proposed = all.filter(k => k.status === 'proposed'), active = all.filter(k => k.status === 'active')
   const act = (id: number, p: () => Promise<unknown>) => leave(id, () => p().then(() => { setErr(null); return list.reload() }, e => setErr(String(e))))
-  const replaces = (k: Skill) => active.some(a => a.bot_id === k.bot_id && a.name.toLowerCase() === k.name.toLowerCase())
+  // The skill a proposal would replace, by the db's rule: the same bot's or the shared one; a fix of a shared skill
+  // since given back to one bot follows it. One for all bots never replaces a bot's own (accepting it is refused).
+  const same = (a: Skill, k: Skill) => a.name.toLowerCase() === k.name.toLowerCase()
+  const currentOf = (k: Skill) => active.find(a => same(a, k) && (a.bot_id === k.bot_id || a.bot_id === 0))
+    ?? (k.bot_id === 0 && k.kind === 'patch' ? active.find(a => same(a, k)) : undefined)
+  const replaces = (k: Skill) => !!currentOf(k)
   // Teach a skill from a link or pasted text (a proposal like the rest).
   const bots = useLoad(() => invoke<Bot[]>('bots'), []).data ?? []
   const [teaching, setTeaching] = useState<{ source: string; bot: number; busy: boolean } | null>(null)
@@ -157,7 +165,8 @@ function Skills({ chatId }: { chatId: number }) {
           <div className="suggest-head"><Icon name="bolt" /><b>{proposed.length} suggested {proposed.length === 1 ? 'skill' : 'skills'}</b>
             <small>From tasks that went well, fixes after something went wrong, and upkeep. Nothing changes until you accept.</small></div>
           {proposed.map(k => {
-            const current = active.find(a => a.bot_id === k.bot_id && a.name.toLowerCase() === k.name.toLowerCase())
+            const current = currentOf(k)
+            const clash = k.bot_id === 0 && !current && k.kind !== 'retire' ? active.filter(a => same(a, k) && a.bot_id !== 0) : []
             const merging = active.filter(a => k.replaces.includes(a.id))
             return (
               <div className={'sugg' + (leaving.has(k.id) ? ' leaving' : '')} key={k.id}>
@@ -168,7 +177,9 @@ function Skills({ chatId }: { chatId: number }) {
                     : k.kind === 'retire' ? null : <div className="skill-steps"><Markdown text={k.body} /></div>}
                   {k.kind === 'merge' && merging.length > 0 && <div className="why">Replaces {merging.map(m => `“${m.name}”`).join(' and ')}</div>}
                   {current && !['merge', 'retire', 'patch'].includes(k.kind) && <div className="why">Replaces your skill “{current.name}”{current.bot_id === 0 ? ', which all bots use' : ''}</div>}
+                  {clash.length > 0 && <div className="why">{clash.map(a => who(a.bot_id)).join(' and ')} {clash.length === 1 ? 'has its' : 'have their'} own “{k.name}”: remove or rename it first, or this can't be accepted for all bots.</div>}
                   {k.reason && <div className="why">{k.reason}</div>}
+                  {k.outside && <div className="why">Made from outside content</div>}
                   <div className="why">For {who(k.bot_id)}{k.run_id ? `, learned from run #${k.run_id}` : ''}</div>
                   {(k.kind === 'patch' || (k.kind === 'taught' && current)) && <TryFix chatId={chatId} fix={k} botId={k.bot_id || bots[0]?.id || 1} />}</div>
                 <div className="choices">
@@ -204,6 +215,7 @@ function Skills({ chatId }: { chatId: number }) {
                     </select>
                   : <span>{who(k.bot_id)}</span>}
                 <span>{ago(k.created_at)}</span>
+                {k.outside && <span title="Taught, imported or saved after a page, or made from one that was: a run that reads it counts as having read outside content">Made from outside content</span>}
                 <span>{k.uses ? `used ${k.uses}× · last ${ago(k.last_used ?? k.created_at)}` : 'not used yet'}</span>
                 <button type="button" className="linkish" aria-expanded={shown === k.id} onClick={() => setShown(shown === k.id ? null : k.id)}>{shown === k.id ? 'Hide steps' : 'See the steps'}</button></div>
             </article>

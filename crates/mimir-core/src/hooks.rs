@@ -45,7 +45,7 @@ pub fn body(db: &Db, bot: i64, chat: i64, ev: &Event) -> Option<(String, String)
         "bot": {"id": bot, "name": bot_name}, "chat": {"id": chat, "title": chat_title},
     });
     if with_text {
-        b["text"] = Value::from(crate::tools::truncate(text, 4_000));
+        b["text"] = Value::from(crate::tools::truncate(&crate::redact::mask(db, text).text, 4_000));
     }
     Some((name.into(), b.to_string()))
 }
@@ -65,29 +65,56 @@ pub fn fire(db: &Db, bot: i64, chat: i64, ev: Event) {
     }
 }
 
-/// The signature header's value for a body, if there's a secret yet.
-pub fn signature(body: &str) -> Option<String> {
-    let s = crate::host::secret_get(SECRET)?;
-    Some(format!("sha256={}", crate::events::hex(&crate::events::hmac(s.as_bytes(), body.as_bytes()))))
+/// The signature header's value for a body: None when no secret is set. A secret that's set but can't be read (a locked
+/// keychain) is an error, so the send fails and is tried again rather than going out unsigned.
+pub fn signature(body: &str) -> anyhow::Result<Option<String>> {
+    sign(crate::host::secret_try_get(SECRET), body)
+}
+
+fn sign(secret: anyhow::Result<Option<String>>, body: &str) -> anyhow::Result<Option<String>> {
+    let Some(s) = secret.map_err(|e| anyhow::anyhow!("couldn't read the signing secret, so nothing was sent unsigned: {e:#}"))? else { return Ok(None) };
+    Ok(Some(format!("sha256={}", crate::events::hex(&crate::events::hmac(s.as_bytes(), body.as_bytes())))))
 }
 
 pub async fn post(url: &str, body: &str) -> anyhow::Result<()> {
+    post_signed(url, body, signature(body)?).await
+}
+
+/// Delivered only on a 2xx. Redirects aren't followed (the body is signed for this address): one says the host it
+/// points to, not the whole address, which may carry a token.
+async fn post_signed(url: &str, body: &str, sig: Option<String>) -> anyhow::Result<()> {
     let http = reqwest::Client::builder().timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build()?;
     let event = serde_json::from_str::<Value>(body).ok().and_then(|v| v["event"].as_str().map(String::from)).unwrap_or_default();
     let mut req = http.post(url).header("content-type", "application/json").header("x-mimir-event", event).body(body.to_string());
-    if let Some(sig) = signature(body) {
+    if let Some(sig) = sig {
         req = req.header("x-hub-signature-256", sig);
     }
-    req.send().await?.error_for_status()?;
+    // The address can hold a key (a Home Assistant webhook's id): kept out of errors and the log.
+    let res = req.send().await.map_err(|e| e.without_url())?;
+    let status = res.status();
+    if status.is_redirection() {
+        let to = res.headers().get(reqwest::header::LOCATION).and_then(|l| l.to_str().ok()).and_then(|l| res.url().join(l).ok()).and_then(|u| u.host_str().map(String::from));
+        match to {
+            Some(host) => anyhow::bail!("answered {status}: the address redirects to {host}; use that address instead"),
+            None => anyhow::bail!("answered {status} (a redirect); use the address it redirects to instead"),
+        }
+    }
+    if !status.is_success() {
+        anyhow::bail!("answered {status}");
+    }
     Ok(())
 }
 
 /// One from the outbox: gone once the address took it (any 2xx), else tried again later.
 pub async fn send(db: &Db, o: &Outgoing) {
-    let r = match post(&o.ext, &o.text).await {
+    settle(db, o, post(&o.ext, &o.text).await);
+}
+
+fn settle(db: &Db, o: &Outgoing, sent: anyhow::Result<()>) {
+    let r = match sent {
         Ok(()) => db.outbox_sent(o.id),
         Err(e) => {
-            eprintln!("webhook out to {} failed: {e:#}", o.ext);
+            eprintln!("webhook out to {} failed: {e:#}", crate::redact::site(&o.ext));
             db.outbox_failed(o.id, &format!("{e:#}"), 0).map(|_| ())
         }
     };
@@ -123,5 +150,59 @@ mod tests {
         fire(&db, 1, 0, Event::RoutineFailed { routine: 7, error: "x" });
         let left = db.outbox_take(1, crate::db::now() + crate::db::OUTBOX_STALE + 1).unwrap();
         assert!(left.iter().any(|o| o.kind == "webhook" && o.ext == "http://127.0.0.1:9/hook"));
+    }
+
+    /// A one-shot HTTP server answering `head` (status line and headers) to every request; counts the requests.
+    async fn answering(head: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (addr, hits) = (l.local_addr().unwrap(), std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let count = hits.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = vec![0u8; 65536];
+                let _ = s.read(&mut buf).await;
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = s.write_all(format!("{head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}/hook"), hits)
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_not_delivered_and_says_where_to() {
+        let p = std::env::temp_dir().join(format!("mimir-hooks-301-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let (url, _) = answering("HTTP/1.1 301 Moved Permanently\r\nLocation: https://ntfy.example/mytopic?auth=s3cret").await;
+        let id = db.outbox_add(1, 0, "webhook", &url, None, "{}", "[]", "[]", None).unwrap();
+        let o = Outgoing { id, chat_id: 0, kind: "webhook".into(), ext: url.clone(), draft: None, text: "{}".into(), rows: "[]".into(), files: "[]".into(), run_id: None, sent: 0 };
+        let r = post_signed(&url, "{}", None).await;
+        let e = format!("{:#}", r.as_ref().unwrap_err());
+        assert!(e.contains("redirects to ntfy.example") && !e.contains("s3cret"), "{e}");
+        settle(&db, &o, r);
+        let left = db.outbox_take(1, crate::db::now() + crate::db::OUTBOX_STALE + 1).unwrap();
+        assert!(left.iter().any(|x| x.id == id), "kept in the outbox to try again");
+        // Any 2xx is delivered.
+        let (ok, _) = answering("HTTP/1.1 204 No Content").await;
+        post_signed(&ok, "{}", None).await.unwrap();
+    }
+
+    /// A webhook's address can be its key (Home Assistant's /api/webhook/<id>): a failed send doesn't carry it on.
+    #[tokio::test]
+    async fn the_address_stays_out_of_errors() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let e = format!("{:#}", post_signed(&format!("http://{closed}/api/webhook/HOOK-ID"), "{}", None).await.unwrap_err());
+        assert!(!e.contains("HOOK-ID"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn never_unsigned_when_the_secret_cant_be_read() {
+        // Set but unreadable (a locked keychain): no body goes out, and the send fails so it's tried again.
+        let e = sign(Err(anyhow::anyhow!("keychain locked")), "{}").unwrap_err();
+        assert!(format!("{e:#}").contains("signing secret"), "{e:#}");
+        // None set: unsigned is fine. Set: signed.
+        assert_eq!(sign(Ok(None), "{}").unwrap(), None);
+        assert!(sign(Ok(Some("k".into())), "{}").unwrap().unwrap().starts_with("sha256="));
     }
 }

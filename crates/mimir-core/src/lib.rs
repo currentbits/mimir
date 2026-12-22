@@ -77,6 +77,7 @@ pub mod oauth;
 pub mod openrouter;
 mod discord;
 mod imessage;
+mod lanes;
 mod signal;
 mod slack;
 mod telegram;
@@ -87,6 +88,7 @@ pub mod mcp;
 pub mod provider;
 pub mod alerts;
 pub mod receipts;
+pub mod redact;
 pub mod samples;
 pub mod runtime;
 pub mod say;
@@ -280,7 +282,11 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
         Trigger::Delegated { .. } => ("delegated", None),
         Trigger::Reported { .. } => ("reported", None),
     };
-    let run = ctx.db.run_start(ctx.bot_id, ctx.chat_id, kind, routine_id, &provider.name())?;
+    let run = match &trigger {
+        // What was asked stays with its run until the reply is saved: a restart in between still owns up to it.
+        Trigger::Message(t) => ctx.db.run_start_message(ctx.bot_id, ctx.chat_id, ctx.conv, &provider.name(), (!ctx.incognito()).then_some(*t), ctx.held.as_deref())?,
+        _ => ctx.db.run_start(ctx.bot_id, ctx.chat_id, kind, routine_id, &provider.name())?,
+    };
     // Tied to the task it runs in, so Stop reaches this run and no other (`live::run_begin`). A reply's run finishing
     // means what was asked and answered is saved: Stop then has nothing to save.
     let task = live::run_begin(run, kind == "message");
@@ -510,9 +516,12 @@ pub fn skill_menu_name(name: &str) -> Option<String> {
 }
 
 /// "/book-padel Thursday 18:00" (or Telegram's "/book_padel@MyBot …") naming one of the bot's skills → the instruction
-/// to use it, with the rest as its input. Anything else (another command, plain text) is None.
+/// to use it, with the rest as its input. Anything else (another command, plain text) is None. Sent as a reply, it's
+/// the person's own words that count (a quoted message starting with "/" runs nothing); the quote stays ahead of it.
 pub fn skill_command(db: &db::Db, scope: &str, bot: i64, text: &str) -> Option<String> {
-    let rest = text.trim().strip_prefix('/')?;
+    let own = own_part(text);
+    let quote = &text[..text.len() - own.len()];
+    let rest = own.trim().strip_prefix('/')?;
     let (cmd, input) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let cmd = cmd.split('@').next().unwrap_or(cmd).replace('_', "-").to_lowercase();
     // The full name, or the shorter ASCII form Telegram's menu sends ("Café booking" → /caf_booking).
@@ -523,7 +532,7 @@ pub fn skill_command(db: &db::Db, scope: &str, bot: i64, text: &str) -> Option<S
         .find(|k| skill_slug(&k.name) == cmd || skill_menu_name(&k.name).is_some_and(|m| m.replace('_', "-") == cmd))?;
     let input = input.trim();
     Some(format!(
-        "[The person asked you to use your skill \"{}\"{}.] Read it with skill_view first, then do it.",
+        "{quote}[The person asked you to use your skill \"{}\"{}.] Read it with skill_view first, then do it.",
         k.name,
         if input.is_empty() { String::new() } else { format!(" for: {input}") }
     ))
@@ -1742,6 +1751,16 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
             reply.text = format!("{}\n\n{lines}", reply.text.trim_end());
         }
     }
+    // A secret it read somewhere (an email, a page, a tool's result) and repeated: hidden before the reply is saved, shown
+    // in the app or sent anywhere. The run log says so, and what kind, never the value (redact.rs).
+    let masked = redact::mask(&ctx.db, &reply.text);
+    if !masked.hidden.is_empty() {
+        reply.text = masked.text;
+        if let Some(run) = ctx.run_id {
+            let what = format!("Hid {} from the reply: {}", if masked.hidden.len() == 1 { "a secret" } else { "secrets" }, masked.hidden.join(", "));
+            ctx.db.tool_call_log(Some(run), ctx.chat_id, "secret_hidden", &what, "allow", true, "")?;
+        }
+    }
     // Files it sent go at the end, as [[file:…]] lines: the chat apps upload them, the app shows them.
     if let Some(run) = ctx.run_id {
         reply.text.push_str(&files::sent_lines(&ctx.db, run));
@@ -2070,6 +2089,10 @@ echo '{{"type":"result","result":"ok","session_id":"s1","usage":{{"input_tokens"
         assert!(skill_command(&d, "chat:5", 1, "/book-padel").unwrap().contains("\"Book padel\"."));
         assert!(skill_command(&d, "chat:5", 1, "/memory").is_none() && skill_command(&d, "chat:5", 1, "book padel").is_none());
         assert!(skill_command(&d, "chat:5", 2, "/book-padel").is_none(), "another bot's");
+        // Sent as a reply: their own words count, the quote stays ahead of the instruction; a quoted command runs nothing.
+        let t = skill_command(&d, "chat:5", 1, &crate::with_reply("/book-padel Friday", "Booked Thursday")).unwrap();
+        assert!(t.starts_with("<replying_to_your_message>Booked Thursday</replying_to_your_message>\n[The person asked") && t.contains("for: Friday"), "{t}");
+        assert!(skill_command(&d, "chat:5", 1, &crate::with_reply("again please", "/book-padel Thursday")).is_none());
         // Telegram's menu form of a name it can't show in full.
         let cafe = d.skill_propose("chat:5", 1, "Café booking", "When booking the café", "1. Call", None).unwrap().unwrap();
         d.skill_decide("chat:5", cafe, true).unwrap();

@@ -87,7 +87,10 @@ does the same with the bot's own file: an export, then an import on this compute
   ("Searching memory…", "Reading a web page…", "Waiting for your OK…") and, after a few seconds, how long it's been
   working. You can keep typing while it works: what you send then ("actually, only this week") reaches the reply in
   progress, which says *Changing course…* and answers with it in mind, instead of finishing the old answer first.
-  **Stop** cuts a reply off; what was written so far stays, marked *Stopped*. A reply still being written in
+  **Stop** cuts a reply off; what was written so far stays, marked *Stopped*. If Mimir itself stops mid-reply (a crash,
+  a quit, an update, a flat battery), your message stays in the chat with a note that the reply was cut off and that
+  some steps may already have happened, naming any it had done (an email sent, an event added). It isn't run again on
+  its own; **Try again** under the note sends your message again. A reply still being written in
   Telegram, Slack or Discord can be stopped from the app too: open it under **Activity**. "Start fresh" (or `/new`)
   begins a new conversation. When a reply saved a memory, its "Saved to memory" chip has **Undo**.
   A chat opens on its newest 200 messages; **Show earlier messages** at the top pages back. **Search this chat**
@@ -158,7 +161,8 @@ a `/command`, even with privacy mode off. A family group's bot answers every mes
 
 Only chats you've paired can talk to your bot. Send it `pair <CODE>` (the code is on the bot's page, or printed by
 `mimir serve`), or on Telegram tap the `t.me/<bot>?start=CODE` link. A code pairs one chat, then the bot makes a new
-one (the page shows it), so a code someone else saw can't be reused; after 5 wrong codes, a chat's tries are ignored
+one (the page shows it; with `mimir serve`, restart it for a new one: codes aren't written to the log after
+startup), so a code someone else saw can't be reused; after 5 wrong codes, a chat's tries are ignored
 for an hour. The bot answers **only the person who paired it**: in a group, channel or server, other members' messages
 are ignored and only you can press its Approve / Deny buttons. (A group paired before this rule asks to be paired once
 more.) Only a person writing as themselves can pair it (not an anonymous group admin or a channel), and wrong codes
@@ -180,9 +184,15 @@ Replies stream on all three: a message appears as soon as the bot starts and is 
 chats use Telegram's own streaming, with a native stop button). A message answered 10+ minutes late (the computer was
 asleep) starts with "Sorry for the slow reply". Messages sent while Mimir was off are picked up when it reconnects,
 up to a day back: Telegram keeps them for it; on Slack your DMs and @-mentions in paired channels (with the
-`channels:history` and `groups:history` scopes; not replies inside threads), on Discord your paired DMs and channels. A failed reply says why in plain words and what to do.
+`channels:history` and `groups:history` scopes; not replies inside threads), on Discord your paired DMs and channels. Slack reconnects by itself when its connection has been silent for two minutes (after the computer slept, or the network changed). A failed reply says why in plain words and what to do.
+If Mimir stops in the middle of a reply, it says so in that chat once it's back: the message it was answering, that
+some steps may already have happened (and which, if it had sent or booked something), and to send it again if you
+still need it. It doesn't answer it again by itself. A half-written streamed draft stays above that note. On Telegram,
+a message still waiting its turn when Mimir stopped (behind another reply or a routine) is answered after the restart,
+once.
 
-A bot does one thing at a time per chat; its other chats don't wait. A message sent while it's writing you a reply
+A bot does one thing at a time per chat; its other chats don't wait, even while it transcribes a long voice note or
+reads a scan in one, and on Slack and Discord `/stop` gets through while it's still busy with a file you sent. A message sent while it's writing you a reply
 **steers** that reply: the draft says *Changing course…* and one reply answers both. With Claude the message goes into
 the run in progress (the answer so far stays in its session); the other AI accounts can't take a message mid-run, so
 that run stops and starts over with your new message added (anything it already did, like a saved memory, stays done).

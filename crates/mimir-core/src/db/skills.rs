@@ -25,6 +25,9 @@ pub struct Skill {
     /// How many runs read it, and when last.
     pub uses: i64,
     pub last_used: Option<i64>,
+    /// Its words came from outside (a page, a file, a SKILL.md, a run that had read one), in this version or one it was
+    /// made from: reading it marks the run as having read outside content, whatever its kind.
+    pub outside: bool,
 }
 
 /// A run that read a skill: a case to try a fix on.
@@ -84,7 +87,8 @@ impl Db {
             let calls = self.tool_calls(id)?;
             let actions = calls.iter().filter(|c| !c.tool.starts_with("memory_")).count();
             let clean = calls.iter().all(|c| c.ok && c.decision != "deny");
-            if actions >= 2 && clean && !next.as_deref().is_some_and(crate::is_correction) {
+            // Their own words: not the bot's message they replied under (a reply quotes it ahead of what they wrote).
+            if actions >= 2 && clean && !next.as_deref().is_some_and(|n| crate::is_correction(crate::own_part(n))) {
                 out.push(GoodRun { id, bot_id, asked: asked.unwrap_or_default(), calls });
             }
         }
@@ -95,11 +99,16 @@ impl Db {
     /// until you accept). Skipped (None) when one by that name is already waiting, the bot already has these exact
     /// steps, you turned one down by that name in the last 90 days, or that run already taught one.
     pub fn skill_propose(&self, scope: &str, bot: i64, name: &str, description: &str, body: &str, run: Option<i64>) -> Result<Option<i64>> {
-        self.skill_insert(scope, bot, name, description, body, run, "learned", "", &[])
+        // The run was clean, but the tidy-up that wrote it also saw the conversation, outside lines included: a step
+        // that reads like an instruction to the assistant is flagged on the card, as on a fix.
+        let reason = crate::tools::instruction_like(&format!("{description}\n{body}")).map(|p| format!("Warning: the skill contains instruction-like text (\"{p}\").")).unwrap_or_default();
+        self.skill_insert(scope, bot, name, description, body, run, "learned", &reason, &[], false)
     }
 
+    /// `outside`: its words came from outside. A learned, saved, fixed or merged skill with the name of an accepted one
+    /// that did is a new version of it, so it carries the mark on (a library skill is Mimir's own text, not a version).
     #[allow(clippy::too_many_arguments)]
-    fn skill_insert(&self, scope: &str, bot: i64, name: &str, description: &str, body: &str, run: Option<i64>, kind: &str, reason: &str, replaces: &[i64]) -> Result<Option<i64>> {
+    fn skill_insert(&self, scope: &str, bot: i64, name: &str, description: &str, body: &str, run: Option<i64>, kind: &str, reason: &str, replaces: &[i64], outside: bool) -> Result<Option<i64>> {
         let (name, description, body) = (name.trim(), description.trim(), body.trim());
         if name.is_empty() || description.is_empty() || body.is_empty() {
             bail!("a skill needs a name, a description and steps");
@@ -131,10 +140,14 @@ impl Db {
             Some(n) => format!("{} Similar to your skill “{n}”: if they do the same job, keep one.", reason.trim()),
             None => reason.to_string(),
         };
+        let outside = outside
+            || (kind != "library"
+                && c.prepare("SELECT 1 FROM skills WHERE scope=?1 AND status='active' AND outside=1 AND lower(name)=lower(?2) AND (bot_id=?3 OR bot_id=0 OR ?3=0)")?
+                    .exists(params![scope, name, bot])?);
         let replaces = replaces.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
         c.execute(
-            "INSERT INTO skills(scope, bot_id, name, description, body, run_id, created_at, kind, reason, replaces) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![scope, bot, name, description, body, run, now(), kind, reason.trim(), replaces],
+            "INSERT INTO skills(scope, bot_id, name, description, body, run_id, created_at, kind, reason, replaces, outside) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![scope, bot, name, description, body, run, now(), kind, reason.trim(), replaces, outside],
         )?;
         Ok(Some(c.last_insert_rowid()))
     }
@@ -143,7 +156,7 @@ impl Db {
         let c = self.c();
         let mut st = c.prepare(&format!(
             "SELECT id, bot_id, name, description, body, run_id, status, created_at, kind, reason, replaces,
-               (SELECT count(*) FROM skill_uses u WHERE u.skill_id = skills.id), (SELECT max(ts) FROM skill_uses u WHERE u.skill_id = skills.id)
+               (SELECT count(*) FROM skill_uses u WHERE u.skill_id = skills.id), (SELECT max(ts) FROM skill_uses u WHERE u.skill_id = skills.id), outside
              FROM skills WHERE {sql} ORDER BY id"
         ))?;
         let v = st
@@ -163,6 +176,7 @@ impl Db {
                     replaces: replaces.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
                     uses: r.get(11)?,
                     last_used: r.get(12)?,
+                    outside: r.get(13)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -199,16 +213,23 @@ impl Db {
     }
 
     /// Accept or dismiss a proposed skill. Accepting one with the name of a skill the bot already has replaces it.
+    /// One for all bots never replaces a bot's own skill of that name: it's refused, as sharing would be.
     pub fn skill_decide(&self, scope: &str, id: i64, accept: bool) -> Result<bool> {
         let proposal = self.skills_where("id=?1 AND scope=?2 AND status='proposed'", params![id, scope])?.pop();
-        // A new version goes to whoever has the skill now: it may have been shared with all bots, or given to one bot,
-        // since it was proposed.
+        // A new version goes to whoever has the skill now: it may have been shared with all bots since it was
+        // proposed, or (a fix of a shared skill) given back to one bot.
         let owner = match &proposal {
-            Some(p) if accept && p.kind != "retire" => self
-                .skills_where("scope=?1 AND status='active' AND lower(name)=lower(?2) AND id != ?3", params![scope, p.name, id])?
-                .into_iter()
-                .find(|o| o.bot_id == p.bot_id || o.bot_id == 0 || p.bot_id == 0)
-                .map(|o| o.bot_id),
+            Some(p) if accept && p.kind != "retire" => {
+                let same = self.skills_where("scope=?1 AND status='active' AND lower(name)=lower(?2) AND id != ?3", params![scope, p.name, id])?;
+                let own: Vec<i64> = same.iter().filter(|o| o.bot_id != 0).map(|o| o.bot_id).collect();
+                if p.bot_id != 0 || own.is_empty() {
+                    same.iter().find(|o| o.bot_id == p.bot_id || o.bot_id == 0).map(|o| o.bot_id)
+                } else if p.kind == "patch" && own.len() == 1 && !same.iter().any(|o| o.bot_id == 0) {
+                    Some(own[0])
+                } else {
+                    bail!("a bot here has its own skill called \"{}\"; remove or rename it first, or add this one for each other bot", p.name);
+                }
+            }
             _ => None,
         };
         let mut c = self.c();
@@ -271,8 +292,10 @@ impl Db {
             for c in calls.iter().filter(|c| !c.ok || c.decision == "deny") {
                 trouble.push(format!("{} [{}]: {}", c.summary, if c.decision == "deny" { "denied" } else { "failed" }, crate::tools::truncate(&c.result, 150)));
             }
-            if let Some(n) = next.filter(|n| crate::is_correction(n)) {
-                trouble.push(format!("they corrected it: \"{}\"", crate::tools::truncate(&n, 200)));
+            // Only their own words: not the message they replied under, nor an attached file's or forward's text
+            // (either could carry the words of a correction, and its text would become a fix's evidence).
+            if let Some(n) = next.as_deref().map(crate::own_part).filter(|n| crate::own_words(n) && crate::is_correction(n)) {
+                trouble.push(format!("they corrected it: \"{}\"", crate::tools::truncate(n, 200)));
             }
             if trouble.is_empty() {
                 continue;
@@ -297,7 +320,7 @@ impl Db {
             bail!("the fixed skill would be too long, or unchanged");
         }
         let reason = self.fix_reason(scope, std::slice::from_ref(&k), &k.body, &body, reason)?;
-        self.skill_insert(scope, k.bot_id, &k.name, &k.description, &body, None, "patch", &reason, &[])
+        self.skill_insert(scope, k.bot_id, &k.name, &k.description, &body, None, "patch", &reason, &[], k.outside)
     }
 
     /// A proposal waiting for you (a fix, a merge, a new skill), by id.
@@ -351,15 +374,17 @@ impl Db {
     }
 
     /// What this conversation actually did lately: the successful actions of the bot's last few runs here (not memory,
-    /// skill or search bookkeeping), oldest first. What a skill saved on request may be built from.
-    pub fn recent_steps(&self, bot: i64, chat: i64, runs: usize) -> Result<Vec<String>> {
-        let ids: Vec<i64> = {
+    /// skill or search bookkeeping), oldest first, and whether any of those runs had read outside content. What a skill
+    /// saved on request may be built from.
+    pub fn recent_steps(&self, bot: i64, chat: i64, runs: usize) -> Result<(Vec<String>, bool)> {
+        let ids: Vec<(i64, bool)> = {
             let c = self.c();
-            let mut st = c.prepare("SELECT id FROM runs WHERE bot_id=?1 AND chat_id=?2 AND started_at > ?3 ORDER BY id DESC LIMIT ?4")?;
-            st.query_map(params![bot, chat, now() - 6 * 3600, runs as i64], |r| r.get(0))?.collect::<Result<_, _>>()?
+            let mut st = c.prepare("SELECT id, tainted FROM runs WHERE bot_id=?1 AND chat_id=?2 AND started_at > ?3 ORDER BY id DESC LIMIT ?4")?;
+            st.query_map(params![bot, chat, now() - 6 * 3600, runs as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
         };
+        let outside = ids.iter().any(|(_, t)| *t);
         let mut steps = vec![];
-        for id in ids.into_iter().rev() {
+        for (id, _) in ids.into_iter().rev() {
             for c in self.tool_calls(id)? {
                 let bookkeeping = c.tool.starts_with("memory_") || c.tool.starts_with("skill_") || c.tool.ends_with("_search") || c.tool == "plan_propose" || c.tool == "ask_choice" || c.tool == "progress_set";
                 if c.ok && c.decision != "deny" && !bookkeeping {
@@ -367,7 +392,7 @@ impl Db {
                 }
             }
         }
-        Ok(steps)
+        Ok((steps, outside))
     }
 
     /// Telegram chats where this bot has skills, with them: (chat id, [(name, description)]). For the "/" menu.
@@ -389,19 +414,25 @@ impl Db {
     }
 
     /// A skill the person asked a bot to save from a conversation: a proposal (Save / Not now), never active by itself.
+    /// `outside`: a run its steps came from had read outside content.
     #[allow(clippy::too_many_arguments)]
-    pub fn skill_saved_propose(&self, scope: &str, bot: i64, name: &str, description: &str, body: &str, reason: &str, run: Option<i64>) -> Result<Option<i64>> {
+    pub fn skill_saved_propose(&self, scope: &str, bot: i64, name: &str, description: &str, body: &str, reason: &str, run: Option<i64>, outside: bool) -> Result<Option<i64>> {
         if body.chars().count() > 4000 {
             bail!("the skill would be too long (keep it under 4,000 characters)");
         }
-        self.skill_insert(scope, bot, name, description, body, run, "saved", reason, &[])
+        self.skill_insert(scope, bot, name, description, body, run, "saved", reason, &[], outside)
     }
 
     /// Add a skill from Mimir's library: you chose it, so it's accepted straight away (a new version of one by that name).
-    /// None when that bot already has exactly this one.
+    /// None when that bot already has exactly this one. For all bots (`bot` 0) it's refused while a bot has its own skill
+    /// by that name: that one is never replaced behind its back.
     pub fn skill_from_library(&self, scope: &str, bot: i64, name: &str, description: &str, body: &str) -> Result<Option<i64>> {
-        let Some(id) = self.skill_insert(scope, bot, name, description, body, None, "library", "From Mimir's skill library.", &[])? else { return Ok(None) };
-        self.skill_decide(scope, id, true)?;
+        let Some(id) = self.skill_insert(scope, bot, name, description, body, None, "library", "From Mimir's skill library.", &[], false)? else { return Ok(None) };
+        // Refused (for all bots, while a bot has its own by that name): nothing is left waiting either.
+        if let Err(e) = self.skill_decide(scope, id, true) {
+            self.c().execute("DELETE FROM skills WHERE id=?1 AND status='proposed'", [id])?;
+            return Err(e);
+        }
         Ok(Some(id))
     }
 
@@ -411,7 +442,7 @@ impl Db {
         if body.chars().count() > 12_000 {
             bail!("the skill would be too long");
         }
-        self.skill_insert(scope, bot, name, description, body, None, "taught", reason, &[])
+        self.skill_insert(scope, bot, name, description, body, None, "taught", reason, &[], true)
     }
 
     /// Propose merging overlapping skills of one bot into one (they're retired when it's accepted).
@@ -429,7 +460,8 @@ impl Db {
         }
         let before = skills.iter().map(|k| k.body.as_str()).collect::<Vec<_>>().join("\n");
         let reason = self.fix_reason(scope, &skills, &before, body, reason)?;
-        self.skill_insert(scope, skills[0].bot_id, name, description, body, None, "merge", &reason, ids)
+        // From outside if any of the merged skills was: their words are in its steps.
+        self.skill_insert(scope, skills[0].bot_id, name, description, body, None, "merge", &reason, ids, skills.iter().any(|k| k.outside))
     }
 
     /// Propose retiring a skill nobody has used for a while (it's kept, and can come back).
@@ -443,8 +475,8 @@ impl Db {
         }
         let c = self.c();
         c.execute(
-            "INSERT INTO skills(scope, bot_id, name, description, body, created_at, kind, reason, replaces) VALUES (?1,?2,?3,?4,?5,?6,'retire',?7,?8)",
-            params![scope, skill.bot_id, skill.name, skill.description, skill.body, now(), reason, skill.id.to_string()],
+            "INSERT INTO skills(scope, bot_id, name, description, body, created_at, kind, reason, replaces, outside) VALUES (?1,?2,?3,?4,?5,?6,'retire',?7,?8,?9)",
+            params![scope, skill.bot_id, skill.name, skill.description, skill.body, now(), reason, skill.id.to_string(), skill.outside],
         )?;
         Ok(Some(c.last_insert_rowid()))
     }
@@ -487,6 +519,54 @@ impl Db {
     pub fn skill_remove(&self, scope: &str, id: i64) -> Result<bool> {
         Ok(self.c().execute("UPDATE skills SET status='removed' WHERE id=?1 AND scope=?2 AND status='active'", params![id, scope])? > 0)
     }
+}
+
+/// Version 22: whether a skill's words came from outside, carried into every version made from it (#369). Before, only
+/// kind 'taught' marked a run that read one, so a merge or a new version of a taught skill read as clean. Old rows are
+/// marked on what can be worked out, on the safe side: taught and imported ones; one saved after any of that chat's
+/// runs in the 6 hours before had read outside content (what Save looks at), or whose run is gone; a merge of a marked
+/// skill, or whose skills can't be found; a fix or new version of a name a marked, once-accepted skill of that bot had.
+/// A skill marked wrongly only makes a run that reads it ask before sending, as after reading a page, and says "Made
+/// from outside content" on its card.
+pub(super) fn migrate_skills_outside(c: &Connection) -> Result<()> {
+    if c.prepare("SELECT 1 FROM pragma_table_info('skills') WHERE name='outside'")?.exists([])? {
+        return Ok(());
+    }
+    c.execute_batch("ALTER TABLE skills ADD COLUMN outside INTEGER NOT NULL DEFAULT 0")?;
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(i64, String, i64, String, String, String, Option<i64>)> = {
+        let mut st = c.prepare("SELECT id, scope, bot_id, lower(name), kind, replaces, run_id FROM skills ORDER BY id")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect::<Result<_, _>>()?
+    };
+    // Oldest first: what a row was made from is always older than it.
+    let mut marked = std::collections::HashMap::new();
+    for (id, scope, bot, name, kind, replaces, run) in rows {
+        let from: Vec<i64> = replaces.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        let outside = match kind.as_str() {
+            "taught" => true,
+            "library" => false,
+            "retire" => from.iter().any(|f| marked.get(f).copied().unwrap_or(false)),
+            _ => {
+                let saved = kind == "saved"
+                    && match run {
+                        Some(r) if c.prepare("SELECT 1 FROM runs WHERE id=?1")?.exists([r])? => c
+                            .prepare("SELECT 1 FROM runs x JOIN runs r ON r.id=?1 WHERE x.bot_id=r.bot_id AND x.chat_id=r.chat_id AND x.id <= r.id AND x.started_at > r.started_at - 6 * 3600 AND x.tainted=1")?
+                            .exists([r])?,
+                        _ => true,
+                    };
+                let merged = kind == "merge" && (from.is_empty() || from.iter().any(|f| marked.get(f).copied().unwrap_or(true)));
+                let version = c
+                    .prepare("SELECT 1 FROM skills WHERE id < ?1 AND scope=?2 AND outside=1 AND kind != 'retire' AND status IN ('active','removed') AND lower(name)=?3 AND (bot_id=?4 OR bot_id=0 OR ?4=0)")?
+                    .exists(params![id, scope, name, bot])?;
+                saved || merged || version
+            }
+        };
+        if outside {
+            c.execute("UPDATE skills SET outside=1 WHERE id=?1", [id])?;
+        }
+        marked.insert(id, outside);
+    }
+    Ok(())
 }
 
 /// What a fix adds that reads like more leeway: a site the skill didn't go to, or words about not asking. The gate

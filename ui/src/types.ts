@@ -23,7 +23,7 @@ export type Kind = 'convention' | 'knowledge' | 'task'
 
 export type Delivery = 'now' | 'digest' | 'log' | 'card'
 
-export type Routine = { id: number; bot_id: number; quiet: boolean; paused: boolean; chat_id: number; cron: string; prompt: string; next_fire: number; delivery: Delivery; once?: boolean; watch?: string; urgent?: string; ends?: number; followup?: boolean; goal_held?: boolean; for_goal?: boolean; only_when?: string }
+export type Routine = { id: number; bot_id: number; quiet: boolean; paused: boolean; chat_id: number; cron: string; prompt: string; next_fire: number; delivery: Delivery; once?: boolean; watch?: string; urgent?: string; ends?: number; followup?: boolean; goal_held?: boolean; for_goal?: boolean; only_when?: string; fails?: number; failing?: boolean }
 
 export type Tab = 'chat' | 'memory' | 'skills' | 'routines' | 'activity'
 
@@ -33,7 +33,7 @@ export type Run = {
   id: number; bot_id: number; chat_id: number; reply?: string | null; parent_run?: number | null; trigger: 'message' | 'project' | 'routine' | 'rehearsal' | 'tidy' | 'delegated' | 'reported' | 'import' | 'know_me' | 'check' | 'catch_up'; routine_id: number | null; provider: string; model: string | null
   status: 'running' | 'ok' | 'error' | 'missed' | 'unchanged'; error: string | null; started_at: number; server_hour?: number | null; ended_at: number | null
   tokens_in: number; tokens_out: number; cost_usd: number | null; tool_calls: number
-  delivered?: string | null; repeats?: number; cache_read?: number; cache_write?: number; estimated?: boolean
+  delivered?: string | null; repeats?: number; streak?: number; pauses?: boolean; cache_read?: number; cache_write?: number; estimated?: boolean
 }
 
 export type Approval = { id: number; bot_id: number; chat_id: number; tool: string; summary: string; created_at: number; expires_at: number; guest?: boolean; kind?: 'rule' | 'guarded' | 'guest' | 'login' | 'plan' | 'bot' | 'send' | 'takeover' | 'signin' | 'remind' | 'unasked' | 'loop' | 'sensitive' | 'drift' | 'userfile' | 'target' | 'shell'; site?: string | null; parked?: boolean; allowed_before?: number
@@ -85,6 +85,8 @@ export type Pause = { bot_id: number | null; until: number }
 export type Skill = {
   id: number; bot_id: number; name: string; description: string; body: string; run_id: number | null; status: 'proposed' | 'active'; created_at: number
   kind: 'learned' | 'patch' | 'merge' | 'retire' | 'taught' | 'saved' | 'library'; reason: string; replaces: number[]; uses: number; last_used: number | null
+  /** Its words came from outside (taught, imported, saved after a page), in this version or one it was made from. */
+  outside: boolean
 }
 
 export type LibrarySkill = { slug: string; category: string; name: string; description: string; body: string; needs: string[]; added: number[]; missing: Record<string, string[]>; schedule: { cron: string; label: string; prompt: string; quiet: boolean } | null }
