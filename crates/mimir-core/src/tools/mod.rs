@@ -47,6 +47,9 @@ pub struct ToolCtx {
     pub own_chat: bool,
     /// The bot the user is actually talking to (for delegated turns): approval cards come from it.
     pub via_bot: Option<i64>,
+    /// The comment on part of a file or card this turn answers (comment.rs), bound to its run when the run starts.
+    /// Host-side only: a CLI's tool server finds it by the run.
+    pub comment: Option<i64>,
     /// Set once this turn has read untrusted content (web pages, tool-server results); side-effect
     /// tools then need approval. Shared with a delegate, so taint flows both ways.
     tainted: Arc<AtomicBool>,
@@ -103,6 +106,7 @@ impl ToolCtx {
             depth: 0,
             own_chat: false,
             via_bot: None,
+            comment: None,
             tainted: Arc::default(),
             private: Arc::default(),
             sensitive: Arc::default(),

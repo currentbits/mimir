@@ -7,11 +7,14 @@ import { inDesktop, invoke, localInvoke, saveDownload } from './api'
 import { ComparisonTable } from './comparison'
 import { fingerprint, interactive } from './comparison.core'
 
-type Block =
+// Each block knows the source lines it came from (`at`: first and last, from 0; an item's or a row's too), marked on
+// what's rendered as data-lines, so a selection maps back to exact source (comment.tsx).
+type Lines = [number, number]
+type Block = { at: Lines } & (
   | { kind: 'p' | 'h' | 'quote'; text: string }
-  | { kind: 'ul' | 'ol'; items: { text: string; line: number }[] }
+  | { kind: 'ul' | 'ol'; items: { text: string; line: number; at: Lines }[] }
   | { kind: 'code'; text: string }
-  | { kind: 'table'; rows: string[][] }
+  | { kind: 'table'; rows: string[][]; at_rows: number[] })
 
 const BULLET = /^\s*[-*•]\s+(.*)$/
 const NUMBER = /^\s*\d+[.)]\s+(.*)$/
@@ -20,44 +23,48 @@ function blocks(md: string): Block[] {
   const lines = md.replace(/\r/g, '').split('\n')
   const out: Block[] = []
   let para: string[] = []
-  const flush = () => { if (para.length) { out.push({ kind: 'p', text: para.join('\n') }); para = [] } }
+  let from = 0
+  const flush = () => { if (para.length) { out.push({ kind: 'p', text: para.join('\n'), at: [from, from + para.length - 1] }); para = [] } }
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     if (line.trim().startsWith('```')) {
       flush()
       const code: string[] = []
+      const start = i
       while (++i < lines.length && !lines[i].trim().startsWith('```')) code.push(lines[i])
-      out.push({ kind: 'code', text: code.join('\n') })
+      out.push({ kind: 'code', text: code.join('\n'), at: [start, Math.min(i, lines.length - 1)] })
       continue
     }
     const h = line.match(/^#{1,6}\s+(.*)$/)
     const list = line.match(BULLET) ? 'ul' : line.match(NUMBER) ? 'ol' : null
-    if (h) { flush(); out.push({ kind: 'h', text: h[1] }) }
+    if (h) { flush(); out.push({ kind: 'h', text: h[1], at: [i, i] }) }
     else if (list) {
       flush()
       const re = list === 'ul' ? BULLET : NUMBER
-      const items: { text: string; line: number }[] = []
+      const items: { text: string; line: number; at: Lines }[] = []
       for (; i < lines.length; i++) {
         const m = lines[i].match(re)
-        if (m) items.push({ text: m[1], line: i })
-        else if (/^\s{2,}\S/.test(lines[i]) && items.length) items[items.length - 1].text += ' ' + lines[i].trim()
+        if (m) items.push({ text: m[1], line: i, at: [i, i] })
+        else if (/^\s{2,}\S/.test(lines[i]) && items.length) { const last = items[items.length - 1]; last.text += ' ' + lines[i].trim(); last.at[1] = i }
         else { i--; break }
       }
-      out.push({ kind: list, items })
+      out.push({ kind: list, items, at: [items[0].at[0], items[items.length - 1].at[1]] })
     }
     else if (line.trim().startsWith('|')) {
       flush()
       const rows: string[][] = []
+      const atRows: number[] = []
+      const start = i
       for (; i < lines.length && lines[i].trim().startsWith('|'); i++) {
         // The |---|---| line under the header says nothing itself.
-        if (!/^[\s|:-]+$/.test(lines[i])) rows.push(lines[i].trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim()))
+        if (!/^[\s|:-]+$/.test(lines[i])) { rows.push(lines[i].trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim())); atRows.push(i) }
       }
       i--
-      out.push({ kind: 'table', rows })
+      out.push({ kind: 'table', rows, at_rows: atRows, at: [start, i] })
     }
-    else if (/^>\s?/.test(line)) { flush(); out.push({ kind: 'quote', text: line.replace(/^>\s?/, '') }) }
+    else if (/^>\s?/.test(line)) { flush(); out.push({ kind: 'quote', text: line.replace(/^>\s?/, ''), at: [i, i] }) }
     else if (!line.trim()) flush()
-    else para.push(line)
+    else { if (!para.length) from = i; para.push(line) }
   }
   flush()
   return out
@@ -103,6 +110,7 @@ function breaks(s: string, key: number): ReactNode[] {
 }
 
 const BOX = /^\[([ xX])\]\s+(.*)$/s
+const lines = (at: Lines) => `${at[0]}-${at[1]}`
 
 // memo: a chat redraws on every poll, and its old replies haven't changed.
 // onTick: checklist items can be ticked (a pinned card), with the line's number and text as written.
@@ -119,21 +127,23 @@ export const Markdown = memo(function Markdown({ text, caret, onTick }: { text: 
     <div className="md">
       {bs.map((b, i) => {
         const end = caret && i === bs.length - 1 ? <span className="caret" /> : null
+        const at = lines(b.at)
         switch (b.kind) {
-          case 'h': return <p key={i} className="md-h">{inline(b.text)}{end}</p>
-          case 'quote': return <blockquote key={i}>{inline(b.text)}{end}</blockquote>
-          case 'code': return <pre key={i}><code>{b.text}</code>{end}</pre>
-          case 'ul': return <ul key={i} className={b.items.every(t => BOX.test(t.text)) ? 'md-checks' : undefined}>{b.items.map((t, j) => <li key={j}>{item(t)}{j === b.items.length - 1 && end}</li>)}</ul>
-          case 'ol': return <ol key={i}>{b.items.map((t, j) => <li key={j}>{item(t)}{j === b.items.length - 1 && end}</li>)}</ol>
+          case 'h': return <p key={i} className="md-h" data-lines={at}>{inline(b.text)}{end}</p>
+          case 'quote': return <blockquote key={i} data-lines={at}>{inline(b.text)}{end}</blockquote>
+          case 'code': return <pre key={i} data-lines={at}><code>{b.text}</code>{end}</pre>
+          case 'ul': return <ul key={i} className={b.items.every(t => BOX.test(t.text)) ? 'md-checks' : undefined}>{b.items.map((t, j) => <li key={j} data-lines={lines(t.at)}>{item(t)}{j === b.items.length - 1 && end}</li>)}</ul>
+          case 'ol': return <ol key={i}>{b.items.map((t, j) => <li key={j} data-lines={lines(t.at)}>{item(t)}{j === b.items.length - 1 && end}</li>)}</ol>
           // A finished table worth comparing gets sorting, a shortlist and export; one still streaming in, or a small
-          // one, stays plain. The key resets those controls whenever the table's content changes.
-          case 'table': return !end && interactive(b.rows) ? <ComparisonTable key={`${i}:${fingerprint(b.rows)}`} rows={b.rows} render={inline} /> : (
-            <div key={i} className="md-table"><table>
-              <thead><tr>{b.rows[0]?.map((c, j) => <th key={j}>{inline(c)}</th>)}</tr></thead>
-              <tbody>{b.rows.slice(1).map((r, j) => <tr key={j}>{r.map((c, k) => <td key={k}>{inline(c)}</td>)}</tr>)}</tbody>
+          // one, stays plain. The key resets those controls whenever the table's content changes. Its rows can be
+          // sorted, so only the table as a whole knows its lines.
+          case 'table': return !end && interactive(b.rows) ? <div key={`${i}:${fingerprint(b.rows)}`} data-lines={at}><ComparisonTable rows={b.rows} render={inline} /></div> : (
+            <div key={i} className="md-table" data-lines={at}><table>
+              <thead><tr data-lines={lines([b.at_rows[0], b.at_rows[0]])}>{b.rows[0]?.map((c, j) => <th key={j}>{inline(c)}</th>)}</tr></thead>
+              <tbody>{b.rows.slice(1).map((r, j) => <tr key={j} data-lines={lines([b.at_rows[j + 1], b.at_rows[j + 1]])}>{r.map((c, k) => <td key={k}>{inline(c)}</td>)}</tr>)}</tbody>
             </table>{end}</div>
           )
-          default: return <p key={i}>{inline(b.text)}{end}</p>
+          default: return <p key={i} data-lines={at}>{inline(b.text)}{end}</p>
         }
       })}
       {caret && bs.length === 0 && <span className="caret" />}
@@ -155,15 +165,14 @@ export function SentFile({ chatId, name }: { chatId: number; name: string }) {
   const [file, setFile] = useState<{ name: string; data: string } | null>(null)
   const [gone, setGone] = useState(false)
   useEffect(() => { invoke<{ name: string; data: string }>('sent_file', { chatId, name }).then(setFile, () => setGone(true)) }, [chatId, name])
-  const shown = file?.name ?? name.replace(/^sent-\d+-[0-9a-f]+-/, '')
+  const shown = file?.name ?? name.replace(/^sent--?\d+-[0-9a-f]+-/, '')
   if (file && /\.(jpe?g|png|gif|webp)$/i.test(file.name)) {
     const type = /\.png$/i.test(file.name) ? 'png' : /\.gif$/i.test(file.name) ? 'gif' : /\.webp$/i.test(file.name) ? 'webp' : 'jpeg'
     return <img className="sent-photo" src={`data:image/${type};base64,${file.data}`} alt={shown} />
   }
   const save = () => {
     if (!file) return
-    const text = new TextDecoder().decode(Uint8Array.from(atob(file.data), c => c.charCodeAt(0)))
-    saveDownload(file.name, text, 'text/plain').then(where => tell(`Saved ${file.name} to ${where}.`), e => tell(`Couldn't save it: ${e}`))
+    saveDownload(file.name, Uint8Array.from(atob(file.data), c => c.charCodeAt(0)), 'application/octet-stream').then(where => tell(`Saved ${file.name} to ${where}.`), e => tell(`Couldn't save it: ${e}`))
   }
   return <button className="btn sent-file" disabled={!file} onClick={save} title={gone ? 'This file is gone (sent files are kept 60 days)' : 'Save'}><Icon name="file" size={14} />{shown}</button>
 }

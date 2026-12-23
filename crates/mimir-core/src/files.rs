@@ -1,6 +1,7 @@
 //! A file workspace per chat, like memory (files from a private chat can't be read in a group): notes, lists, drafts
 //! and research too long for a memory. Plain text only, inside the chat's folder (no "..", no absolute paths, no
-//! symlinks), with size limits. Replacing a file keeps the previous version under .history/, so it can be undone.
+//! symlinks), with size limits. Replacing a file keeps the previous version under .history/ (the last 20), so it can
+//! be looked at and brought back (the Library, shelf.rs).
 //! A file written after reading outside content stays marked, and reading it marks the conversation again; a file
 //! Mimir didn't write (dropped into the folder by hand) counts as outside content too.
 
@@ -10,6 +11,8 @@ use std::path::{Component, Path, PathBuf};
 const MAX_FILE: usize = 1_000_000;
 const MAX_CHAT: u64 = 50_000_000;
 const HISTORY: &str = ".history";
+/// Earlier versions kept per file: the newest are never the ones that go. They count in the workspace's 50 MB.
+pub const KEEP_VERSIONS: usize = 20;
 
 /// A workspace is a chat's, or a bot's own: its working folder if the person chose one, else files/bot-<id> (for the
 /// tasks other bots hand it). A bot's has an id far below any chat's, so marks and every function here take it like a
@@ -40,10 +43,10 @@ pub fn root(db: &crate::db::Db, ws: i64) -> PathBuf {
 }
 
 /// Earlier versions of rewritten files: in the workspace, except for a folder of the person's (kept out of it, in
-/// Mimir's data).
+/// Mimir's data, for that folder: another one the bot gets later never shows them, and coming back finds them).
 fn history(db: &crate::db::Db, ws: i64) -> PathBuf {
     match (workdir(db, ws), ws_bot(ws)) {
-        (Some(_), Some(bot)) => db.dir().join("files").join(format!("bot-{bot}-history")),
+        (Some(dir), Some(bot)) => chosen_history(db, bot, &dir.to_string_lossy()),
         _ => root(db, ws).join(HISTORY),
     }
 }
@@ -89,6 +92,26 @@ pub fn check_workdir(db: &crate::db::Db, dir: &str) -> Result<String> {
     Ok(real.display().to_string())
 }
 
+/// A chosen folder's short name in Mimir's data (the same whatever the case where the file system says so).
+pub(crate) fn folder_tag(dir: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(fold(dir.trim()).as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+fn chosen_history(db: &crate::db::Db, bot: i64, dir: &str) -> PathBuf {
+    db.dir().join("files").join(format!("bot-{bot}-history-{}", folder_tag(dir)))
+}
+
+/// An older Mimir kept one history per bot, whatever folder it worked in: it becomes that of the folder it has now.
+pub(crate) fn adopt_history(db: &crate::db::Db) {
+    for b in db.bots().unwrap_or_default().iter().filter(|b| !b.workdir.trim().is_empty()) {
+        let (old, new) = (db.dir().join("files").join(format!("bot-{}-history", b.id)), chosen_history(db, b.id, &b.workdir));
+        if old.is_dir() && new.symlink_metadata().is_err() {
+            let _ = std::fs::rename(old, new);
+        }
+    }
+}
+
 /// Copy what a bot's workspaces hold (its own, and the app chat's) into its new working folder, keeping anything
 /// already there. Returns how many files were copied.
 pub fn copy_into_workdir(db: &crate::db::Db, bot: i64, dir: &Path) -> Result<usize> {
@@ -101,6 +124,8 @@ pub fn copy_into_workdir(db: &crate::db::Db, bot: i64, dir: &Path) -> Result<usi
             }
             std::fs::create_dir_all(to.parent().context("no folder")?)?;
             std::fs::copy(from.join(&rel), &to)?;
+            // Mimir put it there (so the Library shows it); a copy counts as outside content, as any file it didn't write.
+            db.file_mark(bot_ws(bot), &key(&rel), true, mtime(&to))?;
             n += 1;
         }
     }
@@ -136,7 +161,7 @@ pub fn reveal(dir: &Path) -> Result<()> {
 
 /// A file's name for its mark: the path as the file system sees it (no ./ or //), in lower case, since macOS and
 /// Windows treat Notes/A.md and notes/a.md as one file (on Linux two such files share a mark, the stricter way).
-fn key(rel: &str) -> String {
+pub(crate) fn key(rel: &str) -> String {
     Path::new(rel.trim())
         .components()
         .filter_map(|c| match c {
@@ -154,9 +179,17 @@ fn mtime(p: &Path) -> i64 {
 
 /// The file a relative path names inside `root`, or why it can't be used.
 fn resolve(root: &Path, rel: &str) -> Result<PathBuf> {
+    resolve_to(root, rel, PATH_MAX)
+}
+
+/// A workspace path's length in bytes, and what a version's name adds to it (`@<milliseconds>-c`).
+const PATH_MAX: usize = 200;
+const VERSION_MAX: usize = 24;
+
+fn resolve_to(root: &Path, rel: &str, max: usize) -> Result<PathBuf> {
     let rel = rel.trim().trim_start_matches("./");
     let p = Path::new(rel);
-    if rel.is_empty() || rel.len() > 200 || p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
+    if rel.is_empty() || rel.len() > max || p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
         bail!("use a path inside the workspace, like notes/trip.md");
     }
     if p.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
@@ -415,16 +448,16 @@ pub fn read(db: &crate::db::Db, chat: i64, rel: &str) -> Result<(String, bool)> 
         bail!("{rel} is over 1 MB; too big to read here");
     }
     let text = String::from_utf8(std::fs::read(&path)?).map_err(|_| anyhow::anyhow!("{rel} isn't a text file"))?;
-    // Outside content unless Mimir wrote it from a clean conversation and nothing has changed it since.
-    let outside = match db.file_tainted(chat, &key(rel))? {
-        Some((tainted, at)) => tainted || at != mtime(&path),
-        None => true,
-    };
-    Ok((text, outside))
+    Ok((text, outside(db, chat, rel, &path)?))
 }
 
 /// Write a file: create, replace (the old version kept under .history/) or append. Returns what was done.
 pub fn write(db: &crate::db::Db, chat: i64, rel: &str, content: &str, mode: &str, tainted: bool) -> Result<String> {
+    Ok(put(db, chat, rel, content, mode, tainted)?.0)
+}
+
+/// `write`, and the earlier version it kept when it replaced the file.
+fn put(db: &crate::db::Db, chat: i64, rel: &str, content: &str, mode: &str, tainted: bool) -> Result<(String, Option<String>)> {
     let root = root(db, chat);
     let path = resolve(&root, rel)?;
     let exists = path.is_file();
@@ -437,6 +470,7 @@ pub fn write(db: &crate::db::Db, chat: i64, rel: &str, content: &str, mode: &str
         bail!("this chat's workspace is full (50 MB); remove some files first");
     }
     std::fs::create_dir_all(path.parent().context("no folder")?)?;
+    let mut kept = None;
     let done = match (mode, exists) {
         ("create", true) => bail!("{rel} already exists; replace it, append to it, or pick another name"),
         ("append", true) => {
@@ -445,9 +479,7 @@ pub fn write(db: &crate::db::Db, chat: i64, rel: &str, content: &str, mode: &str
             "appended to"
         }
         ("replace", true) => {
-            let keep = history(db, chat).join(format!("{}.{}", rel.replace('/', "__"), crate::db::now()));
-            std::fs::create_dir_all(keep.parent().context("no folder")?)?;
-            std::fs::copy(&path, &keep)?;
+            kept = Some(keep_version(db, chat, rel, &path)?);
             std::fs::write(&path, content)?;
             "replaced (the previous version is kept)"
         }
@@ -460,16 +492,262 @@ pub fn write(db: &crate::db::Db, chat: i64, rel: &str, content: &str, mode: &str
     // Once marked, a file stays marked: appending clean text doesn't make outside content clean.
     let was = db.file_tainted(chat, &key(rel))?.map(|(t, _)| t).unwrap_or(exists);
     db.file_mark(chat, &key(rel), tainted || (mode == "append" && was), mtime(&path))?;
-    Ok(format!("{done} {rel}"))
+    Ok((format!("{done} {rel}"), kept))
 }
 
+/// Delete a file, and its earlier versions with it (nothing else can reach them once it's gone).
 pub fn delete(db: &crate::db::Db, chat: i64, rel: &str) -> Result<()> {
     let path = resolve(&root(db, chat), rel)?;
     if !path.is_file() {
         bail!("no file {rel}");
     }
+    let old = versions(db, chat, rel)?;
     std::fs::remove_file(&path)?;
+    for v in old {
+        let _ = std::fs::remove_file(version_path(db, chat, rel, &v.id)?);
+    }
+    db.c().execute("DELETE FROM kept WHERE ws=?1 AND lower(path)=lower(?2)", rusqlite::params![chat, norm(rel)])?;
+    crate::comment::forget(db, |c| matches!(&c.item, crate::comment::Item::File { ws, path } if *ws == chat && key(path) == key(rel)))?;
     db.file_forget(chat, &key(rel))
+}
+
+/// Whether a file counts as outside content now: unless Mimir wrote it from a clean conversation and nothing has
+/// changed it since.
+pub fn outside(db: &crate::db::Db, chat: i64, rel: &str, path: &Path) -> Result<bool> {
+    Ok(match db.file_tainted(chat, &key(rel))? {
+        Some((tainted, at)) => tainted || at != mtime(path),
+        None => true,
+    })
+}
+
+/// An earlier version of a file. `id` names it among that file's versions only: `<milliseconds>-c` (clean) or
+/// `-o` (outside content), or `L<seconds>` for one kept by an older Mimir (whose mark wasn't kept: outside content).
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct Version {
+    pub id: String,
+    /// When it was put aside (replaced), in seconds.
+    pub at: i64,
+    pub outside: bool,
+    pub size: u64,
+}
+
+/// Versions are kept as <history>/v/<the file's path>@<id>: the path as it is, so two files can never share a name
+/// (an older Mimir flattened "a/b.md" to "a__b.md", the same as a file called that). Everything after the last "@" is
+/// the id, so a file named "x@1-c" has versions "x@1-c@<id>", never taken for x's.
+const VERSIONS: &str = "v";
+
+/// macOS and Windows see Notes/A.md and notes/a.md as one file.
+fn fold(s: &str) -> String {
+    if cfg!(any(target_os = "macos", windows)) { s.to_lowercase() } else { s.to_string() }
+}
+
+/// A path as the file system sees it: no ./ or //.
+fn norm(rel: &str) -> String {
+    Path::new(rel.trim()).components().filter_map(|c| match c {
+        Component::Normal(n) => Some(n.to_string_lossy().to_string()),
+        _ => None,
+    }).collect::<Vec<_>>().join("/")
+}
+
+/// An older Mimir's name for a file's versions.
+fn legacy(rel: &str) -> String {
+    norm(rel).replace('/', "__")
+}
+
+/// Every file's versions in a workspace's history, by file (folded path); older Mimir's by their flattened name.
+#[derive(Default)]
+pub struct History {
+    new: std::collections::HashMap<String, Vec<Version>>,
+    old: std::collections::HashMap<String, Vec<Version>>,
+}
+
+/// The history folder, if it's there and no link (a link could point anywhere).
+fn history_dir(db: &crate::db::Db, ws: i64) -> Option<PathBuf> {
+    let h = history(db, ws);
+    (h.symlink_metadata().is_ok_and(|m| m.is_dir())).then_some(h)
+}
+
+pub fn history_of(db: &crate::db::Db, ws: i64) -> History {
+    let mut out = History::default();
+    let Some(h) = history_dir(db, ws) else { return out };
+    let size = |p: &Path| std::fs::symlink_metadata(p).map_or(0, |m| m.len());
+    for e in std::fs::read_dir(&h).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if let Some((base, secs)) = name.rsplit_once('.').filter(|(_, d)| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+            && e.file_type().is_ok_and(|t| t.is_file())
+            && let Ok(secs) = secs.parse::<i64>()
+        {
+            out.old.entry(fold(base)).or_default().push(Version { id: format!("L{secs}"), at: secs, outside: true, size: size(&e.path()) });
+        }
+    }
+    fn walk(dir: &Path, at: &str, out: &mut History) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let (name, Ok(t)) = (e.file_name().to_string_lossy().to_string(), e.file_type()) else { continue };
+            let rel = if at.is_empty() { name.clone() } else { format!("{at}/{name}") };
+            if t.is_dir() {
+                walk(&e.path(), &rel, out);
+            } else if t.is_file()
+                && let Some((base, id)) = rel.rsplit_once('@')
+                && let Some((ms, mark)) = id.split_once('-')
+                && (mark == "c" || mark == "o")
+                && let Ok(ms) = ms.parse::<i64>()
+            {
+                let size = e.metadata().map_or(0, |m| m.len());
+                out.new.entry(fold(base)).or_default().push(Version { id: id.to_string(), at: ms / 1000, outside: mark == "o", size });
+            }
+        }
+    }
+    if !h.join(VERSIONS).symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        walk(&h.join(VERSIONS), "", &mut out);
+    }
+    out
+}
+
+impl History {
+    /// A file's versions, newest first. `known` is every file in the workspace: an older Mimir's version is shown only
+    /// when no other file there has the same flattened name (it can't be told whose it was).
+    pub fn of(&self, rel: &str, known: &[String]) -> Vec<Version> {
+        let mut v = self.new.get(&fold(&norm(rel))).cloned().unwrap_or_default();
+        let flat = fold(&legacy(rel));
+        if let Some(old) = self.old.get(&flat)
+            && !known.iter().any(|k| fold(&norm(k)) != fold(&norm(rel)) && legacy(k).to_lowercase() == flat.to_lowercase())
+        {
+            v.extend(old.iter().cloned());
+        }
+        let order = |x: &Version| x.id.strip_prefix('L').map_or_else(|| x.id.split('-').next().and_then(|m| m.parse().ok()).unwrap_or(0), |s| s.parse::<i64>().unwrap_or(0) * 1000);
+        v.sort_by_key(|x| std::cmp::Reverse(order(x)));
+        v
+    }
+}
+
+/// The files of a workspace an older Mimir's version could belong to: what's in it now (for a folder the person chose,
+/// what Mimir wrote there).
+fn known(db: &crate::db::Db, ws: i64) -> Vec<String> {
+    if is_users(db, ws) { marked(db, ws).into_iter().map(|(rel, ..)| rel).collect() } else { list_in(&root(db, ws), "", 5000).unwrap_or_default().into_iter().map(|(r, _)| r).collect() }
+}
+
+/// A file's earlier versions, newest first.
+pub fn versions(db: &crate::db::Db, ws: i64, rel: &str) -> Result<Vec<Version>> {
+    resolve(&root(db, ws), rel)?;
+    Ok(history_of(db, ws).of(rel, &known(db, ws)))
+}
+
+/// Where one of a file's versions is, from its id (never a path a caller gave).
+fn version_path(db: &crate::db::Db, ws: i64, rel: &str, id: &str) -> Result<PathBuf> {
+    let h = history(db, ws);
+    let ok = match id.strip_prefix('L') {
+        Some(secs) => !secs.is_empty() && secs.chars().all(|c| c.is_ascii_digit()),
+        None => id.split_once('-').is_some_and(|(ms, m)| !ms.is_empty() && ms.chars().all(|c| c.is_ascii_digit()) && (m == "c" || m == "o")),
+    };
+    if !ok {
+        bail!("no such version");
+    }
+    Ok(match id.strip_prefix('L') {
+        Some(secs) => h.join(format!("{}.{secs}", legacy(rel))),
+        None => resolve_to(&h.join(VERSIONS), &format!("{}@{id}", norm(rel)), PATH_MAX + VERSION_MAX)?,
+    })
+}
+
+/// A version's text, and whether it's outside content. Only one listed for this file.
+pub fn version_text(db: &crate::db::Db, ws: i64, rel: &str, id: &str) -> Result<(String, bool)> {
+    let v = versions(db, ws, rel)?.into_iter().find(|v| v.id == id).context("that version is gone")?;
+    let bytes = std::fs::read(version_path(db, ws, rel, id)?)?;
+    Ok((String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("that version isn't text"))?, v.outside))
+}
+
+/// Put the file's current text aside as its newest earlier version, with its mark; keeps the last KEEP_VERSIONS.
+/// Returns the version's id. Several in one second (or millisecond) each get their own, in order.
+fn keep_version(db: &crate::db::Db, ws: i64, rel: &str, path: &Path) -> Result<String> {
+    let mark = if outside(db, ws, rel, path)? { "o" } else { "c" };
+    let dir = history(db, ws).join(VERSIONS);
+    if [history(db, ws), dir.clone()].iter().any(|d| d.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())) {
+        bail!("the workspace's history folder is a link; not writing through it");
+    }
+    let mut ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    // Never before the newest one already kept (a clock set back), so the newest is always the last put aside.
+    if let Some(last) = history_of(db, ws).new.get(&fold(&norm(rel))).and_then(|v| v.iter().filter_map(|x| x.id.split('-').next()?.parse::<i64>().ok()).max()) {
+        ms = ms.max(last + 1);
+    }
+    let base = norm(rel);
+    let free = |ms: i64| ["c", "o"].iter().all(|m| dir.join(format!("{base}@{ms}-{m}")).symlink_metadata().is_err());
+    while !free(ms) {
+        ms += 1;
+    }
+    let id = format!("{ms}-{mark}");
+    let to = resolve_to(&dir, &format!("{base}@{id}"), PATH_MAX + VERSION_MAX)?;
+    std::fs::create_dir_all(to.parent().context("no folder")?)?;
+    std::fs::copy(path, &to)?;
+    for v in versions(db, ws, rel)?.into_iter().skip(KEEP_VERSIONS) {
+        let _ = std::fs::remove_file(version_path(db, ws, rel, &v.id)?);
+    }
+    Ok(id)
+}
+
+/// Bring an earlier version back as the newest: the current text is kept as a version first (so this can be undone
+/// by bringing that one back), and the file takes the version's mark. Returns the id of the version it replaced.
+pub fn restore(db: &crate::db::Db, ws: i64, rel: &str, id: &str) -> Result<String> {
+    let (text, outside) = version_text(db, ws, rel, id)?;
+    if !resolve(&root(db, ws), rel)?.is_file() {
+        bail!("no file {rel}");
+    }
+    put(db, ws, rel, &text, "replace", outside)?.1.context("nothing was replaced")
+}
+
+/// What the Library shows of a workspace: (path, outside content, when changed in seconds, size, Mimir wrote it). In a
+/// folder the person chose, only what Mimir wrote there.
+pub fn library(db: &crate::db::Db, ws: i64) -> Vec<(String, bool, i64, u64, bool)> {
+    if is_users(db, ws) {
+        return marked(db, ws).into_iter().map(|(r, o, at, n)| (r, o, at, n, true)).collect();
+    }
+    let root = root(db, ws);
+    list_in(&root, "", 5000)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(rel, n)| {
+            let p = root.join(&rel);
+            let mark = db.file_tainted(ws, &key(&rel)).ok().flatten();
+            let outside = mark.is_none_or(|(t, at)| t || at != mtime(&p));
+            (rel, outside, mtime(&p) / 1000, n, mark.is_some())
+        })
+        .collect()
+}
+
+/// The files Mimir wrote in a workspace (marked), as they're named on disk, with (outside content, when changed in
+/// seconds, size). For a folder the person chose, which may hold thousands of their own.
+pub fn marked(db: &crate::db::Db, ws: i64) -> Vec<(String, bool, i64, u64)> {
+    let root = root(db, ws);
+    let keys: Vec<(String, bool, i64)> = {
+        let c = db.c();
+        let Ok(mut st) = c.prepare("SELECT path, tainted, mtime FROM files WHERE chat_id=?1") else { return vec![] };
+        st.query_map([ws], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|v| v.flatten().collect()).unwrap_or_default()
+    };
+    let mut out = vec![];
+    // Each folder's names, read once: macOS and Windows find a file under any spelling, so only the listing has its own.
+    let mut names: std::collections::HashMap<PathBuf, Vec<String>> = Default::default();
+    for (key, tainted, at) in keys {
+        // The mark's name is in lower case: the file as the disk has it, one folder at a time.
+        let mut real = vec![];
+        let mut dir = root.clone();
+        for part in key.split('/') {
+            let here = names
+                .entry(dir.clone())
+                .or_insert_with(|| std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect());
+            let hit = here.iter().find(|n| *n == part).or_else(|| here.iter().find(|n| n.to_lowercase() == part)).cloned();
+            let Some(hit) = hit else { break };
+            dir.push(&hit);
+            real.push(hit);
+        }
+        if real.len() != key.split('/').count() {
+            continue;
+        }
+        let rel = real.join("/");
+        let Ok(path) = resolve(&root, &rel) else { continue };
+        let Ok(m) = std::fs::metadata(&path) else { continue };
+        if m.is_file() {
+            out.push((rel, tainted || at != mtime(&path), mtime(&path) / 1000, m.len()));
+        }
+    }
+    out
 }
 
 /// A file a bot sends to its chat: saved under <home>/media (pruned with the photos after 60 days) as

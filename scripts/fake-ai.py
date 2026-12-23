@@ -14,6 +14,10 @@ replies "DONE <tool>: <the tool's result>":
     SEND FILE → send_file(notes/trip.md)    CARD → card_write(Shopping: oat milk, eggs)
     SHOW CARD → demo__show(Cape Town), the interactive card of scripts/fake-mcp-app.py
 
+A comment on part of a file or card (the app's "Ask for a change") looks at the person's words under the quoted part:
+SHORTER changes just that part (file_write mode part, or card_write part), keeping its first line with " (shorter)";
+EVERYTHING rewrites the whole file or card instead, which Mimir refuses. Anything else there is answered "OK".
+
 A routine asked to say URGENT when the person's rule holds, about something DELAYED, says so.
 Anything else gets "OK: <your message>". A message with SLOW in it is answered after 3 seconds (any bot), for
 switching away mid-reply; "SLOW <n>" waits n seconds. "LONG <n>" answers with about n characters in paragraphs
@@ -50,6 +54,21 @@ SCRIPT = [
     ("CARD", "card_write", lambda m: {"title": "Shopping", "body": "- [ ] oat milk\n- [ ] eggs"}),
     ("FILE", "file_write", lambda m: {"path": "notes/trip.md", "content": "- passport\n", "mode": "create"}),
 ]
+
+
+def comment_call(msg):
+    """The tool call for a comment on part of a file or card, or None (see the header)."""
+    m = re.search(r"<about_part>\n\[About this part of (.+?), which the person selected[^\n]*\n(?:<document[^\n]*\n)?([\s\S]*?)\n(?:</document>\n)?\[Change only[^\n]*\n</about_part>\n([\s\S]*)", msg)
+    if not m:
+        return None
+    name, part, words = m[1], m[2], m[3]
+    card = re.match(r"the card \u201c(.*)\u201d$", name)
+    if "SHORTER" in words:
+        new = part.split("\n")[0] + " (shorter)"
+        return ("card_write", {"title": card[1], "body": new, "part": True}) if card else ("file_write", {"path": name, "content": new, "mode": "part"})
+    if "EVERYTHING" in words:
+        return ("card_write", {"title": card[1], "body": "- [ ] everything rewritten"}) if card else ("file_write", {"path": name, "content": "Everything rewritten.\n", "mode": "replace"})
+    return None
 
 
 def text_of(c):
@@ -116,6 +135,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply({"role": "assistant", "content": f"DONE {name}: {text_of(last.get('content'))[:300]}"})
         if "DELAYED" in last_user and "own rule holds now" in last_user:
             return self.reply({"role": "assistant", "content": "URGENT\nYour flight is DELAYED by 3 hours."})
+        if call := comment_call(last_user):
+            return self.reply({"role": "assistant", "content": None, "tool_calls": [{"id": "call1", "type": "function", "function": {"name": call[0], "arguments": json.dumps(call[1])}}]})
         for word, tool, args in SCRIPT:
             if word in last_user:
                 return self.reply({"role": "assistant", "content": None, "tool_calls": [

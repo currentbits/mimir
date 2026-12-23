@@ -3230,6 +3230,7 @@ version = "0.8.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "base64 0.22.1",
  "cpal",
  "dirs 6.0.0",
  "keyring",

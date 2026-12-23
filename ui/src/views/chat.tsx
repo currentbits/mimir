@@ -15,6 +15,7 @@ import { useLoad, Bots, skillSlug, when, INCOGNITO, LOCAL, CHANNEL } from '../sh
 import type { Approval, Kind, Run, Skill, Routine, Chat, Bot, Busy } from '../types'
 import { openTask, ownChat, SaveTask, saveDraft, titleOf, type TaskDraft } from './capture'
 import { TaskChats, type Task } from '../work'
+import type { ItemRef } from '../items'
 
 type Action = { tool: string; summary: string; decision: string; ok: boolean; result?: string }
 
@@ -156,6 +157,9 @@ function Said({ text }: { text: string }) {
   // A reply to one of the bot's messages (Telegram's swipe-to-reply): the quote above what they wrote.
   const re = text.match(/^<replying_to_your_message>([\s\S]*?)<\/replying_to_your_message>\n/)
   if (re) return <><span className="msg-quote">{re[1]}</span><Said text={text.slice(re[0].length)} /></>
+  // A comment on part of a file or card (comment.rs): what it's about, the part, then what you asked.
+  const about = text.match(/^<about_part>\n\[About this part of (.+?), which the person selected[^\n]*\n(?:<document name="[^"\n]*">\n)?([\s\S]*?)\n(?:<\/document>\n)?\[Change only this part[^\n]*\n<\/about_part>\n/)
+  if (about) return <><span className="msg-quote">About {about[1]}: “{about[2].length > 300 ? about[2].slice(0, 300) + '…' : about[2]}”</span>{text.slice(about[0].length)}</>
   const doc = text.match(/^([\s\S]*?)\n\n\[Attached: (.+?)(?:\. Its text follows|, a scanned document:)/)
   if (!doc) return <>{text}</>
   return <>{doc[1] !== '(I sent you a file.)' && <>{doc[1]}<br /></>}<span className="msg-file"><Icon name="file" size={13} />{doc[2]}</span></>
@@ -314,9 +318,11 @@ export function Menu({ at, name, items, onClose }: { at: { x: number; y: number 
   )
 }
 
-export function ChatView({ chat, message, bots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top, asks = [], onDecided }: {
+export function ChatView({ chat, message, prefill, bots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top, asks = [], onDecided, openLibrary }: {
   chat: Chat; bots: Bot[]; onTurn: () => void; incognito?: boolean; setIncognito?: (on: boolean) => void; openBot?: (id: number) => void
   message?: { ref: number; ts?: number; n: number }
+  // Text to put in the message box (⌘K's "ask <bot> …"), unless something is typed there already; never sent by itself.
+  prefill?: { text: string; done: () => void }
   // The floating header's content (who you're talking to, the chat's sections); the chat adds its search to it.
   top?: ReactNode
   openSettings?: (find: string) => void
@@ -330,6 +336,8 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
   busy?: Busy[]
   // This conversation's live requests, shown at the end of its thread; onDecided reloads them.
   asks?: Approval[]; onDecided?: () => void
+  // Open the Library at an item (a reply you kept).
+  openLibrary?: (item: ItemRef) => void
 }) {
   const [own, setOwn] = useState<number>(bots[0]?.id ?? 1)
   // A bot that was deleted falls back to the first one.
@@ -344,6 +352,7 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
   const cid = incognito ? INCOGNITO : chat.chat_id
   const botOf = useContext(Bots)
   const [text, setText] = useState('')
+  useEffect(() => { if (prefill) { setText(t => t.trim() ? t : prefill.text); prefill.done() } }, [prefill])
   const setBotId = (id: number) => { setOwn(id); onBot?.(id) }
   const [pending, setPending] = useState<string | null>(null)
   // The bot your message went to: the reply streams from it even if the picker moves on.
@@ -636,6 +645,14 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
   }
   const branchable = (m: Message) => m.role === 'assistant' && local && !incognito && !working && (!only || m.bot_id === botId)
   const note = (t: string, ms = 1800) => { setFresh(t); setTimeout(() => setFresh(f => (f === t ? null : f)), ms) }
+  // A reply kept in the Library: a file in the workspace its bot uses here. Kept already, it opens.
+  const [kept, setKept] = useState<{ item: ItemRef; path: string } | null>(null)
+  const keepable = (m: Message) => !incognito && !!openLibrary && m.id > 0 && !chat.guest && chat.channel !== 'api'
+  const keepReply = (m: Message) => invoke<{ item: ItemRef; path: string; existed: boolean }>('shelf_keep', { chatId: chat.chat_id, messageId: m.id }).then(k => {
+    if (k.existed) return openLibrary?.(k.item)
+    setKept(k)
+    setTimeout(() => setKept(x => (x === k ? null : x)), 10000)
+  }, e => tell(`Couldn't keep it: ${e}`))
   const openMenu = (x: number, y: number, m: Message, text: string, task: TaskDraft | null, from?: HTMLElement) => {
     setSelecting(null)
     setMsgMenu({ x, y, from, name: m.role === 'user' ? 'Your message' : `${botOf(m.bot_id).name}'s reply`, items: menuItems(m, text, task, from) })
@@ -689,6 +706,7 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
       ...(done ? [['check', 'Open task', close(() => openTask(done.id))] as MenuItem]
         : task ? [['plus', 'Save as task', close(() => saveDraft(task).then(t => { setSaved(s => ({ ...s, [m.id]: t })); note('Saved as a task.') }, e => tell(`Couldn't save it as a task: ${e}`)))] as MenuItem] : []),
       ...(branchable(m) ? [['branch', 'Branch from here', close(() => branchFrom(m))] as MenuItem] : []),
+      ...(m.role === 'assistant' && keepable(m) ? [['archive', 'Keep in Library', close(() => keepReply(m))] as MenuItem] : []),
       ['pencil', 'Select text', close(() => selectText(m.id))],
     ]
   }
@@ -743,6 +761,7 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
                 {branchable(m) && <button type="button" className="msg-copy" onClick={() => branchFrom(m)} aria-label="Branch from here" title="Branch from here: a new conversation that picks up from this message"><Icon name="branch" size={13} /></button>}
                 {capture(task)}
                 <CopyButton text={text} />
+                {keepable(m) && <button type="button" className="msg-copy" onClick={() => void keepReply(m)} aria-label="Keep in Library" title="Keep in Library: save this reply as a file"><Icon name="archive" size={13} /></button>}
                 {more(text, task)}
               </span>
             </div>
@@ -882,6 +901,8 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
             )
           })()}
           {fresh && <div className="guarded ok" role="status"><Icon name="check" size={14} /><span>{fresh}</span></div>}
+          {kept && <div className="guarded ok" role="status" data-testid="kept-note"><Icon name="check" size={14} /><span>Kept in the Library as {kept.path}.</span>
+            <button className="btn btn-sm btn-ghost" onClick={() => { openLibrary?.(kept.item); setKept(null) }}>Open it</button></div>}
           {local ? (
             <>
               {!incognito && doc && (

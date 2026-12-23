@@ -10,7 +10,8 @@ to the services you connected.
 | Memories, bots, chats (searchable by your bots with `chat_search`), routines, runs, approvals, meetings (transcripts, your notes, speaker names, summaries) | `~/.mimir/mimir.db` (one SQLite file; `MIMIR_HOME` moves it) |
 | Bot tokens, API keys (including Brave Search's), saved logins, tool-server tokens and sign-ins, the calendar link, the email and calendar app passwords, Google and Microsoft sign-ins | The OS keychain (macOS Keychain, Windows Credential Manager, the Linux keyring); on a server, its database; the data folder is owner-only (mode 0700) |
 | Your mailboxes' server names and addresses (not their passwords), the Outlook app's client ID | `~/.mimir/mimir.db` (settings) |
-| The chats' file workspaces (notes, lists, drafts bots keep) | `~/.mimir/files/chat-<id>/`, with earlier versions under `.history/` |
+| The chats' file workspaces (notes, lists, drafts bots keep, replies you kept) | `~/.mimir/files/chat-<id>/`, with earlier versions (the last 20 per file) under `.history/`; for a bot with a working folder of yours, its versions are in `~/.mimir/files/bot-<id>-history-<folder>/`, one per folder it had |
+| Pinned cards with their earlier versions (the last 20 per card), which replies you kept, and for a change you asked for to part of a file or card, the text from before it (30 days, for **Undo**) | `~/.mimir/mimir.db`; gone when you or a bot delete the card or the file in Mimir, or you delete the chat's history or the bot |
 | Photos you send (and a scanned PDF's pages) | `~/.mimir/media/`, deleted after 60 days (a Claude Code turn gets a private copy of its own photos only, deleted after the reply) |
 | A file's text you send (PDF, Word, Excel, text file) | In the chat's history, with your message |
 | Each bot's browser profile (its logins and cookies on sites) | `~/.mimir/browser/`; deleted with the bot |
@@ -77,7 +78,7 @@ Nothing is sent anywhere else. (The website, heymimir.app, also counts visits an
   action did, corrections, digests, decided approvals and suggestions, and the AI CLIs' own copies. Memories and
   routines stay.
 - **Deleting a bot** deletes its conversations, run log, routines, browser profile and the AI CLIs' copies; memories
-  stay (they're yours, shared by all bots).
+  stay (they're yours, shared by all bots), and so do its files and their earlier versions in `~/.mimir/files/`.
 - **Kept for six months**: the details of each action in the run log, corrections and signals. Then they're deleted.
 - **Export everything** (Settings → Your data) saves one JSON file with your memories, conversations, meetings,
   skills, routines, chats and bots (not tokens or keys).

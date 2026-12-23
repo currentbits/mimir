@@ -11,13 +11,15 @@ import { BotImport, BotPage } from './views/bot'
 import { Paused, pausedText, ChatView, Menu, pauseChoices } from './views/chat'
 import { ComputerView } from './views/computer'
 import { inboxCounts, AnnounceApprovals, ApprovalBar, InboxView, SignInForm } from './views/inbox'
+import { LibraryView } from './views/library'
 import { MeetingsView } from './views/meetings'
 import { MemoryView } from './views/memory'
 import { Onboarding } from './views/onboarding'
-import { Palette, type PaletteItem } from './palette'
+import { itemKey, itemOf, type ItemRef } from './items'
+import { FIND_KINDS, Palette, type FindGroup, type FindKind, type Hit, type PaletteCtx, type PaletteItem } from './palette'
 import { RoutinesView } from './views/routines'
 import { syncWebPush } from './views/web-push'
-import { SettingsView } from './views/settings'
+import { SETTING_WORDS, SettingsView } from './views/settings'
 import { SkillsView } from './views/skills'
 import { TasksView } from './views/tasks'
 import { TaskChats, type TaskSource } from './work'
@@ -26,7 +28,7 @@ import { NavIcon, RailResizer, RAIL_DEFAULT } from './shell'
 import { useBackStack, useStored } from './navigation'
 import './navigation.css'
 
-type View = Tab | 'tasks' | 'today' | 'settings' | 'bot' | 'inbox' | 'computer' | 'meetings' | 'more'
+type View = Tab | 'tasks' | 'today' | 'settings' | 'bot' | 'inbox' | 'computer' | 'meetings' | 'library' | 'more'
 /** The chat's own tools, which open beside it. */
 type Tool = Exclude<Tab, 'chat'>
 
@@ -103,21 +105,23 @@ const TABS: { id: Tab; label: string; icon: string; hint: string }[] = [
   { id: 'routines', label: 'Routines', icon: 'clock', hint: `Routines  ${shortcut('4')}` }, { id: 'activity', label: 'Activity', icon: 'activity', hint: `Activity  ${shortcut('5')}` },
 ]
 
-/** A link into the app: #today, #inbox, #tasks, #projects, #following (in Tasks), #approval-<id> and #run-<id> (that
- *  card in the inbox), #computer, #signin (the sign-in form), #bot-<id> (that bot's chat). */
-type Link = { view: View; focus?: string } | { signin: true } | { bot: number } | null
+/** A link into the app: #today, #inbox, #tasks, #library, #projects, #following (in Tasks), #approval-<id> and #run-<id> (that
+ *  card in the inbox), #computer, #signin (the sign-in form), #bot-<id> (that bot's chat), #chat-<id> (a chat). */
+type Link = { view: View; focus?: string } | { signin: true } | { bot: number } | { chat: number } | null
 const linkOf = (h: string): Link => {
   if (h === '#computer') return { view: 'computer' }
   if (h === '#today') return { view: 'today' }
   if (h === '#inbox') return { view: 'inbox' }
   if (h === '#tasks') return { view: 'tasks' }
+  if (h === '#library') return { view: 'library' }
   if (h === '#projects') return { view: 'tasks', focus: 'projects' }
   if (h === '#following') return { view: 'tasks', focus: 'following' }
   const card = /^#(approval|run)-(\d+)$/.exec(h)
   if (card) return { view: 'inbox', focus: `${card[1]}-${card[2]}` }
   if (h === '#signin') return { signin: true }
   const bot = /^#bot-(\d+)$/.exec(h)
-  return bot ? { bot: Number(bot[1]) } : null
+  const chat = /^#chat-(-?\d+)$/.exec(h)
+  return bot ? { bot: Number(bot[1]) } : chat ? { chat: Number(chat[1]) } : null
 }
 
 /** Where you are, for Back: what's open, which chat, who you talk to there, and the tool open beside it. */
@@ -128,7 +132,7 @@ type Spot = {
 }
 const spotKey = (s: Spot) => JSON.stringify([
   s.view, s.base, s.chatId, s.viaBot ? s.chatBot : null, s.viaBot, s.view === 'bot' ? s.botId : 0,
-  s.view === 'inbox' || s.view === 'tasks' || s.view === 'meetings' ? s.focus ?? '' : '', s.phoneList, s.pageChatId, s.panel, s.jump?.ref,
+  s.view === 'inbox' || s.view === 'tasks' || s.view === 'meetings' || s.view === 'library' ? s.focus ?? '' : '', s.phoneList, s.pageChatId, s.panel, s.jump?.ref,
 ])
 
 type Pins = { bots: number[]; chats: number[] }
@@ -165,7 +169,7 @@ function Main() {
   // sign-in form: #signin. A task a bot did in its own chat for another bot links to that bot's chat: #bot-<id>.
   // Anything else opens on Today.
   const [view, setView] = useState<View>(() => { const l = linkOf(location.hash); return l && 'view' in l ? l.view : l && 'bot' in l ? 'chat' : 'today' })
-  // A task, project list, Following (or its finished goals), meeting, or the inbox card to show ('approval-<id>', 'run-<id>').
+  // A task, project list, Following (or its finished goals), meeting, Library item (itemKey), or the inbox card to show ('approval-<id>', 'run-<id>').
   const [focus, setFocus] = useState<string | undefined>(() => { const l = linkOf(location.hash); return l && 'view' in l ? l.focus : undefined })
   // Each explicit "open the inbox" starts it afresh, even on the same card.
   const [inboxN, setInboxN] = useState(0)
@@ -193,6 +197,8 @@ function Main() {
     if (v === 'today' || v === 'chat') setBase(v)
   }
   const openTasks = (target?: number | 'projects' | 'following' | 'finished') => { go('tasks'); setFocus(target?.toString()) }
+  // An item, or only a chat's things (`chat:<id>`, from its Memory page).
+  const openLibrary = (item?: ItemRef, chat?: number) => { go('library'); setFocus(item ? itemKey(item) : chat !== undefined ? `chat:${chat}` : undefined) }
   // Following and Finished are in Tasks: older links and buttons that ask the inbox for them land there.
   const openInbox = (f?: string) => {
     if (f === 'following' || f === 'finished') return openTasks(f)
@@ -274,6 +280,7 @@ function Main() {
       if (!l) return
       if ('signin' in l) setSignIn(true)
       else if ('bot' in l) { setChatBot(l.bot); setChatId(LOCAL); setIncognito(false); setViaBot(true); go('chat') }
+      else if ('chat' in l) openChat(l.chat, 'chat')
       else if (l.view === 'inbox') openInbox(l.focus)
       else if (l.view === 'tasks') openTasks(l.focus === 'projects' || l.focus === 'following' ? l.focus : undefined)
       else go(l.view)
@@ -387,7 +394,7 @@ function Main() {
     go('memory')
     setTimeout(() => document.querySelector<HTMLInputElement>('.place .search input')?.focus(), 50)
   }
-  // ⌘K: jump to a bot, a chat or a place.
+  // ⌘K: search anything of yours, or do something.
   const [palette, setPalette] = useState(false)
   // The macOS menu bar and the tray send their commands here (same actions as the shortcuts below).
   const command = useRef<(id: string) => void>(() => {})
@@ -490,7 +497,7 @@ function Main() {
   const otherChats = list.filter(c => !pins.chats.includes(c.chat_id))
 
   const inboxOn = view === 'inbox'
-  const PAGES: Partial<Record<View, string>> = { settings: 'Settings', tasks: 'Tasks', inbox: 'Inbox', computer: 'Computer', meetings: 'Meetings', memory: 'Memory', skills: 'Skills', routines: 'Routines', activity: 'Activity', more: 'More' }
+  const PAGES: Partial<Record<View, string>> = { settings: 'Settings', tasks: 'Tasks', inbox: 'Inbox', library: 'Library', computer: 'Computer', meetings: 'Meetings', memory: 'Memory', skills: 'Skills', routines: 'Routines', activity: 'Activity', more: 'More' }
   const pageLabel = view === 'bot' ? (botId === 0 ? 'New bot' : botOf(botId).name) : PAGES[view]
   const talking = botOf(current)
   const tools = TABS.filter((t): t is typeof t & { id: Tool } => t.id !== 'chat')
@@ -508,7 +515,7 @@ function Main() {
     && a.chat_id === (incognito && chat.chat_id === LOCAL ? INCOGNITO : chat.chat_id) && (!botChat || a.bot_id === current))
   // One of the chat's tools, for a chat: beside it, or as a page (with the run or routine to show, if any).
   const sectionOf = (v: Tool, id: number, j?: Jump | null) => <>
-    {v === 'memory' && <MemoryView key={id} chatId={id} onChange={chats.reload} />}
+    {v === 'memory' && <MemoryView key={id} chatId={id} onChange={chats.reload} openLibrary={() => openLibrary(undefined, id)} />}
     {v === 'skills' && <SkillsView key={id} chatId={id} />}
     {v === 'routines' && <RoutinesView key={`routines-${id}-${j?.tab === 'routines' ? j.n : 0}`} chatId={id} bots={botList} initialRoutine={j?.tab === 'routines' ? j.ref : undefined} />}
     {v === 'activity' && <ActivityView key={`activity-${id}-${j?.tab === 'activity' ? j.n : 0}`} chatId={id} initialRun={j?.tab === 'activity' ? j.ref : undefined} />}
@@ -523,6 +530,7 @@ function Main() {
         {failures > 0 && <span className="badge danger failures" key={`f${failures}`} title={`${failures} not working`}><Icon name="alert" size={11} />{failures}</span>}
       </span> },
     { id: 'tasks', label: 'Tasks', icon: <NavIcon name="tasks" />, on: view === 'tasks', run: () => openTasks() },
+    { id: 'library', label: 'Library', icon: <Icon name="file" size={16} />, on: view === 'library', run: () => openLibrary() },
     ...tools.map(t => ({ id: t.id, label: t.label, icon: <Icon name={t.icon} size={16} />, on: view === t.id, run: () => go(t.id), hint: shortcut(String(TABS.indexOf(t) + 1)) })),
   ]
   // Over the chat, floating: who you're talking to (their page, on a click) and the chat's sections.
@@ -585,6 +593,7 @@ function Main() {
     { key: 'inbox', label: 'Inbox', sub: needs ? `${needs} waiting for you` : 'All clear', icon: <Icon name="inbox" size={15} />, hint: shortcut('0'), run: () => openInbox() },
     { key: 'projects', label: 'Projects', sub: 'Shared work and team handoffs', icon: <NavIcon name="tasks" size={15} />, run: () => openTasks('projects') },
     { key: 'tasks', label: 'Tasks', sub: 'To-dos, projects and deadlines', icon: <NavIcon name="tasks" size={15} />, run: () => openTasks() },
+    { key: 'library', label: 'Library', sub: 'Files, cards and replies you kept', icon: <Icon name="file" size={15} />, run: () => openLibrary() },
     ...tools.map(t => ({ key: t.id, label: t.label, icon: <Icon name={t.icon} size={15} />,
       sub: t.id === 'routines' ? 'Workflow templates and suggestions' : t.id === 'activity' ? 'Run history and explanations' : undefined,
       hint: shortcut(String(TABS.indexOf(t) + 1)), run: () => go(t.id) })),
@@ -596,12 +605,85 @@ function Main() {
     allPause ? { key: 'pause', label: 'Resume all bots', icon: <Icon name="play" size={15} />, run: () => setPause(null, false) }
       : { key: 'pause', label: 'Pause all bots…', icon: <Icon name="pause" size={15} />, run: () => setMenu({ x: window.innerWidth / 2 - 95, y: 140, id: null, pick: true }) },
   ]
+  // ⌘K's searches. Meetings are recorded by the desktop app, and in it they're this computer's even when it shows a
+  // server: asked here, the rest there. A browser has no Meetings to open them in.
+  const findAll = (query: string, kinds: FindKind[] = FIND_KINDS, limit?: number): Promise<FindGroup[]> => {
+    if (!inDesktop) kinds = kinds.filter(k => k !== 'meetings')
+    const ask = (k: FindKind[], local = false) => k.length ? (local ? localInvoke : invoke)<FindGroup[]>('find', { query, kinds: k, limit }) : Promise.resolve([])
+    if (!inDesktop || !remoteServer()) return ask(kinds)
+    return Promise.all([ask(kinds.filter(k => k !== 'meetings')), ask(kinds.filter(k => k === 'meetings'), true).catch(() => [])])
+      .then(([there, here]) => [...there, ...here].toSorted((a, b) => FIND_KINDS.indexOf(a.kind) - FIND_KINDS.indexOf(b.kind)))
+  }
+  // Opening a result lands on its spot: the message in its chat, the task, the memory's row, the item in the Library…
+  const openHit = (h: Hit) => {
+    const chat = h.chat_id ?? LOCAL
+    switch (h.kind) {
+      case 'message': taskSource({ kind: 'message', key: `${h.id}:${h.at}`, label: '', chat_id: chat, bot_id: h.bot_id }); break
+      case 'task': openTasks(h.id); break
+      case 'memory': openChat(chat, 'memory'); setMark(`.mem[data-entry="${h.id}"]`); break
+      case 'file': openLibrary({ kind: 'file', ws: h.ws ?? chat, path: h.path ?? '' }); break
+      case 'sent': openLibrary({ kind: 'sent', chat, name: h.path ?? '' }); break
+      case 'card': openLibrary({ kind: 'card', chat, id: h.id }); break
+      case 'meeting': go('meetings'); setFocus(String(h.id)); if (h.ts) setMark(`.tl[data-ts="${h.ts}"]`); break
+      case 'routine': openChat(chat, 'routines', h.id); break
+      case 'project': go('tasks'); setFocus(`project-${h.id}`); break
+    }
+  }
+  // A memory's row or a meeting's line to show once its page has drawn it: scrolled to and marked for a moment.
+  const [mark, setMark] = useState<string | null>(null)
+  useEffect(() => {
+    if (!mark) return
+    let tries = 0, fade = 0
+    const look = window.setInterval(() => {
+      const el = [...document.querySelectorAll<HTMLElement>(`.place ${mark}`)].at(-1)
+      if (!el && ++tries < 40) return
+      window.clearInterval(look)
+      setMark(null)
+      if (!el) return
+      // The page's own scroller only (scrollIntoView would shift the whole frame too).
+      const box = el.closest<HTMLElement>('.place-scroll')
+      const top = box ? box.scrollTop + el.getBoundingClientRect().top - box.getBoundingClientRect().top - (box.clientHeight - el.offsetHeight) / 2 : 0
+      box?.scrollTo({ top, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+      el.classList.add('found-here')
+      fade = window.setTimeout(() => { el.classList.add('fading'); window.setTimeout(() => el.classList.remove('found-here', 'fading'), 700) }, 2400)
+    }, 100)
+    return () => { window.clearInterval(look); window.clearTimeout(fade) }
+  }, [mark])
+  // "ask <bot> …": the words wait in that bot's message box, unless a draft is there already (kept, and said so).
+  const [prefill, setPrefill] = useState<{ text: string; done: () => void } | undefined>()
+  const askBot = (id: number, text: string) => {
+    const box = botChat && current === id && !incognito ? document.querySelector<HTMLTextAreaElement>('.chat-host textarea') : null
+    const draft = !!box?.value.trim()
+    talkTo(id)
+    if (!text) return
+    if (draft) void tell(`Your draft to ${botOf(id).name} is still there, so “${text}” wasn’t added. Send or clear the draft, then ask again.`)
+    else setPrefill({ text, done: () => setPrefill(undefined) })
+  }
+  const paletteCtx: PaletteCtx = {
+    bots: botList, paused: id => id === null ? !!allPause : !!ownPause(id), find: findAll, open: openHit,
+    where: h => {
+      const c = h.chat_id === undefined ? undefined : list.find(x => x.chat_id === h.chat_id)
+      return { bot: h.bot_id ? botOf(h.bot_id).name : undefined, chat: h.chat_id === undefined ? undefined : c ? chatName(c) : `Chat ${h.chat_id}` }
+    },
+    newTask: title => invoke<{ id: number }>('task_save', { task: { title } }).then(t => t.id),
+    undoTask: id => invoke('task_delete', { id }), openTask: id => openTasks(id),
+    newRoutine: () => openChat(LOCAL, 'routines'), newBot: () => openBot(0),
+    pause: id => setMenu({ x: window.innerWidth / 2 - 95, y: 140, id, pick: true }), resume: id => setPause(id, false),
+    run: h => {
+      const name = h.chat_id === undefined ? 'its chat' : paletteCtx.where(h).chat
+      void tell(`Running “${h.title}” now. The result comes to ${name}.`)
+      invoke<string>('run_routine', { chatId: h.chat_id ?? LOCAL, id: h.id })
+        .then(t => { if (t === 'Nothing needed your attention.') void tell(`“${h.title}”: nothing needed your attention.`) }, e => tell(String(e)))
+    },
+    ask: askBot, settings: SETTING_WORDS, openSettings,
+  }
   // A phone's More: everything that isn't in the tab bar.
   const more: { key: string; label: string; sub?: string; icon: ReactNode; run: () => void }[] = [
+    { key: 'library', label: 'Library', sub: 'From all your bots', icon: <Icon name="file" size={16} />, run: () => openLibrary() },
     ...tools.map(t => ({ key: t.id, label: t.label, sub: `For ${chat.chat_id === LOCAL ? LOCAL_NAME : chatName(chat)}`, icon: <Icon name={t.icon} size={16} />, run: () => go(t.id) })),
     { key: 'bots', label: 'Bots', sub: `${botList.length} ${botList.length === 1 ? 'bot' : 'bots'}`, icon: <NavIcon name="bots" />, run: () => setPhoneList(true) },
     { key: 'new', label: 'New bot', icon: <Icon name="plus" size={16} />, run: () => openBot(0) },
-    { key: 'search', label: 'Find a bot, chat or place', icon: <Icon name="search" size={16} />, run: () => setPalette(true) },
+    { key: 'search', label: 'Search or do something', icon: <Icon name="search" size={16} />, run: () => setPalette(true) },
     ...(inDesktop ? [{ key: 'meetings', label: 'Meetings', sub: recording ? 'Transcribing…' : 'Transcribe a call', icon: <Icon name="mic" size={16} />, run: () => go('meetings') }] : []),
     ...(computer.data?.enabled ? [{ key: 'computer', label: 'Computer', sub: 'Watch or take over', icon: <Icon name="laptop" size={16} />, run: () => go('computer') }] : []),
     { key: 'settings', label: 'Settings', icon: <Icon name="settings" size={16} />, run: () => go('settings') },
@@ -626,7 +708,7 @@ function Main() {
           <div className="brand" data-tauri-drag-region><img src="/logo.png" alt="" />Mimir{remoteServer() && <span className="where" title={remoteServer()!.url}>server</span>}</div>
           <span className="rail-tools">
             {nav.canBack && <button type="button" className="rail-tool rail-back" onClick={nav.back} aria-label="Back" title={`Back  ${shortcut('[')}`}><NavIcon name="back" size={16} /></button>}
-            <button type="button" className="rail-tool" onClick={() => setPalette(true)} aria-label="Find a bot, chat or place" title={`Find a bot, chat or place  ${shortcut('K')}`}><Icon name="search" size={15} /></button>
+            <button type="button" className="rail-tool rail-find" onClick={() => setPalette(true)} aria-label="Search or do something" title={`Search or do something  ${shortcut('K')}`}><Icon name="search" size={15} /></button>
             <button type="button" className="rail-tool" onClick={() => openBot(0)} aria-label="New bot" title={`New bot  ${shortcut('N')}`}><Icon name="plus" size={16} /></button>
             <button type="button" className="rail-tool rail-fold" onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? 'Show the sidebar' : 'Fold the sidebar'} aria-expanded={!collapsed}
               title={`${collapsed ? 'Show the sidebar' : 'Fold the sidebar to icons'}  ${shortcut('\\')}`}><NavIcon name="sidebar" size={16} /></button>
@@ -685,6 +767,7 @@ function Main() {
 
         {surface === 'today' && (
           <div className={'page today-page' + (pageOpen ? ' covered' : '')} key="today" inert={pageOpen}>
+            <button type="button" className="phone-find" onClick={() => setPalette(true)} aria-label="Search or do something"><Icon name="search" size={19} /></button>
             {!bots.data && bots.error ? <p role="alert" className="error">{bots.error} <button className="btn btn-sm" onClick={bots.reload}>Retry</button></p>
               : !bots.data ? <LoadingRows label="Loading your bots" />
               : <TodayView openTasks={openTasks} active={!pageOpen} inbox={inbox.data} troubled={troubled} bots={botList} inboxError={inbox.error} retryInbox={inbox.reload} chatName={chatName} openBot={openBot} openChat={openChat} openInbox={openInbox} talkTo={talkTo} />}
@@ -696,12 +779,12 @@ function Main() {
           {household ? (
             // The household is memories only: nobody chats there.
             <div className="page" key={`household-${chat.chat_id}`}>
-              <div className="col fade-in"><MemoryView key={chat.chat_id} chatId={chat.chat_id} onChange={chats.reload} /></div>
+              <div className="col fade-in"><MemoryView key={chat.chat_id} chatId={chat.chat_id} onChange={chats.reload} openLibrary={() => openLibrary(undefined, chat.chat_id)} /></div>
             </div>
           ) : (
-            <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} message={jump?.tab === 'chat' ? jump : undefined} chat={chat} bots={botList} onTurn={chats.reload}
+            <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} message={jump?.tab === 'chat' ? jump : undefined} prefill={prefill} chat={chat} bots={botList} onTurn={chats.reload}
               incognito={incognito && chat.chat_id === LOCAL} setIncognito={setIncognito} openBot={openBot} openSettings={openSettings} top={top}
-              botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} asks={asksHere} onDecided={inbox.reload} />
+              botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} asks={asksHere} onDecided={inbox.reload} openLibrary={openLibrary} />
           )}
         </div>
 
@@ -715,7 +798,7 @@ function Main() {
 
         {pageLabel && (
           // Keyed: each view starts at the top. The chat's sections share one page, with tabs to move between them.
-          <Page key={`${section ? 'section' : view}-${sectionId}-${botId}`} page={view} label={pageLabel} onClose={closePage} wide={view === 'tasks' || view === 'settings' || view === 'computer'}
+          <Page key={`${section ? 'section' : view}-${sectionId}-${botId}`} page={view} label={pageLabel} onClose={closePage} wide={view === 'tasks' || view === 'library' || view === 'settings' || view === 'computer'}
             onBack={view === 'inbox' || view === 'tasks' || view === 'more' ? undefined : pageBack}
             nav={section && sectionChat?.channel !== 'household' ? <Segmented label="Sections" value={view as Tab} onChange={v => go(v, pageChatId)} options={tools} /> : undefined}
             lead={sectionId === LOCAL ? `${LOCAL_NAME}: shared by all your bots` : sectionName}>
@@ -725,6 +808,10 @@ function Main() {
             {view === 'meetings' && <MeetingsView initialMeeting={Number(focus) || undefined} bots={botList} onSent={talkTo} />}
             {view === 'tasks' && <TasksView key={focus ?? 'all'} bots={botList} chats={list} onSource={taskSource} openChat={openChat} initialProject={focus?.startsWith('project-') ? Number(focus.slice(8)) : undefined}
               initial={focus?.startsWith('project') ? 'projects' : focus === 'following' || focus === 'finished' ? focus : Number(focus) || undefined} />}
+            {/* One view whatever is open: opening another item, or going back to the list, is a change of focus (kept for Back). */}
+            {view === 'library' && <LibraryView initial={itemOf(focus)} chat={focus?.startsWith('chat:') ? Number(focus.slice(5)) : undefined} bots={botList} openChat={openChat} talkTo={talkTo}
+              chatName={id => chatName(list.find(c => c.chat_id === id) ?? { chat_id: id, title: '', memories: 0, channel: 'local' })}
+              onFocus={f => { const p = nav.previous(); if (p && spotKey(p) === spotKey({ ...spot, focus: f })) nav.back(); else setFocus(f) }} />}
             {view === 'inbox' && <InboxView key={inboxN} focus={focus} loadError={inbox.error} data={inbox.data} troubled={troubled} reload={inbox.reload} chats={list} chatName={chatName} openBot={openBot} openChat={openChat} openSettings={() => go('settings')} />}
             {view === 'more' && (
               <div className="more-page">
@@ -788,7 +875,7 @@ function Main() {
             ownPause(id) ? ['play', `Resume ${name}`, () => setPause(id, false)] : ['pause', `Pause ${name}…`, () => setMenu({ ...menu, pick: true })],
           ]} />
         })())}
-      {palette && <Palette items={paletteItems} onClose={() => setPalette(false)} />}
+      {palette && <Palette items={paletteItems} ctx={paletteCtx} onClose={() => setPalette(false)} />}
       {importing && <BotImport text={importing.text} duplicateOf={importing.duplicateOf} onClose={() => setImporting(null)} onAdded={id => { setImporting(null); bots.reload(); statuses.reload(); openBot(id) }} />}
     </div>
     </Paused.Provider>

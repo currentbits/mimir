@@ -1112,7 +1112,8 @@ impl Host {
             // One bot keeps a memory to itself, or all bots share it again (bot_id 0).
             "memory_for_bot" => ok(self.db.set_for_bot(&scope(a)?, arg(a, "id")?, arg(a, "bot_id")?)?),
             "entries" => ok(self.db.entries(&scope(a)?)?),
-            "search" => ok(self.db.search(&scope(a)?, 0, &arg::<String>(a, "query")?, 50)?),
+            // The Memory page's search box: the person looking, which isn't recall (bots' searches still count).
+            "search" => ok(self.db.search_quiet(&scope(a)?, 0, &arg::<String>(a, "query")?, 50)?),
             "forget" => ok(self.db.forget(&scope(a)?, arg(a, "id")?)?),
             "pin" => ok(self.db.pin(&scope(a)?, arg(a, "id")?, arg(a, "pinned")?)?),
             "background" => ok(self.db.background(&scope(a)?, arg(a, "id")?, arg(a, "on")?)?),
@@ -2264,6 +2265,57 @@ impl Host {
                     Err(e) if e.is_cancelled() => bail!("stopped"),
                     Err(e) => bail!("the reply crashed: {e}"),
                 }
+            }
+            // The Library (shelf.rs): what the bots made, from every bot, with earlier versions. For the person in the app only.
+            "shelf" => ok(json!({"items": crate::shelf::list(&self.db, &self.home)?, "can_open": is_desktop()})),
+            "shelf_item" => ok(crate::shelf::open(&self.db, &self.home, &crate::shelf::Ref::from_json(&a["item"])?)?),
+            "shelf_versions" => ok(crate::shelf::versions(&self.db, &self.home, &crate::shelf::Ref::from_json(&a["item"])?)?),
+            "shelf_version" => ok(crate::shelf::version(&self.db, &self.home, &crate::shelf::Ref::from_json(&a["item"])?, &arg::<String>(a, "version")?)?),
+            "shelf_restore" => ok(crate::shelf::restore(&self.db, &self.home, &crate::shelf::Ref::from_json(&a["item"])?, &arg::<String>(a, "version")?)?),
+            "shelf_delete" => ok(crate::shelf::delete(&self.db, &self.home, &crate::shelf::Ref::from_json(&a["item"])?)?),
+            "shelf_keep" => ok(crate::shelf::keep(&self.db, arg(a, "chat_id")?, arg(a, "message_id")?)?),
+            // Comments on part of a file or card (comment.rs).
+            // Starts the item's bot on it in the item's chat, like a message from you, and answers at once: the app
+            // follows it with comment_status, also after you leave the page and come back.
+            "comment" => {
+                let (mut c, text) = crate::comment::open(
+                    &self.db,
+                    &a["item"],
+                    arg(a, "bot_id")?,
+                    arg(a, "start")?,
+                    &arg::<String>(a, "text")?,
+                    &arg::<String>(a, "version")?,
+                    &arg::<String>(a, "words")?,
+                )?;
+                if self.running.lock().unwrap().get(&(c.bot, c.chat)).is_some_and(|(h, _)| !h.is_finished()) {
+                    bail!("{} is still answering there; ask again when it's done.", self.db.bot(c.bot)?.name);
+                }
+                let provider = self.provider(c.bot)?;
+                crate::comment::begin(&self.db, &mut c)?;
+                let (db, id, bot, chat, asked) = (self.db.clone(), c.id, c.bot, c.chat, text.clone());
+                let (task, _) = crate::live::spawn_reply(boxed(move || async move {
+                    let mut ctx = ToolCtx::new(db.clone(), bot, chat);
+                    ctx.comment = Some(id);
+                    let out = turn(&provider, &ctx, Trigger::Message(&text)).await;
+                    crate::comment::finished(&db, id, out.as_ref().err());
+                    out
+                }));
+                // Stop reaches it like a reply you sent; it's left to end by itself (this answers before it does).
+                self.running.lock().unwrap().insert((bot, chat), (task.abort_handle(), asked));
+                ok(crate::comment::status(&self.db, id)?)
+            }
+            "comment_bots" => ok(crate::comment::bots(&self.db, &a["item"])?),
+            "comment_status" => ok(crate::comment::status(&self.db, arg(a, "id")?)?),
+            "comment_dismiss" => ok(crate::comment::dismiss(&self.db, arg(a, "id")?)?),
+            "comment_undo" => ok(crate::comment::undo(&self.db, arg(a, "id")?)?),
+            // Search (find anything, the ⌘K box).
+            // The person's own messages, tasks, memories, files, cards, meetings, routines and projects that match the
+            // words; `kinds` (default all) and `limit` per kind. Read only, off the async runtime (it reads files).
+            "find" => {
+                let (db, query) = (self.db.clone(), arg::<String>(a, "query")?);
+                let kinds = arg::<Option<Vec<String>>>(a, "kinds")?.unwrap_or_default();
+                let limit = arg::<Option<usize>>(a, "limit")?.unwrap_or(5);
+                ok(tokio::task::spawn_blocking(move || db.find(&query, &kinds, limit)).await??)
             }
             _ => bail!("unknown command {cmd}"),
         }

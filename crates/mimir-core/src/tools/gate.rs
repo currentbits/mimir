@@ -596,6 +596,10 @@ pub(super) fn target_rule(ctx: &ToolCtx, name: &str, args: &Value) -> Option<Tar
 
 /// Human-readable one-liner for an approval card.
 pub(super) fn describe(ctx: &ToolCtx, name: &str, args: &Value) -> String {
+    // A change to the part of a file or card the person commented on: which part, from what to what.
+    if let Some(d) = crate::comment::describe(ctx, name, args) {
+        return d;
+    }
     let id = args.get("id").and_then(Value::as_i64).unwrap_or(0);
     match name {
         "memory_forget" => {
@@ -883,6 +887,8 @@ pub(super) fn always_ask(name: &str, decision: String, why: &'static str, tainte
 }
 
 pub(super) fn precheck(ctx: &ToolCtx, name: &str, args: &Value) -> Result<()> {
+    // In a comment's run: only the selected part of its item changes (comment.rs).
+    crate::comment::precheck(ctx, name, args)?;
     let len = |k: &str| args[k].as_str().map_or(0, |s| s.chars().count());
     match name {
         "shell_run" if len("command") == 0 || describe(ctx, name, args).chars().count() > CARD_FITS => {
@@ -1455,6 +1461,7 @@ fn parked_ctx(db: &Db, a: &crate::db::Approval, who: Option<&str>, tainted: bool
 /// bot that handed the task over gone or no longer allowed to hand tasks over, and the call's own limits (the 20 emails
 /// a day among them). An ask is fine: it was just answered. Err says why it won't run.
 pub(super) fn still_allowed(ctx: &ToolCtx, a: &crate::db::Approval, args: &Value) -> Result<()> {
+    crate::comment::parked(ctx, a.id, &a.tool, args)?;
     if let Some(why) = ctx.db.approval_goal_halted(a.id)? {
         bail!("{why}, so its work waits; resume the goal and I'll ask again");
     }

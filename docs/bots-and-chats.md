@@ -20,8 +20,8 @@ belongs to: a routine that failed stays under Needs you, with when it runs again
 **Customize**.
 
 On desktop, drag the edge of the sidebar or focus it and use the arrow keys. Enter folds or expands it.
-Right-click a bot or chat to pin it. Press **Ctrl+6** for Today, **Ctrl+0** for Inbox or **Ctrl+K** to find
-a bot, chat or page. On a Mac use Command in place of Ctrl. On a phone, the bottom bar has Today, Chats,
+Right-click a bot or chat to pin it. Press **Ctrl+6** for Today, **Ctrl+0** for Inbox or **Ctrl+K** to
+[search or do something](#search-or-do-something). On a Mac use Command in place of Ctrl. On a phone, the bottom bar has Today, Chats,
 Inbox, Tasks and More. **[Tasks](tasks-and-projects.md)** collects commitments and projects. Select **Following** there to check goals and watches.
 
 Inbox, Tasks, Settings and the rest open as pages in place of the chat or Today, which stay as you left them: Back
@@ -29,6 +29,40 @@ Inbox, Tasks, Settings and the rest open as pages in place of the chat or Today,
 The icons at the top right of a chat open its **Memory**, **Skills**, **Routines** and **Activity** beside it, so you
 can keep chatting; select the same icon, **×** or Escape to close it. In a narrow window or on a phone they open as a
 page instead.
+
+### Search or do something
+
+**Ctrl+K** (**⌘K** on a Mac), or the magnifier at the top of the sidebar, opens one box that finds anything of
+yours. On a phone, the magnifier is at the top of Today and of Chats. With the box empty it lists your recent bots
+and chats and the app's places. As you type, bots, chats, places and matching settings show at once. After a short
+pause the box adds:
+
+- **Messages** in your chats, with who said it, where and when. Opening one shows it in its chat.
+- **Tasks**, open and done, by their title, notes and steps.
+- **Memories** of your chats and the household that are still current (not replaced or forgotten). Opening one
+  shows it marked in Memory. Finding a memory here doesn't count as a bot recalling it.
+- **Files**: everything in the [Library](memory.md#the-library), by name and the text of text files, and files a bot
+  sent you by name. In a folder you chose for a bot, only what Mimir wrote. Files and cards open in the Library.
+- **Cards**, **meetings** (title, notes, summary and what was said; on the desktop app these are always this
+  computer's), **routines** and **projects**.
+
+Every word you type must match, the last one by its beginning, and case and accents don't matter: "cafe bud" finds
+"Café budget". Each kind shows a few results with **Show more** under them. Use the arrow keys and Enter, and Escape
+to close; Back returns to where you were.
+
+The box also does things. Each shows what will happen, and nothing happens until you choose it:
+
+- **new task** *call the bank* adds a task, with a way to open it or undo it. **new routine** and **new bot** open
+  where you set one up.
+- **pause** *Scout*, **resume** *Scout*, **pause all** and **resume all**. Pausing asks for how long, as the
+  sidebar's menu does.
+- **run** *the morning brief* finds the routine by its words, says which bot runs it, and runs it as **Run now**
+  does. Its result comes to its chat, and anything it needs your OK for still asks.
+- **ask** *Scout what's on Friday* puts the words in Scout's message box for you to send. If you already started a
+  message to Scout, it stays and the box says so.
+
+Nothing from a guest's chat, a family group, an incognito chat, Telegram guest mode or a chat opened with a chat API
+token shows up in search: only your own chats, the household's memories, your tasks, meetings and projects.
 
 ## Bots
 
@@ -281,7 +315,9 @@ real path, so it can tell you exactly where a file is.
   resolved. The disk's root, your home folder itself, system folders and Mimir's data can't be chosen.
 - **Your files ask.** Deleting a file there, or rewriting or appending to one that's already there, asks every time (no
   Always, no plan covers it). **Writing files** sets whether a new file asks: as Permissions says, Ask, Allow or Off.
-  Earlier versions of rewritten files are kept in Mimir's data, not in your folder.
+  Earlier versions of rewritten files are kept in Mimir's data, not in your folder, and belong to that folder: choose
+  another one and it starts without them; go back and they're there again. The [Library](memory.md#the-library)
+  shows only the files Mimir wrote there.
 - **If it's gone** (moved, renamed, a drive that isn't connected), the bot gets an error saying so and tells you; it
   never writes to another folder instead. The bot's settings show the problem too.
 - **On a server or in Docker**, the folder is a path on the server (a mounted volume in Docker); the settings say which
@@ -320,6 +356,40 @@ tracker:
   their first cell, so the bot keeps those the same from one version to the next. A rewrite that only re-ticks your
   items doesn't count as a change.
 - **As of.** A routine's card says when it was true ("as of 10 min ago"), not just when it was touched.
+- **Earlier versions.** Each rewrite that changes a card keeps the version before (the last 20), to look at and bring
+  back in the [Library](memory.md#the-library), where every chat's cards are together.
+
+## Changing part of a file or card
+
+Select part of a pinned card, or of a file in the [Library](memory.md#the-library), and **Ask for a change** appears under it. Say
+what you want ("make this shorter", "add the return flight") and the bot that made it changes just that part. Your
+selection grows to the whole lines, list items or table rows it touches, marked so you see what will change. Without a
+mouse, **Ask for a change** under the card or file lets you pick a part, or all of it. A card goes to its own bot; for
+a file you pick which bot, among those that keep their files there.
+
+It's a normal request in the chat the card or file belongs to: you see it there ("About trip.md: …"), the bot's
+progress, any approval it needs (a change to a file in a folder you chose always asks, saying which part becomes
+what) and its answer. In the meantime the part is marked as being worked on, also if you leave and come back. Then the
+new version shows with the changed part marked for a moment, and **Undo** brings back exactly what was there before.
+Undo is refused if the card or file changed again since.
+
+**Only that part, whatever the bot writes.** Mimir checks every change the bot makes to that card or file during the
+request: unless everything before and after the part is exactly as it was, nothing is written and the bot is told to
+change only the part. It can't delete, rename or add to the file in that request, hand the job to another bot, run a
+command in the folder that holds it, copy another file over it, or set up a routine. If something else changes the card
+or file meanwhile (a routine, you), the bot's change isn't written and you're asked to look again.
+
+If the bot asks something back ("one line or two?") or was cut off, your next messages to it in that chat are held to
+the same part, until it's changed, you close the note above the file or card, or a day has passed since you asked. Only
+that file or card is held: routines, handing work to another bot and commands (which always ask you) go their usual
+way. If you'd rather have all of it rewritten or deleted after all, the bot says it may not and asks you to say so;
+your message after that is an ordinary one.
+
+It works in your own chats: the app's, or your own private chat on Telegram, Slack and the like (the exchange shows in
+the app's view of that chat; nothing is sent to the messaging app, since you asked in the app). Not in a guest's chat,
+a group or incognito, and not for files a bot only sent you. Text from outside (a page a bot read, a file you dropped
+in) stays marked as outside content in the request, so the bot treats it as such, and the part you quote never counts
+as your own words.
 
 ## Incognito
 

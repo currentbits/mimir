@@ -144,7 +144,7 @@ impl Db {
         let Some(q) = fts_query(query) else { return Ok(vec![]) };
         let c = self.c();
         let mut st = c.prepare(
-            "SELECT m.ts, m.bot_id, m.role, snippet(messages_fts, 0, '', '', '…', 40), (m.role = 'assistant' AND coalesce(r.tainted, 1)) OR (m.role = 'user' AND (m.content LIKE '%<document name=%' OR m.content LIKE '<replying_to_%')),
+            "SELECT m.ts, m.bot_id, m.role, snippet(messages_fts, 0, '', '', '…', 40), (m.role = 'assistant' AND coalesce(r.tainted, 1)) OR (m.role = 'user' AND (m.content LIKE '%<document name=%' OR m.content LIKE '<replying_to_%' OR m.content LIKE '<about_part>%')),
                m.role = 'user' AND m.content LIKE '[Scheduled%', m.id
              FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid LEFT JOIN runs r ON r.id = m.run_id
              WHERE messages_fts MATCH ?1 AND m.chat_id = ?2 AND (?3 IS NULL OR m.run_id IS NOT ?3) AND m.ts BETWEEN ?5 AND ?6
@@ -252,7 +252,9 @@ impl Db {
         let c = self.c();
         let mut st = c.prepare(
             "SELECT m.bot_id, m.role, m.content, m.ts, m.run_id, m.id, (SELECT routine_id FROM runs WHERE id = m.run_id AND m.role = 'assistant'),
+               -- Not a comment on part of a file or card: sent again as a plain message, it would lose its rule (comment.rs).
                (SELECT u.content FROM messages u WHERE u.id = m.id - 1 AND u.role = 'user' AND u.bot_id = m.bot_id AND m.role = 'assistant'
+                  AND u.content NOT LIKE '<about_part>%'
                   AND EXISTS(SELECT 1 FROM runs WHERE id = m.run_id AND trigger = 'message' AND error = 'interrupted'))
                FROM messages m WHERE m.chat_id=?1 AND (?3 IS NULL OR m.bot_id=?3)
                AND (?4 IS NULL OR m.id < ?4) AND m.id >= ?5 ORDER BY m.id DESC LIMIT ?2",

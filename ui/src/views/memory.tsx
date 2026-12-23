@@ -8,6 +8,7 @@ import { useLeave } from './inbox'
 import { useLoad, HOUSEHOLD, Bots } from '../shared'
 import type { Bot, Kind, Skill } from '../types'
 import { dueOf, SaveTask } from './capture'
+import { TaskChats } from '../work'
 import { AboutYou } from './about-you'
 import './memory.css'
 
@@ -154,7 +155,7 @@ const WHEN_DAYS: Record<Exclude<Filters['when'], 'any'>, number> = { week: 7, mo
 
 const ordinal = (n: number) => n === 1 ? 'first' : n === 2 ? 'second' : n === 3 ? 'third' : `#${n}`
 
-export function MemoryView({ chatId, onChange }: { chatId: number; onChange: () => void }) {
+export function MemoryView({ chatId, onChange, openLibrary }: { chatId: number; onChange: () => void; openLibrary?: () => void }) {
   const rows = useLoad(() => invoke<EntryRow[]>('entries', { chatId }), [chatId])
   // How much of the standing memory (what every reply is given) is used.
   const standing = useLoad(() => invoke<{ used: number; budget: number; count: number }>('standing_memory', { chatId }), [chatId, rows.data?.map(r => `${r.id}:${r.status}:${r.pinned}:${r.background}`).join()])
@@ -316,7 +317,7 @@ export function MemoryView({ chatId, onChange }: { chatId: number; onChange: () 
       <Suggestions chatId={chatId} entries={all} onChange={refresh} />
       <ConfirmAll chatId={chatId} entries={all} onDone={refresh} />
       <Learned chatId={chatId} entries={all} onChange={refresh} />
-      <Files chatId={chatId} />
+      <Files chatId={chatId} openLibrary={openLibrary} />
       {adding === 'one' && <div className="editor-card"><Editor submit="Save memory" onCancel={() => setAdding(null)} onSave={(kind, title, body) => act(invoke('remember', { chatId, kind, title, body, supersedes: null })).then(() => setAdding(null))} /></div>}
       {adding === 'import' && <ImportMemory chatId={chatId} onDone={() => { setAdding(null); refresh() }} />}
 
@@ -569,21 +570,30 @@ function Timeline({ chatId, entries, card }: { chatId: number; entries: EntryRow
   )
 }
 
-/** The chat's file workspace: what the bots wrote there (notes, lists, drafts), to read or delete. */
-function Files({ chatId }: { chatId: number }) {
+/** The chat's file workspace: what the bots wrote there (notes, lists, drafts). Your own chat's are in the Library (one
+ *  line here says so); a guest's or a chat API token's stay here, to read or delete. */
+function Files({ chatId, openLibrary }: { chatId: number; openLibrary?: () => void }) {
   const list = useLoad(() => invoke<{ path: string; size: number }[]>('files', { chatId }), [chatId], 15000)
   const [open, setOpen] = useState<{ path: string; text: string } | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const where = useLoad(() => invoke<{ path: string; machine: string; can_open: boolean }>('workspace', { chatId }), [chatId], 60000)
+  const chat = useContext(TaskChats).find(c => c.chat_id === chatId)
   if (!list.data?.length) return null
+  const folder = <>{where.data && <> In <code className="selectable">{where.data.path}</code> on {where.data.machine}.</>}
+    {where.data?.can_open && <> <button type="button" className="linkish" onClick={() => invoke('open_workspace', { chatId }).catch(e => setErr(String(e)))}>Open workspace folder</button></>}</>
+  if (openLibrary && (chatId === 0 || (chat && !chat.guest && chat.channel !== 'api'))) return (
+    <section aria-label="Files" className="mem-files-line">
+      <p className="hint"><Icon name="file" size={13} /> {list.data.length} {list.data.length === 1 ? 'file' : 'files'} your bots made in this chat, with their earlier versions, are in the <button type="button" className="linkish" onClick={openLibrary} data-testid="memory-files-library">Library</button>.{folder}</p>
+      {err && <p className="error">{err}</p>}
+    </section>
+  )
   const show = (path: string) => open?.path === path ? setOpen(null) : invoke<string>('file', { chatId, path }).then(text => { setErr(null); setOpen({ path, text }) }, e => setErr(String(e)))
   const remove = (path: string) => ask(`Delete ${path}?`, 'Delete', true).then(ok => { if (ok) void invoke('delete_file', { chatId, path }).then(() => { if (open?.path === path) setOpen(null); return list.reload() }, e => setErr(String(e))) })
   return (
     <section aria-label="Files">
       <div className="section-title"><h2>Files</h2><span className="count">{list.data.length}</span></div>
       <p className="hint">Your bots' workspace in this chat: notes, lists and drafts too long for a memory. A rewritten file keeps its earlier version.
-        {where.data && <> In <code className="selectable">{where.data.path}</code> on {where.data.machine}.</>}
-        {where.data?.can_open && <> <button type="button" className="linkish" onClick={() => invoke('open_workspace', { chatId }).catch(e => setErr(String(e)))}>Open workspace folder</button></>}</p>
+        {folder}</p>
       {err && <p className="error">{err}</p>}
       <div className="mem-list">{list.data.map(f => (
         <article className="mem" key={f.path}>
@@ -698,7 +708,7 @@ function MemoryCard({ r, versions, next, act, chatId, showKind, why }: { r: Entr
     : r.origin === 'bot' && !r.bot_id ? 'suggested by a bot, approved by you'
     : r.origin === 'bot' ? `learned by ${r.bot_id ? botOf(r.bot_id).name : 'a bot'}${r.source ? ` · “${r.source}”` : ''}` : r.source || 'no source'
   return (
-    <article className={'mem ' + r.status + (r.pinned ? ' pinned' : '')}>
+    <article className={'mem ' + r.status + (r.pinned ? ' pinned' : '')} data-entry={r.id}>
       {r.status !== 'active' && (
         <div className="mem-actions">
           <button className="btn btn-ghost btn-danger btn-sm" title="Delete it for good, with its earlier versions" onClick={() => {

@@ -6,6 +6,7 @@
 mod meeting;
 mod update;
 
+use base64::Engine;
 use mimir_core::db::Db;
 use mimir_core::host::{Host, LOCAL_CHAT, SecretStore};
 use mimir_core::mcp;
@@ -286,7 +287,12 @@ async fn api(app: AppHandle, host: State<'_, Host>, cmd: String, args: Value) ->
             path = dir.join(format!("{stem} ({n}){ext}"));
             n += 1;
         }
-        std::fs::write(&path, args["text"].as_str().unwrap_or("")).map_err(|e| format!("couldn't save: {e}"))?;
+        // Text as it is, or any other file's bytes as base64.
+        let bytes = match args["base64"].as_str() {
+            Some(b) => base64::engine::general_purpose::STANDARD.decode(b).map_err(|e| format!("couldn't save: {e}"))?,
+            None => args["text"].as_str().unwrap_or("").as_bytes().to_vec(),
+        };
+        std::fs::write(&path, bytes).map_err(|e| format!("couldn't save: {e}"))?;
         return Ok(json!(path.to_string_lossy()));
     }
     // Links in replies open in the user's browser, never inside the app window.

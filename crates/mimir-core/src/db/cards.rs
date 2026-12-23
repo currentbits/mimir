@@ -24,8 +24,43 @@ pub struct Card {
 /// A chat holds at most this many cards a bot made.
 pub const CARDS_PER_CHAT: i64 = 20;
 
+/// Earlier versions kept per card (the newest).
+pub const CARD_VERSIONS: i64 = 20;
+
+/// One of a card's earlier versions: the text before a bot's rewrite (or a restore) changed it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CardVersion {
+    pub id: i64,
+    pub body: String,
+    pub tainted: bool,
+    /// When this version was written.
+    pub at: i64,
+}
+
+/// Version 24: earlier versions of cards (the Library), the bot's last one carried over (whether it was clean isn't
+/// known, so it counts as outside content), gone with their card; and the replies you kept as files. A message changed
+/// after it was saved (a note added to a reply) is searched as it is now: the index follows, and is built anew once.
+pub(super) fn migrate_library(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS card_versions(id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL, body TEXT NOT NULL,
+           tainted INTEGER NOT NULL, at INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS card_versions_card ON card_versions(card_id, id);
+         CREATE TRIGGER IF NOT EXISTS card_versions_gone AFTER DELETE ON cards BEGIN DELETE FROM card_versions WHERE card_id = old.id; END;
+         INSERT INTO card_versions(card_id, body, tainted, at) SELECT id, prev, 1, prev_at FROM cards
+           WHERE prev != '' AND NOT EXISTS (SELECT 1 FROM card_versions v WHERE v.card_id = cards.id);
+         CREATE TABLE IF NOT EXISTS kept(message_id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, chat_id INTEGER NOT NULL,
+           bot_id INTEGER NOT NULL, ws INTEGER NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL);
+         CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF content ON messages BEGIN
+           INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+           INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+         END;
+         INSERT INTO messages_fts(messages_fts) VALUES('rebuild');",
+    )?;
+    Ok(())
+}
+
 /// A card's title and body, trimmed, or why not: never HTML (the app shows text, checklists, tables and links).
-fn card_check<'a>(title: &'a str, body: &'a str) -> Result<(&'a str, &'a str)> {
+pub(crate) fn card_check<'a>(title: &'a str, body: &'a str) -> Result<(&'a str, &'a str)> {
     let (title, body) = (title.trim(), body.trim());
     if title.is_empty() || title.chars().count() > 80 {
         bail!("a card needs a title of up to 80 characters");
@@ -70,7 +105,7 @@ fn ticked(line: &str) -> bool {
 
 /// The bot's new body, with the items you ticked ticked again (it may have written them out fresh, unticked).
 /// Returns the body and the ticks still on it (an item the bot took out is forgotten).
-fn keep_ticks(body: &str, ticks: &[String]) -> (String, Vec<String>) {
+pub(crate) fn keep_ticks(body: &str, ticks: &[String]) -> (String, Vec<String>) {
     let mut kept = vec![];
     let lines: Vec<String> = body
         .lines()
@@ -160,6 +195,17 @@ pub fn card_changes(prev: &str, body: &str) -> Vec<String> {
     out
 }
 
+/// Keep a card's text as its newest earlier version, and only the last CARD_VERSIONS.
+pub(crate) fn keep_card_version(c: &Connection, id: i64, body: &str, tainted: bool, at: i64) -> Result<i64> {
+    c.execute("INSERT INTO card_versions(card_id, body, tainted, at) VALUES (?1,?2,?3,?4)", params![id, body, tainted, at])?;
+    let v = c.last_insert_rowid();
+    c.execute(
+        "DELETE FROM card_versions WHERE card_id=?1 AND id NOT IN (SELECT id FROM card_versions WHERE card_id=?1 ORDER BY id DESC LIMIT ?2)",
+        params![id, CARD_VERSIONS],
+    )?;
+    Ok(v)
+}
+
 impl Db {
     fn cards_where(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<Card>> {
         let c = self.c();
@@ -220,6 +266,10 @@ impl Db {
         // A rewrite that only re-ticks (or changes nothing) keeps the comparison it had.
         let strip = |b: &str| b.lines().map(|l| if ticked(l) { toggle_box(l).unwrap_or_default() } else { l.to_string() }).collect::<Vec<_>>().join("\n");
         let moved = !old.is_empty() && strip(&old) != strip(&body);
+        if moved {
+            let was: bool = c.query_row("SELECT tainted FROM cards WHERE id=?1", [id], |r| r.get(0))?;
+            keep_card_version(&c, id, &old, was, at)?;
+        }
         c.execute(
             "UPDATE cards SET title=?2, body=?3, by_you=0, tainted=?4, updated_at=?5, ticks=?6,
                prev = CASE WHEN ?7 THEN body ELSE prev END, prev_at = CASE WHEN ?7 THEN ?8 ELSE prev_at END WHERE id=?1",
@@ -277,7 +327,47 @@ impl Db {
         self.cards_where("id=?1", [id])?.pop().context("card gone")
     }
 
+    /// A card's earlier versions, newest first.
+    pub fn card_versions(&self, chat: i64, id: i64) -> Result<Vec<CardVersion>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT v.id, v.body, v.tainted, v.at FROM card_versions v JOIN cards k ON k.id = v.card_id WHERE v.card_id=?1 AND k.chat_id=?2 ORDER BY v.id DESC",
+        )?;
+        let v = st.query_map([id, chat], |r| Ok(CardVersion { id: r.get(0)?, body: r.get(1)?, tainted: r.get(2)?, at: r.get(3)? }))?.collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// How many earlier versions each card has.
+    pub fn card_version_counts(&self) -> Result<std::collections::HashMap<i64, usize>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT card_id, count(*) FROM card_versions GROUP BY card_id")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)))?.collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// Bring an earlier version back as the newest: the text it replaces becomes a version (so this can be undone),
+    /// the card takes the version's outside-content mark, and the items you ticked stay ticked. Your change, not the
+    /// bot's. Returns the card and the id of the version it replaced.
+    pub fn card_restore(&self, chat: i64, id: i64, version: i64) -> Result<(Card, i64)> {
+        let v = self.card_versions(chat, id)?.into_iter().find(|v| v.id == version).context("that version is gone")?;
+        let c = self.c();
+        let (old, at, ticks, was): (String, i64, String, bool) =
+            c.query_row("SELECT body, updated_at, ticks, tainted FROM cards WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let (body, kept) = keep_ticks(&v.body, &serde_json::from_str::<Vec<String>>(&ticks).unwrap_or_default());
+        let replaced = keep_card_version(&c, id, &old, was, at)?;
+        c.execute(
+            "UPDATE cards SET body=?2, by_you=1, tainted=?3, updated_at=?4, ticks=?5, prev=?6, prev_at=?7 WHERE id=?1",
+            params![id, body, v.tainted, now(), serde_json::to_string(&kept)?, old, at],
+        )?;
+        drop(c);
+        Ok((self.cards_where("id=?1", [id])?.pop().context("card gone")?, replaced))
+    }
+
     pub fn card_delete(&self, chat: i64, id: i64) -> Result<bool> {
-        Ok(self.c().execute("DELETE FROM cards WHERE id=?1 AND chat_id=?2", [id, chat])? > 0)
+        let gone = self.c().execute("DELETE FROM cards WHERE id=?1 AND chat_id=?2", [id, chat])? > 0;
+        if gone {
+            crate::comment::forget(self, |c| c.item == crate::comment::Item::Card { chat, id })?;
+        }
+        Ok(gone)
     }
 }

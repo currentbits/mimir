@@ -153,6 +153,53 @@ cards = api("cards", {"chatId": 0})
 check("card_write: the card is pinned in the chat", [k["title"] for k in cards] == ["Shopping"], (r, cards))
 k = api("card_tick", {"chatId": 0, "id": cards[0]["id"], "line": 1, "text": "- [ ] eggs"})
 check("card_tick: written back as your edit", k["by_you"] and "- [x] eggs" in k["body"], k)
+
+# Asking for a change to part of a card or file: only that part changes, whatever the bot writes; Undo puts it back.
+def fingerprint(t):
+    h = 0x811c9dc5
+    for b in t.encode():
+        h = ((h ^ b) * 0x01000193) & 0xffffffff
+    return f"{len(t.encode())}-{h:08x}"
+
+
+def comment(item, body, part, words, bot=None):
+    start = len(body[:body.index(part)].encode())
+    s = api("comment", {"item": item, "botId": bot, "start": start, "text": part, "version": fingerprint(body), "words": words})
+    for _ in range(120):
+        if s["state"] not in ("working", "asking"):
+            return s
+        time.sleep(0.5)
+        s = api("comment_status", {"id": s["id"]})
+    return s
+
+
+card = {"kind": "card", "chat": 0, "id": k["id"]}
+before = k["body"]
+s = comment(card, before, "- [ ] oat milk", "rewrite EVERYTHING")
+after = api("cards", {"chatId": 0})[0]["body"]
+check("comment: a bot rewriting the whole card writes nothing", s["state"] == "unchanged" and after == before, (s, after))
+check("comment: the bot was told why", any("outside the part" in c for (c,) in q("SELECT content FROM messages WHERE role='assistant' ORDER BY id DESC LIMIT 1")))
+said = q("SELECT content FROM messages WHERE role='user' ORDER BY id DESC LIMIT 1")[0][0]
+check("comment: the request is in the chat, quoting the part", said.startswith("<about_part>") and "- [ ] oat milk" in said and said.endswith("rewrite EVERYTHING"), said)
+check("comment: what was asked is their words alone", q("SELECT asked FROM runs WHERE id=?", s["run_id"]) == [("rewrite EVERYTHING",)], q("SELECT asked FROM runs WHERE id=?", s["run_id"]))
+s = comment(card, before, "- [ ] oat milk", "make it SHORTER")
+after = api("cards", {"chatId": 0})[0]["body"]
+check("comment: only the part changed, the tick kept", s["state"] == "changed" and after == before.replace("- [ ] oat milk", "- [ ] oat milk (shorter)") and s["lines"] == [0, 0], (s, after))
+try:
+    api("comment", {"item": card, "start": 0, "text": "- [ ] oat milk", "version": fingerprint(before), "words": "again"})
+    stale = "accepted"
+except urllib.error.HTTPError as e:
+    stale = e.read().decode()
+check("comment: a selection from before the change is refused", "It changed; look again" in stale, stale)
+u = api("comment_undo", {"id": s["id"]})
+check("comment: undo brings back the card as it was", u["state"] == "undone" and api("cards", {"chatId": 0})[0]["body"] == before)
+trip = api("file", {"chatId": 0, "path": "notes/trip.md"})
+f = {"kind": "file", "ws": 0, "path": "notes/trip.md"}
+check("comment: the file's bots are offered", {"Ada", "Search"} <= {b["name"] for b in api("comment_bots", {"item": f})}, api("comment_bots", {"item": f}))
+s = comment(f, trip, trip.strip(), "SHORTER please", bot=1)
+check("comment: a file's part changes", s["state"] == "changed" and api("file", {"chatId": 0, "path": "notes/trip.md"}) == trip.replace("- passport", "- passport (shorter)"), s)
+api("comment_undo", {"id": s["id"]})
+check("comment: and is undone", api("file", {"chatId": 0, "path": "notes/trip.md"}) == trip)
 rt = api("add_routine", {"chatId": 0, "botId": 1, "cron": "0 9 * * *", "prompt": "list bills due"})
 api("set_delivery", {"chatId": 0, "id": rt["id"], "delivery": "card"})
 before = len(api("messages", {"chatId": 0, "botId": 1}))
@@ -170,6 +217,36 @@ check("card lane: the run says where it went", q("SELECT delivered FROM runs WHE
       q("SELECT delivered FROM runs WHERE routine_id=?", rt["id"]))
 api("delete_routine", {"chatId": 0, "id": rt["id"]})
 check("card_delete", api("card_delete", {"chatId": 0, "id": cards[0]["id"]}) and len(api("cards", {"chatId": 0})) == 1)
+
+# The Library: your files and cards from every bot in one list, a reply kept as a file; nothing of a guest's.
+shelf = api("shelf")["items"]
+check("shelf: the file Ada wrote is in the Library, as Ada's", any(i["key"] == "file:0:notes/trip.md" and i["bot_id"] == 1 for i in shelf), shelf)
+check("shelf: so is the routine's card", any(i["section"] == "card" and i["name"] == "list bills due" for i in shelf), shelf)
+with sqlite3.connect(DB) as c:
+    c.execute("INSERT OR REPLACE INTO chats(chat_id, title, guest) VALUES (424242, 'A guest', 1)")
+    c.execute("INSERT INTO cards(bot_id, chat_id, title, body, updated_at) VALUES (1, 424242, 'Theirs', '- [ ] tea', strftime('%s','now'))")
+    guest_msg = c.execute("INSERT INTO messages(chat_id, bot_id, role, content, ts) VALUES (424242, 1, 'assistant', 'their reply', strftime('%s','now'))").lastrowid
+guest_ws = os.path.join(os.path.dirname(DB), "files", "chat-424242")
+os.makedirs(guest_ws, exist_ok=True)
+open(os.path.join(guest_ws, "theirs.md"), "w").write("theirs")
+check("shelf: nothing of a guest's chat", not any(":424242:" in i["key"] for i in api("shelf")["items"]))
+check("shelf_item: a guest's file isn't opened", api("shelf_item", {"item": {"kind": "file", "ws": 424242, "path": "theirs.md"}}) is None)
+def refused(cmd, args):
+    try:
+        api(cmd, args)
+        return False
+    except Exception:
+        return True
+check("shelf_keep: not from a guest's chat", refused("shelf_keep", {"chatId": 424242, "messageId": guest_msg}) and not os.path.exists(os.path.join(guest_ws, "Kept")))
+check("shelf_delete: not a guest's card", refused("shelf_delete", {"item": {"kind": "card", "chat": 424242, "id": q("SELECT id FROM cards WHERE chat_id=424242")[0][0]}}) and q("SELECT id FROM cards WHERE chat_id=424242"))
+reply = [m for m in api("messages", {"chatId": 0, "botId": 1}) if m["role"] == "assistant" and m.get("run_id")][-1]
+kept = api("shelf_keep", {"chatId": 0, "messageId": reply["id"]})
+again = api("shelf_keep", {"chatId": 0, "messageId": reply["id"]})
+check("shelf_keep: a reply becomes a file under Kept/, and again opens the same one", kept["path"].startswith("Kept/") and not kept["existed"]
+      and again["existed"] and again["path"] == kept["path"], (kept, again))
+opened = api("shelf_item", {"item": kept["item"]})
+check("shelf_keep: it holds the reply as you saw it, from Ada", opened["text"].strip() == reply["content"].split("[[file:")[0].strip() and opened["item"]["section"] == "kept"
+      and opened["item"]["bot_id"] == 1, opened)
 
 # Deleting a bot takes its routines and runs with it; memories stay
 api("add_routine", {"chatId": 0, "botId": scout[0][0], "cron": "0 9 * * *", "prompt": "check prices", "quiet": True})
@@ -266,6 +343,28 @@ else:
     api("grok_plan_sign_out")
     check("grok plan: signed out", not api("accounts")["xai"]["signed_in"])
     api("delete_bot", {"id": gp})
+
+# Find anything (the app's ⌘K box): your own things by their words, never a guest's chat, and looking isn't recall.
+okapi = api("remember", {"chatId": 0, "kind": "knowledge", "title": "Okapi print", "body": "The okapi print hangs in the hallway", "supersedes": None})
+now = int(time.time())
+db = sqlite3.connect(DB)
+db.execute("INSERT OR IGNORE INTO chats(chat_id, title, channel, guest) VALUES (777002, 'Guest Gia', 'telegram', 1)")
+db.execute("INSERT INTO messages(chat_id, bot_id, role, content, ts) VALUES (0, 1, 'user', 'Should the okapi print go in the hallway?', ?)", (now,))
+db.execute("INSERT INTO messages(chat_id, bot_id, role, content, ts) VALUES (777002, 1, 'user', 'my okapi print, the guest one', ?)", (now,))
+db.commit()
+found = {g["kind"]: g["hits"] for g in api("find", {"query": "okapi hall"})}
+check("find: a memory and a message by their words", [h["id"] for h in found.get("memories", [])] == [okapi] and len(found.get("messages", [])) == 1, found)
+check("find: nothing from a guest's chat", "guest" not in json.dumps(found))
+check("find: a message comes with its id, chat and time", {"id", "chat_id", "at"} <= set(found["messages"][0]), found["messages"][0])
+api("search", {"chatId": 0, "query": "okapi"})
+check("find: looking (⌘K, the Memory page's search) isn't recall", q("SELECT access_count FROM entries WHERE id=?", okapi) == [(0,)])
+one = api("find", {"query": "okapi", "kinds": ["memories"], "limit": 1})
+check("find: one kind, a limit", [g["kind"] for g in one] == ["memories"] and len(one[0]["hits"]) == 1)
+odd = ['"', "OR", "NEAR(", "*", "%", "a", "🎉", "x" * 1000, "'; DROP TABLE messages; --"]
+check("find: any text is only words (no error)", all(isinstance(api("find", {"query": t}), list) for t in odd))
+# Gone again: left there, it would be recalled into later messages of the flows that follow on this server.
+api("forget", {"chatId": 0, "id": okapi})
+check("find: a forgotten memory isn't found", not any(g["kind"] == "memories" for g in api("find", {"query": "okapi"})))
 
 print("ALL PASS" if ok_all else "SOME FAILED")
 raise SystemExit(0 if ok_all else 1)
