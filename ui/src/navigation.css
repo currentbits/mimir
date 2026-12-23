@@ -97,15 +97,13 @@
 .main.panel-over .side-panel { width: auto; flex: 1; border-left: 0; }
 .main.panel-over .side-panel .col { max-width: 760px; margin: 0 auto; }
 
-/* At the panel's width the four tools lay out as on a phone: a run is its title, its tokens and the arrow. */
+/* At the panel's width the four tools lay out as on a phone. */
 @container panel (max-width: 560px) {
   .side-panel-top .segmented .icon { display: none; }
-  .runrow { grid-template-columns: 16px minmax(0, 1fr) auto 14px; gap: 10px; }
-  .runhead, .runrow > .run-bot, .runrow > .num:nth-child(5), .runrow > .num:nth-child(6) { display: none; }
   .side-panel code { white-space: normal; overflow-wrap: anywhere; }
   .routine { grid-template-columns: 26px 1fr; }
   .routine-actions { grid-column: 2; margin: 4px 0 0 -2px; }
-  .presets, .stats, .tool-grid { grid-template-columns: 1fr; }
+  .presets, .tool-grid { grid-template-columns: 1fr; }
   .tool-grid .row:nth-child(odd) { border-right: 0; }
   .suggest-head { flex-wrap: wrap; gap: 2px 10px; }
   .suggest-head small { order: 1; flex-basis: 100%; }

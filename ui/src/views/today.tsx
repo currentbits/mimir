@@ -11,7 +11,7 @@ import { LoadingRows, type Tone } from '../foundation'
 import { INCOGNITO, useLoad } from '../shared'
 import { Avatar, Icon, Segmented } from '../ui'
 import type { Bot, Chat, Inbox, Routine, Run, Tab } from '../types'
-import { RUN_TITLE } from './activity'
+import { RUN_TITLE, runTitle } from './activity'
 import { emailOf, failure } from './inbox'
 import { RunRow, useRunning } from './running'
 import { byPref, Customize, prefRank, PrefChoices, PrefNotice, useBriefings, type BriefingCategory, type BriefingGo, type BriefingSection, type Briefings } from './briefing'
@@ -140,7 +140,7 @@ function needsOf(p: Props, botName: (id: number) => string, where: (id: number) 
     add({
       key: `run-${r.id}`, things: [`run-${r.id}`, ...r.routine_id ? [`routine-${r.routine_id}`] : []], routine: r.routine_id,
       rank: 4, tone: r.status === 'missed' ? 'waiting' : 'blocked', lead: face(r.bot_id, true), title: f.title,
-      desc: `${botName(r.bot_id)} · ${RUN_TITLE[r.trigger]} in ${where(r.chat_id)} · ${ago(r.started_at)}${(r.repeats ?? 1) > 1 ? ` · ${r.repeats} times` : ''}`,
+      desc: `${botName(r.bot_id)} · ${runTitle(r)} · ${where(r.chat_id)} · ${ago(r.started_at)}${(r.repeats ?? 1) > 1 ? ` · ${r.repeats} times` : ''}`,
       action: 'See what happened', go: () => openInbox(`run-${r.id}`),
     })
   }
@@ -307,7 +307,7 @@ export function TodayView(props: Props) {
       node: (
         <Item onClick={() => openChat(r.chat_id, 'activity', r.id)} testid="today-recent-item" data={{ 'data-run': r.id }}
           lead={<Avatar id={r.bot_id} name={botName(r.bot_id)} size={28} still />}
-          title={plain(r.reply) || RUN_TITLE[r.trigger]}
+          title={plain(r.reply) || runTitle(r)}
           desc={`${RUN_TITLE[r.trigger]} · ${botName(r.bot_id)}${n > 1 ? ` · ${n} times` : ''} · ${ago(r.ended_at ?? r.started_at)}`} />
       ),
     }

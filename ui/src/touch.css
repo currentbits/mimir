@@ -1,0 +1,69 @@
+/* Phones and touch screens: every control is at least 44 px to a finger. Desktop with a mouse is untouched.
+   Here: what opens as a page or beside the chat (Inbox but its approval cards, Tasks and projects, Memory, Skills, Routines, Activity,
+   Settings, Computer, Meetings, a bot's page), a household's memories, onboarding, dialogs, menus and the palette. The
+   frame (a page's back arrow and tabs, the tab bar), the chat and approvals, and Today size their own.
+   A real 44 px height where a control stands on its own; for a small switch, check or link inside a row or a line, a
+   44 px touch area (a ::before, or padding a negative margin takes back) that stops short of its neighbour. */
+
+@media (max-width: 760px), (pointer: coarse) {
+  :is(.place-scroll, .side-panel-scroll, .ask-box, .onboard, .chat-host > .page:not(.view-in)) :is(.btn, .input, .select, .segmented button, .tasks-tab, .inbox-sum):not(:is(.place-nav, .approval, .decide-all) *) { height: 44px; min-height: 44px; }
+  :is(.place-scroll, .side-panel-scroll, .ask-box, .onboard, .chat-host > .page:not(.view-in)) .icon-btn:not(:is(.place-nav, .approval, .decide-all) *) { width: 44px; }
+  :is(.place-scroll, .side-panel-scroll, .ask-box, .onboard, .chat-host > .page:not(.view-in)) .btn-sm:not(:is(.place-nav, .approval, .decide-all) *) { font-size: 14px; }
+  :is(.place-scroll, .side-panel-scroll, .ask-box, .onboard, .chat-host > .page:not(.view-in)) .segmented button:not(:is(.place-nav, .approval, .decide-all) *) { min-width: 44px; justify-content: center; }
+  :is(.place-scroll, .side-panel-scroll, .onboard) :is(summary, .ay-person, .settings-nav button, .chip) { min-height: 44px; }
+  /* Rows a little taller, so a switch's touch area stays inside its own row. */
+  :is(.place-scroll, .side-panel-scroll) .row { padding-block: 12px; }
+  /* A summary keeps its own display (a plain one its disclosure triangle), its words in the middle. */
+  :is(.place-scroll, .side-panel-scroll, .onboard) summary { align-content: center; }
+
+  /* Text you type: 16 px, or iOS zooms the page in. */
+  :is(.place-scroll, .side-panel-scroll, .ask-box, .onboard, .palette, .chat-host > .page:not(.view-in)) :is(input:not([type=checkbox], [type=radio], [type=range]), textarea, select) { font-size: 16px; }
+
+  /* A switch, check or swatch inside a row: a touch area past its edges. */
+  :is(.place-scroll, .side-panel-scroll, .ask-box, .onboard) :is(.switch, .swatch, input[type=checkbox], input[type=radio]) { position: relative; }
+  :is(.place-scroll, .side-panel-scroll, .ask-box, .onboard) :is(.switch, .swatch, input[type=checkbox], input[type=radio])::before {
+    content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%);
+  }
+  /* A link or picker inside a line of text (their ::before is often a "·"): padding that reaches out, and a negative
+     margin that takes it back, so the line doesn't move. Above its neighbours, so the reach is its own. */
+  :is(.place-scroll, .side-panel-scroll, .ask-box, .onboard) :is(.linkish, .select-inline, .inline-date) { position: relative; z-index: 1; padding-block: 13px; margin-block: -13px; }
+  :is(.place-scroll, .side-panel-scroll, .ask-box, .onboard) .linkish { padding-inline: 7px; margin-inline: -7px; }
+  .swatches { gap: 14px; }
+  .swatch { width: 30px; height: 30px; }
+
+  /* Rows of icons and checks. */
+  .task-check, .task-snooze, .ay-icon-btn, .tasks-toast-x, .task-step-x { width: 44px; height: 44px; margin-top: 0; }
+  .task-step-check { width: 44px; height: 44px; margin: 0 -10px 0 -14px; }
+  .task-step-text { height: 44px; }
+  .task-deps label { min-height: 44px; padding-left: 15px; }
+  .task-toggle { min-height: 44px; }
+  .tasks-toast-undo, .tasks-quick-input { height: 44px; }
+
+  /* A memory's or a library skill's buttons, at 44 px, no longer fit beside its title: they go under it, on the right. */
+  :is(.place-scroll, .side-panel-scroll) .mem { display: flex; flex-direction: column; }
+  :is(.place-scroll, .side-panel-scroll) .mem .mem-title { padding-right: 0; }
+  :is(.place-scroll, .side-panel-scroll) .mem-actions { position: static; order: 9; align-self: flex-end; margin: 2px -10px -8px 0; opacity: 1; transform: none; }
+  /* A library skill has one button: it sits at the end of its last line. */
+  :is(.place-scroll, .side-panel-scroll) .library .mem { padding-bottom: 12px; }
+  :is(.place-scroll, .side-panel-scroll) .library .mem-actions.lib-add { position: absolute; right: 16px; bottom: 8px; margin: 0; }
+  :is(.place-scroll, .side-panel-scroll) .library .mem .mem-meta { min-height: 36px; padding-right: 76px; }
+
+  /* Menus and the palette. */
+  .ctx-menu button, .task-menu > button { min-height: 44px; font-size: 15px; }
+  .palette-item { min-height: 48px; }
+}
+
+/* Phone width: rows of fields wrap rather than squeeze a field to nothing. */
+@media (max-width: 760px) {
+  .editor .er { flex-wrap: wrap; }
+  .editor .er > .input:first-child { flex: 1 1 200px; min-width: 0; width: auto; }
+  .editor .er .field-label .select { width: 100%; }
+  /* "Learned this week": its title and button on one line, what it means under them. */
+  .suggest-head { flex-wrap: wrap; row-gap: 2px; }
+  .suggest-head small { order: 3; flex-basis: 100%; }
+  :is(.place-scroll, .side-panel-scroll) code { overflow-wrap: anywhere; }
+  /* A setting whose control is wide (a time, a number and a switch) puts it under the words, not the words in a sliver. */
+  :is(.place-scroll, .side-panel-scroll) .row { flex-wrap: wrap; row-gap: 8px; }
+  :is(.place-scroll, .side-panel-scroll) .row > .row-main { flex: 1 1 170px; }
+  :is(.place-scroll, .side-panel-scroll) .row > .row-ctl { margin-left: auto; max-width: 100%; }
+}

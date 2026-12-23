@@ -299,6 +299,6 @@ apps get the text answer. Cards are kept with the chat's history and go with it 
 
 ## The run log
 
-Every reply and routine is recorded with its model, tokens, cost and each tool call, with its allow / ask / deny
-decision and result: the **Activity** tab, or `mimir runs`. A reply that's still running has **Stop this reply** there.
+Every reply and routine is recorded with what was asked, what came of it, its model, tokens, cost and each tool call,
+with its allow / ask / deny decision and result: the **Activity** tab (open a run for its steps), or `mimir runs`. A reply that's still running has **Stop this reply** there.
 Incognito chats keep no log.

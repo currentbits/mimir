@@ -241,6 +241,9 @@ check('This week shows no zero counts', !(await zeroCounts()).length, String(awa
 await p.getByRole('tab', { name: 'Today' }).click()
 await recap.click()
 check('a result opens the matching Activity detail', await until(() => p.locator(`.runrow[data-run="${recapId}"][aria-expanded=true]:focus`).isVisible()))
+const recapRow = p.locator(`.runrow[data-run="${recapId}"]`)
+check('Activity says what was asked and what came of it', await recapRow.locator('.run-t b').innerText() === 'hello Ada'
+  && (await recapRow.locator('.run-out').innerText()).startsWith('OK: hello Ada') && (await recapRow.locator('.run-t small').innerText()).startsWith('Reply'))
 const explanation = p.locator(`[data-testid="run-explanation"][data-run="${recapId}"]`)
 check('Activity explains the reply and its trigger', await explanation.getAttribute('data-kind') === 'success' && await explanation.getByTestId('run-explanation-why').isVisible())
 await p.keyboard.press('Escape')
@@ -637,6 +640,15 @@ const failedRun = (await api('runs', { chat_id: 0 })).find(r => r.routine_id ===
 await p.locator(`.runrow[data-run="${failedRun.id}"]`).click()
 const failedExplanation = p.locator(`[data-testid="run-explanation"][data-run="${failedRun.id}"]`)
 check('a failed run explains the problem and offers a next step', await failedExplanation.getAttribute('data-kind') === 'failed' && await failedExplanation.getByTestId('run-explanation-next').isVisible())
+check('a routine run is titled with its prompt', await p.locator(`.runrow[data-run="${failedRun.id}"] .run-t b`).innerText() === 'Check the delivery window')
+// Housekeeping (a tidy-up that failed, a chat title) waits behind one toggle that says a run of it failed.
+execFileSync('sqlite3', [db, `INSERT INTO runs (chat_id, bot_id, trigger, provider, status, error, started_at, ended_at) VALUES
+  (0, 1, 'tidy', 'fake', 'error', 'timed out', unixepoch() - 50, unixepoch() - 40), (0, 1, 'catch_up', 'fake', 'ok', NULL, unixepoch() - 30, unixepoch() - 29)`])
+const chores = byTest('activity-housekeeping'), tidyRow = p.locator('.runrow', { hasText: 'Memory tidy-up' })
+check('housekeeping is hidden behind one toggle that says a run of it failed', await until(async () => /^Show housekeeping \(\d+\)\s*· \d+ failed$/.test(await chores.innerText()) && !await tidyRow.count()))
+await chores.click()
+check('the toggle shows housekeeping', await until(() => tidyRow.first().isVisible()) && await chores.getAttribute('aria-expanded') === 'true')
+await chores.click()
 await leavePage()
 
 // The permission preview checks every recipient without sending and updates when a rule is removed.
@@ -804,6 +816,73 @@ check('the other reply is still active', (await api('running_now')).runs.some(r 
 await bRow.getByTestId('running-stop').click()
 await runningB
 check('both cancellations are recorded', await until(async () => sql(`SELECT count(*) FROM runs WHERE id IN (${aId},${bId}) AND status='error' AND error='Stopped by you'`) === '2'))
+// Phone: every control is at least 44 px to a finger, or has a 44 px touch area that answers 21 px from its middle
+// (ui/src/touch.css; the chat, Today and the frame size their own). Links inside a sentence are exempt.
+{
+  const phone = await (await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, timezoneId })).newPage()
+  phone.on('pageerror', e => errs.push('phone: ' + e.message))
+  await phone.addInitScript(() => { localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1') })
+  await phone.goto(SERVER); await phone.waitForTimeout(1500)
+  const small = all => phone.evaluate(all => {
+    // Only what's clear of the edges, so a control cut by them isn't judged; `all` takes the whole screen.
+    const box = [...document.querySelectorAll('.ask-box, .ctx-menu, .task-menu, .place-scroll, .today-page, .chat-host .page')].reverse().find(e => e.checkVisibility({ visibilityProperty: true }))?.getBoundingClientRect()
+    const edges = [...document.querySelectorAll('.tabbar, .savebar')].filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect().top)
+    const top = Math.max(box?.top ?? 0, document.querySelector('.place-back')?.getBoundingClientRect().bottom ?? 0) + 22, bottom = Math.min(box?.bottom ?? innerHeight, ...edges) - 22
+    return [...document.querySelectorAll('button, select, a[href], summary, input:not([type=hidden]), textarea')].flatMap(e => {
+      const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
+      if (!r.width || !all && (y < top || y > bottom) || !e.checkVisibility({ visibilityProperty: true })) return []
+      if (e.tagName === 'A' && !e.matches('.btn') && e.parentElement.innerText.trim().length > e.innerText.trim().length + 2) return []
+      const at = (dx, dy) => { const t = document.elementFromPoint(x + dx, y + dy); return t && (e.contains(t) || t.closest('label')?.contains(e)) }
+      if (!at(0, 0)) return []
+      return (r.height >= 43.5 || at(0, -21) && at(0, 21)) && (r.width >= 43.5 || at(-21, 0) && at(21, 0)) ? [] : [`${(e.getAttribute('aria-label') || e.innerText || e.tagName).trim().slice(0, 24)} ${Math.round(r.width)}x${Math.round(r.height)}`]
+    })
+  }, all)
+  const SCROLLERS = '.ask-box, .place-scroll, .today-page:not(.covered), .chat-host:not(.covered) > .page'
+  const found = new Set()
+  const sweep = async name => {
+    const scroller = phone.locator(SCROLLERS).last()
+    await scroller.evaluate(e => e.scrollTo(0, 0))
+    for (let i = 0; i < 30; i++) {
+      for (const s of await small()) found.add(`${name}: ${s}`)
+      if (!await scroller.evaluate(e => { const t = e.scrollTop; e.scrollBy(0, e.clientHeight * 0.8); return e.scrollTop > t })) break
+      await phone.waitForTimeout(100)
+    }
+  }
+  // What doesn't scroll: the tab bar, a page's back arrow, the chat's header and composer.
+  const frame = async name => { for (const s of await small('all')) found.add(`${name}: ${s}`) }
+  const tabTo = n => phone.locator('.tab-' + n).click().then(() => phone.waitForTimeout(700))
+  // Once more if the More list was still settling under the first tap.
+  const moreTo = async n => {
+    for (let i = 0; ; i++) {
+      await tabTo('more')
+      try { await phone.locator('.more-item', { hasText: n }).first().click({ timeout: 8000 }); break } catch (e) { if (i) throw e }
+    }
+    await phone.waitForTimeout(800)
+  }
+  const askCard = seedCard('email_send', 'send', 'Send an email to sam@example.com: "Hi" — Hello', null)
+  sql(`UPDATE approvals SET draft='{"to":"sam@example.com","to_shown":"sam@example.com","cc":"","account":"","subject":"Hi","body":"Hello"}' WHERE id=${askCard}`)
+  await sweep('Today')
+  await phone.getByTestId('briefing-customize').click(); await phone.waitForTimeout(400); await sweep('Customize'); await tabTo('inbox')
+  await phone.locator(`#inbox-approval-${askCard}`).waitFor(); await sweep('Inbox')
+  await tabTo('chats'); await frame('Chats')
+  await phone.locator('.rail-bot', { hasText: 'Ada' }).click(); await phone.locator('.approval').waitFor(); await frame('chat'); await sweep('chat')
+  sql(`UPDATE approvals SET status='denied' WHERE id=${askCard}`)
+  await tabTo('more'); await frame('More')
+  await tabTo('tasks'); await sweep('Tasks')
+  await phone.getByTestId('task-open').first().click(); await phone.waitForTimeout(600); await sweep('a task')
+  await moreTo('Memory'); await frame('a page'); await sweep('Memory')
+  await moreTo('Skills'); await sweep('Skills')
+  await moreTo('Routines'); await sweep('Routines')
+  const routineMenu = phone.getByRole('button', { name: 'More for this routine' }).first()
+  if (await routineMenu.count()) { await routineMenu.click(); await phone.waitForTimeout(300); await sweep('a routine menu'); await phone.keyboard.press('Escape') }
+  await phone.getByRole('button', { name: 'New routine' }).click(); await phone.waitForTimeout(500); await sweep('the routine editor')
+  await moreTo('Activity'); await phone.locator('.runrow').first().click(); await phone.waitForTimeout(500); await sweep('Activity')
+  await phone.getByRole('button', { name: /Delete this chat/ }).click(); await phone.waitForTimeout(300); await sweep('a dialog'); await phone.keyboard.press('Escape')
+  await moreTo('Settings'); await sweep('Settings')
+  check('phone controls are at least 44 px (every main screen, the chat, approval cards, menus, dialogs)', !found.size, [...found].slice(0, 12).join(' | '))
+  check('text fields are 16 px on a phone, so iOS doesn\'t zoom', await phone.locator('.place-scroll input.input').first().evaluate(e => parseFloat(getComputedStyle(e).fontSize) >= 16))
+  await phone.context().close()
+}
 console.log(errs.length ? errs.join('\n') : 'no page errors')
 console.log(failed ? `${failed} FAILED` : 'ALL PASS'); await b.close()
 process.exitCode = failed || errs.length ? 1 : 0

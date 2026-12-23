@@ -51,8 +51,11 @@ confirm a pause or choose **Not now**. Scheduled hours use the clock on the mach
 
 ## Understand a run
 
-Open **Activity** in a chat and expand a run. You can also select a recent result on **Today**.
-Look for the trigger, tool activity, outcome, delivery and usage. For example, an unchanged watch skipped
+Open **Activity** in a chat. Each run says what was asked (your message, the routine's prompt, a task handed over)
+and, under it, what came of it: the start of the reply, what went wrong, *Nothing new* for a quiet check, or *Working…*.
+Mimir's own housekeeping (memory tidy-ups, naming a chat, imports, checking a suggestion) waits behind **Show
+housekeeping**, which says if one of them failed. Expand a run, or select a recent result on **Today**, for why it ran,
+what its tools did, where the result went, and the model, tokens and cost. For example, an unchanged watch skipped
 the AI call. A quiet check can run the AI, use tokens and finish without sending a message. A result saved
 for the digest waits for that digest even though the work is finished.
 
