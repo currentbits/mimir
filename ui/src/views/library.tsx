@@ -147,7 +147,7 @@ export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, o
 
   const opened = initial ? items.find(i => i.key === openKey) : undefined
   return (
-    <div className={'library' + (initial ? ' has-detail' : '')} data-testid="library">
+    <div className={'shelf' + (initial ? ' has-detail' : '')} data-testid="library">
       <div className="page-head"><div><h1 className="display">Library</h1><p className="lead">Files, cards and replies you kept, from all your bots.</p></div></div>
       <div className={'lib-split' + (initial ? ' open' : '')}>
         {list}
@@ -213,10 +213,10 @@ function Viewer({ item, from, canOpen, onClose, onChanged, onGone, openChat }: {
       {item.outside && <p className="hint warn"><Icon name="alert" size={13} />Written after reading outside content (a web page, an email, a file someone sent). Bots treat it as someone else’s words.</p>}
       <div className="lib-actions">
         <button type="button" className="btn btn-sm" onClick={openChat}><Icon name="chat" size={13} />Open its chat</button>
-        {o?.text != null && <button type="button" className="btn btn-sm" onClick={() => copyText(o.text ?? '').then(() => tell('Copied.'), e => tell(`Couldn't copy: ${e}`))}><Icon name="copy" size={13} />Copy</button>}
-        {o && <button type="button" className="btn btn-sm" onClick={() => download(o)}><Icon name="download" size={13} />Download</button>}
+        {o?.text != null && <button type="button" className="btn btn-sm lib-small" aria-label="Copy" title="Copy" onClick={() => copyText(o.text ?? '').then(() => tell('Copied.'), e => tell(`Couldn't copy: ${e}`))}><Icon name="copy" size={13} /><span>Copy</span></button>}
+        {o && <button type="button" className="btn btn-sm lib-small" aria-label="Download" title="Download" onClick={() => download(o)}><Icon name="download" size={13} /><span>Download</span></button>}
         {canOpen && where != null && <button type="button" className="btn btn-sm" onClick={() => invoke('open_workspace', { chatId: where }).catch(e => tell(String(e)))}><Icon name="archive" size={13} />Open folder</button>}
-        <button type="button" className="btn btn-sm btn-ghost btn-danger" onClick={() => void remove()}><Icon name="trash" size={13} />Delete</button>
+        <button type="button" className="btn btn-sm btn-ghost btn-danger lib-small" aria-label="Delete" title="Delete" onClick={() => void remove()}><Icon name="trash" size={13} /><span>Delete</span></button>
       </div>
       {load.error && !o && <p className="error">{load.error}</p>}
       {o?.folder && <p className="hint lib-folder">In <code className="selectable">{o.folder}</code>{item.chosen && <>, a folder you chose: only what your bots wrote there shows here</>}</p>}

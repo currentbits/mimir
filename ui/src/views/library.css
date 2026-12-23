@@ -1,8 +1,8 @@
 /* The Library: one list of what the bots made, and the open item beside it when there's room (else in its place, with
-   Back). Scoped under .library; the app's tokens do colour, type and motion, so light and dark follow the system. */
+   Back). Scoped under .shelf (.shelf is the skill library); the app's tokens do colour, type and motion, so light and dark follow the system. */
 
-.library { container-type: inline-size; position: relative; min-width: 0; }
-.library .page-head { margin-bottom: 20px; padding-right: 40px; }
+.shelf { container-type: inline-size; position: relative; min-width: 0; }
+.shelf .page-head { margin-bottom: 20px; padding-right: 40px; }
 
 .lib-split { display: block; min-width: 0; }
 .lib-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; align-content: start; }
@@ -124,11 +124,18 @@
 .lib-undo .icon { color: var(--live); }
 
 @container (max-width: 520px) {
-  .library .page-head { padding-right: 36px; margin-bottom: 14px; }
+  .shelf .page-head { padding-right: 36px; margin-bottom: 14px; }
   .lib-search { flex-basis: 100%; }
   .lib-bot { flex: 1 1 100%; }
   .lib-detail { padding: 14px 12px 16px; margin: 0 -4px; }
   .lib-actions > .btn { flex: 1 1 auto; justify-content: center; }
+  /* One row of actions, so the item itself starts high on the screen: the lesser ones by their icon. */
+  .lib-actions > .btn.lib-small { flex: 0 0 auto; min-width: 44px; padding: 0; }
+  .lib-small > span { display: none; }
+}
+/* A phone's page has its own Back, which goes to the list: the item starts right under it. */
+@media (max-width: 760px) {
+  .shelf.has-detail > .page-head, .shelf .lib-detail-top { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
