@@ -79,6 +79,9 @@ folder is `files/chat-<id>/` in Mimir's data folder. Rewriting a file keeps the 
 and a file written after reading a web page stays marked as outside content when a bot reads it again. Like memory,
 it belongs to the chat, so a group chat can't read your private chat's files.
 
+To change part of an open file, select it and **Ask for a change**: only that part changes
+([Changing part of a file or card](bots-and-chats.md#changing-part-of-a-file-or-card)).
+
 **Where the files are.** They're plain files on disk, not in the database (SQLite keeps only which ones count as
 outside content):
 

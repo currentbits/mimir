@@ -321,6 +321,32 @@ tracker:
   items doesn't count as a change.
 - **As of.** A routine's card says when it was true ("as of 10 min ago"), not just when it was touched.
 
+## Changing part of a file or card
+
+Select part of a pinned card, or of a file under **Memory → Files**, and **Ask for a change** appears under it. Say
+what you want ("make this shorter", "add the return flight") and the bot that made it changes just that part. Your
+selection grows to the whole lines, list items or table rows it touches, marked so you see what will change. Without a
+mouse, **Ask for a change** under the card or file lets you pick a part, or all of it. A card goes to its own bot; for
+a file you pick which bot, among those that keep their files there.
+
+It's a normal request in the chat the card or file belongs to: you see it there ("About trip.md: …"), the bot's
+progress, any approval it needs (a change to a file in a folder you chose always asks, saying which part becomes
+what) and its answer. In the meantime the part is marked as being worked on, also if you leave and come back. Then the
+new version shows with the changed part marked for a moment, and **Undo** brings back exactly what was there before.
+Undo is refused if the card or file changed again since.
+
+**Only that part, whatever the bot writes.** Mimir checks every change the bot makes to that card or file during the
+request: unless everything before and after the part is exactly as it was, nothing is written and the bot is told to
+change only the part. It can't delete, rename or add to the file in that request, hand the job to another bot, run a
+command in the folder that holds it, copy another file over it, or set up a routine. If something else changes the card
+or file meanwhile (a routine, you), the bot's change isn't written and you're asked to look again.
+
+It works in your own chats: the app's, or your own private chat on Telegram, Slack and the like (the exchange shows in
+the app's view of that chat; nothing is sent to the messaging app, since you asked in the app). Not in a guest's chat,
+a group or incognito, and not for files a bot only sent you. Text from outside (a page a bot read, a file you dropped
+in) stays marked as outside content in the request, so the bot treats it as such, and the part you quote never counts
+as your own words.
+
 ## Incognito
 
 The mask button in the app's chat starts an incognito chat: the bot can't see or save memories, routines or meetings,

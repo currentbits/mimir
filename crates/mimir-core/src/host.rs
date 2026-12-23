@@ -2265,6 +2265,39 @@ impl Host {
                     Err(e) => bail!("the reply crashed: {e}"),
                 }
             }
+            // ---- Part C: comments on part of a file or card (comment.rs) ----
+            // Starts the item's bot on it in the item's chat, like a message from you, and answers at once: the app
+            // follows it with comment_status, also after you leave the page and come back.
+            "comment" => {
+                let (mut c, text) = crate::comment::open(
+                    &self.db,
+                    &a["item"],
+                    arg(a, "bot_id")?,
+                    arg(a, "start")?,
+                    &arg::<String>(a, "text")?,
+                    &arg::<String>(a, "version")?,
+                    &arg::<String>(a, "words")?,
+                )?;
+                if self.running.lock().unwrap().get(&(c.bot, c.chat)).is_some_and(|(h, _)| !h.is_finished()) {
+                    bail!("{} is still answering there; ask again when it's done.", self.db.bot(c.bot)?.name);
+                }
+                let provider = self.provider(c.bot)?;
+                crate::comment::begin(&self.db, &mut c)?;
+                let (db, id, bot, chat, asked) = (self.db.clone(), c.id, c.bot, c.chat, text.clone());
+                let (task, _) = crate::live::spawn_reply(boxed(move || async move {
+                    let mut ctx = ToolCtx::new(db.clone(), bot, chat);
+                    ctx.comment = Some(id);
+                    let out = turn(&provider, &ctx, Trigger::Message(&text)).await;
+                    crate::comment::finished(&db, id, out.as_ref().err());
+                    out
+                }));
+                // Stop reaches it like a reply you sent; it's left to end by itself (this answers before it does).
+                self.running.lock().unwrap().insert((bot, chat), (task.abort_handle(), asked));
+                ok(crate::comment::status(&self.db, id)?)
+            }
+            "comment_bots" => ok(crate::comment::bots(&self.db, &a["item"])?),
+            "comment_status" => ok(crate::comment::status(&self.db, arg(a, "id")?)?),
+            "comment_undo" => ok(crate::comment::undo(&self.db, arg(a, "id")?)?),
             _ => bail!("unknown command {cmd}"),
         }
     }

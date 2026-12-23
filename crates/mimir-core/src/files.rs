@@ -136,7 +136,7 @@ pub fn reveal(dir: &Path) -> Result<()> {
 
 /// A file's name for its mark: the path as the file system sees it (no ./ or //), in lower case, since macOS and
 /// Windows treat Notes/A.md and notes/a.md as one file (on Linux two such files share a mark, the stricter way).
-fn key(rel: &str) -> String {
+pub(crate) fn key(rel: &str) -> String {
     Path::new(rel.trim())
         .components()
         .filter_map(|c| match c {
