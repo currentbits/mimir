@@ -1517,24 +1517,6 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
   .settings-nav button { flex: none; }
 }
 
-/* ⌘K: jump anywhere. */
-.palette-backdrop { position: fixed; inset: 0; z-index: 90; display: flex; justify-content: center; align-items: flex-start; padding-top: 13vh; background: var(--scrim); animation: fade-only 160ms ease-out both; }
-.palette {
-  width: min(580px, calc(100vw - 32px)); overflow: hidden; border-radius: 16px; background: var(--surface); border: 0.5px solid var(--line-strong);
-  box-shadow: var(--shadow-lg); animation: summon 320ms var(--spring) both; transform-origin: top center;
-}
-.palette-bar { display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 14px 0 18px; border-bottom: 0.5px solid var(--line); color: var(--text-3); }
-.palette-bar input { flex: 1; min-width: 0; border: 0; background: none; outline: none; font-size: 15.5px; color: var(--text); }
-.palette-bar input::placeholder { color: var(--text-3); }
-.palette-list { max-height: min(430px, 58vh); overflow: auto; padding: 6px; }
-.palette-item { width: 100%; display: flex; align-items: center; gap: 11px; padding: 7px 10px; border: 0; border-radius: 10px; background: none; color: var(--text); text-align: left; }
-.palette-item.on { background: var(--selected); }
-.pi-icon { width: 28px; height: 28px; flex: none; display: grid; place-items: center; color: var(--text-2); }
-.pi-text { flex: 1; min-width: 0; display: grid; }
-.pi-text b { font-size: 13px; font-weight: 550; }
-.pi-text small { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.palette-none { margin: 0; padding: 18px 12px; font-size: 13px; color: var(--text-3); }
-
 @media (max-width: 480px) {
   .place-nav .segmented { width: 100%; }
   .place-nav .segmented button { flex: 1; justify-content: center; padding: 0 2px; font-size: 12px; }

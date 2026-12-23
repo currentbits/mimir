@@ -1112,7 +1112,8 @@ impl Host {
             // One bot keeps a memory to itself, or all bots share it again (bot_id 0).
             "memory_for_bot" => ok(self.db.set_for_bot(&scope(a)?, arg(a, "id")?, arg(a, "bot_id")?)?),
             "entries" => ok(self.db.entries(&scope(a)?)?),
-            "search" => ok(self.db.search(&scope(a)?, 0, &arg::<String>(a, "query")?, 50)?),
+            // The Memory page's search box: the person looking, which isn't recall (bots' searches still count).
+            "search" => ok(self.db.search_quiet(&scope(a)?, 0, &arg::<String>(a, "query")?, 50)?),
             "forget" => ok(self.db.forget(&scope(a)?, arg(a, "id")?)?),
             "pin" => ok(self.db.pin(&scope(a)?, arg(a, "id")?, arg(a, "pinned")?)?),
             "background" => ok(self.db.background(&scope(a)?, arg(a, "id")?, arg(a, "on")?)?),
@@ -2306,6 +2307,15 @@ impl Host {
             "comment_bots" => ok(crate::comment::bots(&self.db, &a["item"])?),
             "comment_status" => ok(crate::comment::status(&self.db, arg(a, "id")?)?),
             "comment_undo" => ok(crate::comment::undo(&self.db, arg(a, "id")?)?),
+            // Search (find anything, the ⌘K box).
+            // The person's own messages, tasks, memories, files, cards, meetings, routines and projects that match the
+            // words; `kinds` (default all) and `limit` per kind. Read only, off the async runtime (it reads files).
+            "find" => {
+                let (db, query) = (self.db.clone(), arg::<String>(a, "query")?);
+                let kinds = arg::<Option<Vec<String>>>(a, "kinds")?.unwrap_or_default();
+                let limit = arg::<Option<usize>>(a, "limit")?.unwrap_or(5);
+                ok(tokio::task::spawn_blocking(move || db.find(&query, &kinds, limit)).await??)
+            }
             _ => bail!("unknown command {cmd}"),
         }
     }

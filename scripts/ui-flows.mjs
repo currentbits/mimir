@@ -831,7 +831,7 @@ execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, `INSERT INTO runs (chat_id
   SELECT 0, 1, 'routine', ${review.id}, 'fake', 'error', 'Delivery calendar unavailable', max(unixepoch() - n, unixepoch('now', 'localtime', 'start of day', 'utc')), unixepoch(), 400
   FROM (SELECT 300 AS n UNION ALL SELECT 200 UNION ALL SELECT 100)`])
 await p.keyboard.press('Control+k')
-const findPlace = p.getByRole('combobox', { name: 'Find a bot, chat or place' })
+const findPlace = p.getByRole('combobox', { name: 'Search or do something' })
 await findPlace.fill('workflow templates')
 await findPlace.press('Enter')
 const reviewRow = p.locator(`.routine[data-routine="${review.id}"]`)
@@ -1024,6 +1024,96 @@ check('the other reply is still active', (await api('running_now')).runs.some(r 
 await bRow.getByTestId('running-stop').click()
 await runningB
 check('both cancellations are recorded', await until(async () => sql(`SELECT count(*) FROM runs WHERE id IN (${aId},${bId}) AND status='error' AND error='Stopped by you'`) === '2'))
+// ⌘K finds one of each kind of yours and opens it at its spot, and does things, all from the keyboard. Nothing of a guest's.
+{
+  const now = Math.floor(Date.now() / 1000)
+  sql(`INSERT INTO messages(chat_id, bot_id, role, content, ts) VALUES (0, 1, 'user', 'Where did I put the zebra quilt pattern?', ${now - 60})`)
+  sql(`INSERT OR IGNORE INTO chats(chat_id, title, channel, guest) VALUES (777001, 'Guest Gus', 'telegram', 1)`)
+  sql(`INSERT INTO messages(chat_id, bot_id, role, content, ts) VALUES (777001, 1, 'user', 'zebra quilt from the guest', ${now - 50})`)
+  const zTask = await api('task_save', { task: { title: 'Wash the zebra quilt' } })
+  const zMem = await api('remember', { chat_id: 0, kind: 'knowledge', title: 'Zebra quilt', body: 'The zebra quilt pattern is in the attic box', supersedes: null })
+  const zProj = await api('project_save', { project: { name: 'Zebra quilt project', objective: 'Finish it by spring' } })
+  sql(`INSERT INTO cards(bot_id, chat_id, title, body, updated_at) VALUES (1, 0, 'Zebra quilt list', '- [ ] black thread', ${now})`)
+  execFileSync('sh', ['-c', `mkdir -p "$(dirname '${db}')/files/chat-0" && printf 'Batting and the zebra quilt backing' > "$(dirname '${db}')/files/chat-0/zebra-shopping.md"`])
+  const zRoutine = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Remind me about the zebra quilt fabric sale', cron: '0 9 * * 1' })
+  const box = p.getByRole('combobox', { name: 'Search or do something' })
+  const groups = () => p.locator('.palette [role=group]').evaluateAll(gs => gs.map(g => g.getAttribute('aria-label')))
+  const open = async q => {
+    if (!await box.count()) {
+      await p.keyboard.press('Control+k')
+      if (!await box.waitFor({ timeout: 3000 }).then(() => true, () => false)) {
+        await p.screenshot({ path: '/tmp/ss/find-open.png' })
+        console.log('NOTE ⌘K did not open; focus on', await p.evaluate(() => document.activeElement?.outerHTML.slice(0, 160)), await p.locator('.ask-backdrop, .confirm-box').count())
+      }
+    }
+    await box.fill(q)
+  }
+  // Each kind: typed, then arrows to its first result and Enter, as a keyboard user would.
+  const land = async (q, group, ok) => {
+    await open(q)
+    await until(async () => (await groups()).includes(group), 5000)
+    const opts = p.locator('.palette [role=option]')
+    for (let i = 0; i < 30 && !(await p.locator(`.palette [role=group][aria-label="${group}"] [role=option][aria-selected=true]`).count()); i++) await box.press('ArrowDown')
+    await box.press('Enter')
+    check(`⌘K finds ${group.toLowerCase()} and lands on it`, await until(ok, 6000), `${q}: ${(await groups()).join(', ')} / ${await opts.count()}`)
+  }
+  // The message went in behind the app's back: the chat is reloaded until it shows, as it would have had it come in live.
+  await bot('Ada').click(); await p.waitForTimeout(400)
+  for (let i = 0; i < 3 && !await p.getByText('Where did I put the zebra quilt pattern?').isVisible(); i++) { await p.reload(); await bot('Ada').click(); await p.waitForTimeout(800) }
+  await open('zebra qui')
+  check('⌘K: local results at once, the rest after a pause, grouped', await until(async () => { const g = await groups(); return ['Messages', 'Tasks', 'Memories', 'Files', 'Cards', 'Routines', 'Projects'].every(x => g.includes(x)) }, 5000), (await groups()).join(', '))
+  check('⌘K: matches are marked', (await p.locator('.palette mark').first().innerText()).toLowerCase().startsWith('zebra'))
+  check('⌘K: nothing from a guest\'s chat', !(await p.locator('.palette').innerText()).includes('from the guest'))
+  check('⌘K: the count is announced', /\d+ results/.test(await p.locator('.palette [role=status]').innerText()))
+  check('⌘K: the combobox points at the selected option', !!(await box.getAttribute('aria-activedescendant')))
+  // The landed message is lit for 2.4 s: waited for, not polled.
+  await land('zebra quilt pattern', 'Messages', () => p.locator('.msg-hit', { hasText: 'zebra quilt pattern' }).waitFor({ timeout: 6000 }).then(() => true, () => false))
+  await land('wash zebra', 'Tasks', async () => await byTest('task-editor').getAttribute('data-task-id') === String(zTask.id))
+  await land('zebra attic', 'Memories', () => p.locator(`.place .mem.found-here[data-entry="${zMem}"]`).isVisible())
+  await leavePage()
+  await land('zebra shopping', 'Files', async () => await byTest('library-item').locator('.lib-title', { hasText: 'zebra-shopping.md' }).isVisible() && (await byTest('library-body').innerText()).includes('Batting and the zebra quilt backing'))
+  await leavePage()
+  await land('zebra quilt list', 'Cards', async () => await byTest('library-item').locator('.lib-title', { hasText: 'Zebra quilt list' }).isVisible() && (await byTest('library-body').innerText()).includes('black thread'))
+  await leavePage()
+  await land('zebra fabric sale', 'Routines', () => p.locator(`.routine[data-routine="${zRoutine.id}"]`).isVisible())
+  await leavePage()
+  await land('zebra spring', 'Projects', async () => await p.getByTestId(`project-item-${zProj.id}`).getAttribute('aria-current') === 'true')
+  await leavePage()
+  // Actions: shown as what they'll do, done only when chosen.
+  await open('new task zebra pillow')
+  check('⌘K: "new task …" says what it will add', (await p.locator('.palette [role=option][aria-selected=true]').innerText()).includes('Add the task “zebra pillow”'))
+  check('⌘K: nothing is added before Enter', !(await api('tasks')).some(t => t.title === 'zebra pillow'))
+  await box.press('Enter')
+  check('⌘K: Enter adds the task and says so', await until(async () => (await api('tasks')).some(t => t.title === 'zebra pillow') && (await p.locator('.palette').innerText()).includes('Added “zebra pillow”')))
+  await box.press('ArrowDown'); await box.press('Enter')
+  check('⌘K: Undo takes it back', await until(async () => !(await api('tasks')).some(t => t.title === 'zebra pillow')))
+  await open('pause Ada')
+  await box.press('Enter')
+  check('⌘K: "pause Ada" asks for how long', await until(() => p.locator('.ctx-menu').isVisible(), 3000))
+  await p.keyboard.press('Escape')
+  check('⌘K: nothing paused without a choice', !(await api('pause')).length)
+  await open('ask Ada zebra hello')
+  await box.press('Enter')
+  check('⌘K: "ask Ada …" waits in her message box, unsent', await until(async () => await p.locator('textarea').first().inputValue() === 'zebra hello')
+    && sql(`SELECT count(*) FROM messages WHERE content='zebra hello'`) === '0')
+  await p.locator('textarea').first().fill('')
+  await open('notifications')
+  check('⌘K: settings are found', await until(() => p.locator('.palette [role=group][aria-label="Settings"]').isVisible(), 3000))
+  const runsBefore = Number(sql(`SELECT count(*) FROM runs WHERE routine_id=${zRoutine.id}`))
+  await open('run the zebra fabric sale')
+  check('⌘K: "run …" finds the routine and says which bot', await until(async () => (await p.locator('.palette [role=option][aria-selected=true]').innerText()).includes('by Ada'), 5000))
+  await box.press('Enter')
+  await p.locator('.ask-box').getByRole('button').first().click().catch(() => {})
+  check('⌘K: "run …" runs it as Run now does', await until(async () => Number(sql(`SELECT count(*) FROM runs WHERE routine_id=${zRoutine.id}`)) > runsBefore, 15000))
+  await p.waitForTimeout(1500)
+  if (await p.locator('.ask-box').count()) await p.locator('.ask-box').getByRole('button').first().click()
+  await open('zqxv nothing')
+  check('⌘K: says when nothing is found', await until(() => p.getByText('Nothing found for “zqxv nothing”.').isVisible(), 4000))
+  await box.press('Escape')
+  await p.locator('textarea').first().focus()
+  await p.keyboard.press('Control+k'); await box.fill('zebra'); await box.press('Escape')
+  check('⌘K: Escape closes it and gives focus back', !(await box.count()) && await p.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'))
+}
 // Phone: every control is at least 44 px to a finger, or has a 44 px touch area that answers 21 px from its middle
 // (ui/src/touch.css; the chat, Today and the frame size their own). Links inside a sentence are exempt.
 {
@@ -1070,9 +1160,18 @@ check('both cancellations are recorded', await until(async () => sql(`SELECT cou
   const askCard = seedCard('email_send', 'send', 'Send an email to sam@example.com: "Hi" — Hello', null)
   sql(`UPDATE approvals SET draft='{"to":"sam@example.com","to_shown":"sam@example.com","cc":"","account":"","subject":"Hi","body":"Hello"}' WHERE id=${askCard}`)
   await sweep('Today')
+  // ⌘K on a phone: one tap from Today, a full-width sheet, rows a finger can hit.
+  await phone.locator('.today-page .phone-find').click()
+  await phone.getByRole('combobox', { name: 'Search or do something' }).fill('zebra')
+  await phone.locator('.palette [role=group][aria-label="Tasks"]').waitFor({ timeout: 6000 }).catch(() => {})
+  check('⌘K on a phone: a full-width sheet', await phone.locator('.palette').evaluate(e => Math.round(e.getBoundingClientRect().width) === innerWidth))
+  await frame('the search box')
+  await phone.getByRole('button', { name: 'Cancel' }).click()
+  check('⌘K on a phone: Cancel closes it', !(await phone.locator('.palette').count()))
   await phone.getByTestId('briefing-customize').click(); await phone.waitForTimeout(400); await sweep('Customize'); await tabTo('inbox')
   await phone.locator(`#inbox-approval-${askCard}`).waitFor(); await sweep('Inbox')
   await tabTo('chats'); await frame('Chats')
+  check('⌘K on a phone: one tap from Chats', await phone.getByRole('button', { name: 'Search or do something' }).first().isVisible())
   await phone.locator('.rail-bot', { hasText: 'Ada' }).click(); await phone.locator('.approval').waitFor(); await frame('chat'); await sweep('chat')
   sql(`UPDATE approvals SET status='denied' WHERE id=${askCard}`)
   await tabTo('more'); await frame('More')

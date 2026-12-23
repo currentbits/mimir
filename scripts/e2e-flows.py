@@ -344,5 +344,24 @@ else:
     check("grok plan: signed out", not api("accounts")["xai"]["signed_in"])
     api("delete_bot", {"id": gp})
 
+# Find anything (the app's ⌘K box): your own things by their words, never a guest's chat, and looking isn't recall.
+okapi = api("remember", {"chatId": 0, "kind": "knowledge", "title": "Okapi print", "body": "The okapi print hangs in the hallway", "supersedes": None})
+now = int(time.time())
+db = sqlite3.connect(DB)
+db.execute("INSERT OR IGNORE INTO chats(chat_id, title, channel, guest) VALUES (777002, 'Guest Gia', 'telegram', 1)")
+db.execute("INSERT INTO messages(chat_id, bot_id, role, content, ts) VALUES (0, 1, 'user', 'Should the okapi print go in the hallway?', ?)", (now,))
+db.execute("INSERT INTO messages(chat_id, bot_id, role, content, ts) VALUES (777002, 1, 'user', 'my okapi print, the guest one', ?)", (now,))
+db.commit()
+found = {g["kind"]: g["hits"] for g in api("find", {"query": "okapi hall"})}
+check("find: a memory and a message by their words", [h["id"] for h in found.get("memories", [])] == [okapi] and len(found.get("messages", [])) == 1, found)
+check("find: nothing from a guest's chat", "guest" not in json.dumps(found))
+check("find: a message comes with its id, chat and time", {"id", "chat_id", "at"} <= set(found["messages"][0]), found["messages"][0])
+api("search", {"chatId": 0, "query": "okapi"})
+check("find: looking (⌘K, the Memory page's search) isn't recall", q("SELECT access_count FROM entries WHERE id=?", okapi) == [(0,)])
+one = api("find", {"query": "okapi", "kinds": ["memories"], "limit": 1})
+check("find: one kind, a limit", [g["kind"] for g in one] == ["memories"] and len(one[0]["hits"]) == 1)
+odd = ['"', "OR", "NEAR(", "*", "%", "a", "🎉", "x" * 1000, "'; DROP TABLE messages; --"]
+check("find: any text is only words (no error)", all(isinstance(api("find", {"query": t}), list) for t in odd))
+
 print("ALL PASS" if ok_all else "SOME FAILED")
 raise SystemExit(0 if ok_all else 1)

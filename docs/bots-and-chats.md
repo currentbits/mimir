@@ -20,8 +20,8 @@ belongs to: a routine that failed stays under Needs you, with when it runs again
 **Customize**.
 
 On desktop, drag the edge of the sidebar or focus it and use the arrow keys. Enter folds or expands it.
-Right-click a bot or chat to pin it. Press **Ctrl+6** for Today, **Ctrl+0** for Inbox or **Ctrl+K** to find
-a bot, chat or page. On a Mac use Command in place of Ctrl. On a phone, the bottom bar has Today, Chats,
+Right-click a bot or chat to pin it. Press **Ctrl+6** for Today, **Ctrl+0** for Inbox or **Ctrl+K** to
+[search or do something](#search-or-do-something). On a Mac use Command in place of Ctrl. On a phone, the bottom bar has Today, Chats,
 Inbox, Tasks and More. **[Tasks](tasks-and-projects.md)** collects commitments and projects. Select **Following** there to check goals and watches.
 
 Inbox, Tasks, Settings and the rest open as pages in place of the chat or Today, which stay as you left them: Back
@@ -29,6 +29,40 @@ Inbox, Tasks, Settings and the rest open as pages in place of the chat or Today,
 The icons at the top right of a chat open its **Memory**, **Skills**, **Routines** and **Activity** beside it, so you
 can keep chatting; select the same icon, **×** or Escape to close it. In a narrow window or on a phone they open as a
 page instead.
+
+### Search or do something
+
+**Ctrl+K** (**⌘K** on a Mac), or the magnifier at the top of the sidebar, opens one box that finds anything of
+yours. On a phone, the magnifier is at the top of Today and of Chats. With the box empty it lists your recent bots
+and chats and the app's places. As you type, bots, chats, places and matching settings show at once. After a short
+pause the box adds:
+
+- **Messages** in your chats, with who said it, where and when. Opening one shows it in its chat.
+- **Tasks**, open and done, by their title, notes and steps.
+- **Memories** of your chats and the household that are still current (not replaced or forgotten). Opening one
+  shows it marked in Memory. Finding a memory here doesn't count as a bot recalling it.
+- **Files**: everything in the [Library](memory.md#the-library), by name and the text of text files, and files a bot
+  sent you by name. In a folder you chose for a bot, only what Mimir wrote. Files and cards open in the Library.
+- **Cards**, **meetings** (title, notes, summary and what was said; on the desktop app these are always this
+  computer's), **routines** and **projects**.
+
+Every word you type must match, the last one by its beginning, and case and accents don't matter: "cafe bud" finds
+"Café budget". Each kind shows a few results with **Show more** under them. Use the arrow keys and Enter, and Escape
+to close; Back returns to where you were.
+
+The box also does things. Each shows what will happen, and nothing happens until you choose it:
+
+- **new task** *call the bank* adds a task, with a way to open it or undo it. **new routine** and **new bot** open
+  where you set one up.
+- **pause** *Scout*, **resume** *Scout*, **pause all** and **resume all**. Pausing asks for how long, as the
+  sidebar's menu does.
+- **run** *the morning brief* finds the routine by its words, says which bot runs it, and runs it as **Run now**
+  does. Its result comes to its chat, and anything it needs your OK for still asks.
+- **ask** *Scout what's on Friday* puts the words in Scout's message box for you to send. If you already started a
+  message to Scout, it stays and the box says so.
+
+Nothing from a guest's chat, a family group, an incognito chat, Telegram guest mode or a chat opened with a chat API
+token shows up in search: only your own chats, the household's memories, your tasks, meetings and projects.
 
 ## Bots
 

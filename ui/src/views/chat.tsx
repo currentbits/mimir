@@ -318,9 +318,11 @@ export function Menu({ at, name, items, onClose }: { at: { x: number; y: number 
   )
 }
 
-export function ChatView({ chat, message, bots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top, asks = [], onDecided, openLibrary }: {
+export function ChatView({ chat, message, prefill, bots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top, asks = [], onDecided, openLibrary }: {
   chat: Chat; bots: Bot[]; onTurn: () => void; incognito?: boolean; setIncognito?: (on: boolean) => void; openBot?: (id: number) => void
   message?: { ref: number; ts?: number; n: number }
+  // Text to put in the message box (⌘K's "ask <bot> …"), unless something is typed there already; never sent by itself.
+  prefill?: { text: string; done: () => void }
   // The floating header's content (who you're talking to, the chat's sections); the chat adds its search to it.
   top?: ReactNode
   openSettings?: (find: string) => void
@@ -350,6 +352,7 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
   const cid = incognito ? INCOGNITO : chat.chat_id
   const botOf = useContext(Bots)
   const [text, setText] = useState('')
+  useEffect(() => { if (prefill) { setText(t => t.trim() ? t : prefill.text); prefill.done() } }, [prefill])
   const setBotId = (id: number) => { setOwn(id); onBot?.(id) }
   const [pending, setPending] = useState<string | null>(null)
   // The bot your message went to: the reply streams from it even if the picker moves on.

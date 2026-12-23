@@ -38,7 +38,7 @@
   .task-step-check { width: 44px; height: 44px; margin: 0 -10px 0 -14px; }
   .task-step-text { height: 44px; }
   .task-deps label { min-height: 44px; padding-left: 15px; }
-  .task-toggle { min-height: 44px; }
+  .task-toggle, .task-open { min-height: 44px; }
   .tasks-toast-undo, .tasks-quick-input { height: 44px; }
 
   /* A memory's or a library skill's buttons, at 44 px, no longer fit beside its title: they go under it, on the right. */

@@ -19,6 +19,19 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 - **Easier on a phone.** Buttons are big enough to tap, a long press on a message opens its menu, typing no longer zooms
   the page on an iPhone, and Settings fits the screen.
 
+### Find anything
+- **One box finds everything.** Ctrl+K (⌘K on a Mac), or the magnifier on a phone, now searches your messages, tasks,
+  memories, files, cards, meetings, routines and projects, and opens each one right where it is. Guests' chats, family
+  groups and incognito chats stay out of it.
+- **The same box does things.** Try "new task call the bank", "pause Scout", "run the morning brief" or "ask Scout …". It
+  shows what will happen first, and a message to a bot waits for you to send it.
+- **The Library** has every bot's files, pinned cards and sent files in one place. Files and cards keep their last 20
+  versions: see what changed, and bring one back. Memory's files are there now.
+- **Keep in Library** under a bot's reply saves it as a file.
+- **Ask for a change to just one part.** Select some text in a file or a card, say what should change, and the bot
+  rewrites only that part. **Undo** puts it back.
+- **Searching your memories no longer counts as a bot using them.**
+
 ### Reliability and safety
 - **A reply cut off by a restart says so.** If Mimir stops in the middle of a reply (a crash, a quit, an update), your
   message stays in the chat with a note naming anything it had already done. It isn't run again on its own. In the app,

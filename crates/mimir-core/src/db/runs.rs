@@ -73,9 +73,19 @@ pub const HOUSEKEEPING: &str = "('tidy','catch_up','import','check','know_me')";
 /// How long `Run::asked` may be: one line in a list.
 const ASKED_LEN: usize = 160;
 
-/// What a run was asked, as one plain line: the person's own words without what Mimir wrapped around them (a quoted
-/// reply, "[Scheduled routine #3 …]", "[Task from Scout, …]", "[By email, …]", an attached file and its text), cut short.
+/// What a run was asked, as one plain line (`plain_text`), cut short.
 pub(crate) fn plain_ask(text: &str) -> Option<String> {
+    let line = plain_text(text);
+    match line.char_indices().nth(ASKED_LEN) {
+        _ if line.is_empty() => None,
+        Some((i, _)) => Some(format!("{}…", line[..i].trim_end())),
+        None => Some(line),
+    }
+}
+
+/// A message as one plain line: the person's own words without what Mimir wrapped around them (a quoted reply,
+/// "[Scheduled routine #3 …]", "[Task from Scout, …]", "[By email, …]", an attached file and its text).
+pub(crate) fn plain_text(text: &str) -> String {
     let mut t = crate::own_part(text.trim_start());
     while let Some(rest) = ["[Scheduled ", "[Task from ", "[Report from ", "[By email", "[Sent while "]
         .iter()
@@ -95,14 +105,9 @@ pub(crate) fn plain_ask(text: &str) -> Option<String> {
         t = t.split(cut).next().unwrap_or(t);
     }
     let t = t.trim();
-    let line = match file {
+    match file {
         Some(name) if t.is_empty() || t == "(I sent you a file.)" => format!("Sent {name}"),
         _ => t.split_whitespace().collect::<Vec<_>>().join(" "),
-    };
-    match line.char_indices().nth(ASKED_LEN) {
-        _ if line.is_empty() => None,
-        Some((i, _)) => Some(format!("{}…", line[..i].trim_end())),
-        None => Some(line),
     }
 }
 

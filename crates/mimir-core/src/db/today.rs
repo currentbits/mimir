@@ -5,6 +5,9 @@ use super::*;
 const LIMIT: usize = 24;
 const DAY: i64 = 86_400;
 pub(super) const OWN_CHATS: &str = "(chat_id = 0 OR chat_id IN (SELECT chat_id FROM chats WHERE guest = 0 AND chat_id != ?1))";
+/// The chats whose things the Library and search show: `OWN_CHATS` without a chat API token's (whoever holds the token
+/// isn't necessarily the person).
+pub(crate) const MY_CHATS: &str = "(chat_id = 0 OR chat_id IN (SELECT chat_id FROM chats WHERE guest = 0 AND chat_id != ?1 AND coalesce(channel, '') != 'api'))";
 
 #[derive(Serialize)]
 pub(crate) struct Today {

@@ -172,7 +172,7 @@ function LiveNotes({ id }: { id: number }) {
 function Transcript({ lines, start, names, onName }: { lines: MeetingLine[]; start: number; names?: Record<string, string>; onName?: (key: string) => void }) {
   return (
     <div className="transcript selectable">{lines.map((l, i) => (
-      <div key={i} className={'tl ' + (l.who === 'you' ? 'you' : 'others')}><span className="mono">{mmss(Math.max(0, l.ts - start))}</span>
+      <div key={i} className={'tl ' + (l.who === 'you' ? 'you' : 'others')} data-ts={l.ts}><span className="mono">{mmss(Math.max(0, l.ts - start))}</span>
         {/* the name once per turn, not on every sentence; a told-apart speaker can be named */}
         {lines[i - 1]?.who === l.who ? <b /> : onName && l.who.startsWith('others:')
           ? <button type="button" className="tl-name" title="Name this speaker" onClick={() => onName(l.who)}>{speaker(l.who, names)}</button>

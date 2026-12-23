@@ -84,9 +84,7 @@ pub struct Item {
 /// (`guest`), not incognito, and not a chat API token's (whoever holds the token isn't necessarily you).
 pub fn own_chats(db: &Db) -> Result<Vec<i64>> {
     let c = db.c();
-    let mut st = c.prepare(
-        "SELECT chat_id FROM chats WHERE chat_id = 0 OR (guest = 0 AND chat_id != ?1 AND coalesce(channel, '') != 'api') ORDER BY chat_id",
-    )?;
+    let mut st = c.prepare(&format!("SELECT chat_id FROM chats WHERE {} UNION SELECT 0 ORDER BY 1", crate::db::MY_CHATS))?;
     let v = st.query_map([crate::INCOGNITO_CHAT], |r| r.get(0))?.collect::<Result<_, _>>()?;
     Ok(v)
 }
@@ -187,7 +185,7 @@ fn cards_of(db: &Db, chat: i64, counts: &HashMap<i64, usize>) -> Result<Vec<Item
 }
 
 /// The chat a sent file's saved name says it went to (`sent-<chat>-<random>-<name>`, files::send).
-fn sent_chat(name: &str) -> Option<i64> {
+pub(crate) fn sent_chat(name: &str) -> Option<i64> {
     let rest = name.strip_prefix("sent-")?;
     let (neg, rest) = rest.strip_prefix('-').map_or((false, rest), |r| (true, r));
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
