@@ -252,7 +252,9 @@ impl Db {
         let c = self.c();
         let mut st = c.prepare(
             "SELECT m.bot_id, m.role, m.content, m.ts, m.run_id, m.id, (SELECT routine_id FROM runs WHERE id = m.run_id AND m.role = 'assistant'),
+               -- Not a comment on part of a file or card: sent again as a plain message, it would lose its rule (comment.rs).
                (SELECT u.content FROM messages u WHERE u.id = m.id - 1 AND u.role = 'user' AND u.bot_id = m.bot_id AND m.role = 'assistant'
+                  AND u.content NOT LIKE '<about_part>%'
                   AND EXISTS(SELECT 1 FROM runs WHERE id = m.run_id AND trigger = 'message' AND error = 'interrupted'))
                FROM messages m WHERE m.chat_id=?1 AND (?3 IS NULL OR m.bot_id=?3)
                AND (?4 IS NULL OR m.id < ?4) AND m.id >= ?5 ORDER BY m.id DESC LIMIT ?2",

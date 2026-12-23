@@ -92,6 +92,38 @@ pub fn check_workdir(db: &crate::db::Db, dir: &str) -> Result<String> {
     Ok(real.display().to_string())
 }
 
+/// A bot's working folder changes from `was` to `now` (empty: its own in Mimir's data). Which files Mimir wrote and their
+/// earlier versions belong to the folder: put aside with the old one and taken up again with the new, so a file of the
+/// same name in another folder never gets them, and coming back finds them.
+pub fn folder_changed(db: &crate::db::Db, bot: i64, was: &str, now: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let ws = bot_ws(bot);
+    let tag = |d: &str| Sha256::digest(d.trim().as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>();
+    let marks = |d: &str| format!("file_marks:{bot}:{}", tag(d));
+    // Earlier versions of files in Mimir's own folder are in that folder: they stay where they are.
+    let dir = db.dir().join("files").join(format!("bot-{bot}-history"));
+    let aside = |d: &str| db.dir().join("files").join(format!("bot-{bot}-history-{}", tag(d)));
+    if !was.trim().is_empty() && dir.symlink_metadata().is_ok() {
+        std::fs::rename(&dir, aside(was)).context("couldn't put the old folder's earlier versions aside")?;
+    }
+    if !now.trim().is_empty() && aside(now).symlink_metadata().is_ok() {
+        std::fs::rename(aside(now), &dir).context("couldn't bring back that folder's earlier versions")?;
+    }
+    let old: Vec<(String, bool, i64)> = {
+        let c = db.c();
+        let mut st = c.prepare("SELECT path, tainted, mtime FROM files WHERE chat_id=?1")?;
+        st.query_map([ws], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?
+    };
+    db.set_setting(&marks(was), &serde_json::to_string(&old)?)?;
+    db.c().execute("DELETE FROM files WHERE chat_id=?1", [ws])?;
+    if let Some(back) = db.setting_take(&marks(now))? {
+        for (path, tainted, at) in serde_json::from_str::<Vec<(String, bool, i64)>>(&back)? {
+            db.file_mark(ws, &path, tainted, at)?;
+        }
+    }
+    Ok(())
+}
+
 /// Copy what a bot's workspaces hold (its own, and the app chat's) into its new working folder, keeping anything
 /// already there. Returns how many files were copied.
 pub fn copy_into_workdir(db: &crate::db::Db, bot: i64, dir: &Path) -> Result<usize> {
@@ -104,6 +136,8 @@ pub fn copy_into_workdir(db: &crate::db::Db, bot: i64, dir: &Path) -> Result<usi
             }
             std::fs::create_dir_all(to.parent().context("no folder")?)?;
             std::fs::copy(from.join(&rel), &to)?;
+            // Mimir put it there (so the Library shows it); a copy counts as outside content, as any file it didn't write.
+            db.file_mark(bot_ws(bot), &key(&rel), true, mtime(&to))?;
             n += 1;
         }
     }
@@ -157,9 +191,17 @@ fn mtime(p: &Path) -> i64 {
 
 /// The file a relative path names inside `root`, or why it can't be used.
 fn resolve(root: &Path, rel: &str) -> Result<PathBuf> {
+    resolve_to(root, rel, PATH_MAX)
+}
+
+/// A workspace path's length in bytes, and what a version's name adds to it (`@<milliseconds>-c`).
+const PATH_MAX: usize = 200;
+const VERSION_MAX: usize = 24;
+
+fn resolve_to(root: &Path, rel: &str, max: usize) -> Result<PathBuf> {
     let rel = rel.trim().trim_start_matches("./");
     let p = Path::new(rel);
-    if rel.is_empty() || rel.len() > 200 || p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
+    if rel.is_empty() || rel.len() > max || p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
         bail!("use a path inside the workspace, like notes/trip.md");
     }
     if p.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
@@ -476,6 +518,8 @@ pub fn delete(db: &crate::db::Db, chat: i64, rel: &str) -> Result<()> {
     for v in old {
         let _ = std::fs::remove_file(version_path(db, chat, rel, &v.id)?);
     }
+    db.c().execute("DELETE FROM kept WHERE ws=?1 AND lower(path)=lower(?2)", rusqlite::params![chat, norm(rel)])?;
+    crate::comment::forget(db, |c| matches!(&c.item, crate::comment::Item::File { ws, path } if *ws == chat && key(path) == key(rel)))?;
     db.file_forget(chat, &key(rel))
 }
 
@@ -612,7 +656,7 @@ fn version_path(db: &crate::db::Db, ws: i64, rel: &str, id: &str) -> Result<Path
     }
     Ok(match id.strip_prefix('L') {
         Some(secs) => h.join(format!("{}.{secs}", legacy(rel))),
-        None => resolve(&h.join(VERSIONS), &format!("{}@{id}", norm(rel)))?,
+        None => resolve_to(&h.join(VERSIONS), &format!("{}@{id}", norm(rel)), PATH_MAX + VERSION_MAX)?,
     })
 }
 
@@ -642,7 +686,7 @@ fn keep_version(db: &crate::db::Db, ws: i64, rel: &str, path: &Path) -> Result<S
         ms += 1;
     }
     let id = format!("{ms}-{mark}");
-    let to = resolve(&dir, &format!("{base}@{id}"))?;
+    let to = resolve_to(&dir, &format!("{base}@{id}"), PATH_MAX + VERSION_MAX)?;
     std::fs::create_dir_all(to.parent().context("no folder")?)?;
     std::fs::copy(path, &to)?;
     for v in versions(db, ws, rel)?.into_iter().skip(KEEP_VERSIONS) {

@@ -315,7 +315,8 @@ real path, so it can tell you exactly where a file is.
   resolved. The disk's root, your home folder itself, system folders and Mimir's data can't be chosen.
 - **Your files ask.** Deleting a file there, or rewriting or appending to one that's already there, asks every time (no
   Always, no plan covers it). **Writing files** sets whether a new file asks: as Permissions says, Ask, Allow or Off.
-  Earlier versions of rewritten files are kept in Mimir's data, not in your folder. The [Library](memory.md#the-library)
+  Earlier versions of rewritten files are kept in Mimir's data, not in your folder, and belong to that folder: choose
+  another one and it starts without them; go back and they're there again. The [Library](memory.md#the-library)
   shows only the files Mimir wrote there.
 - **If it's gone** (moved, renamed, a drive that isn't connected), the bot gets an error saying so and tells you; it
   never writes to another folder instead. The bot's settings show the problem too.
@@ -360,7 +361,7 @@ tracker:
 
 ## Changing part of a file or card
 
-Select part of a pinned card, or of a file under **Memory → Files**, and **Ask for a change** appears under it. Say
+Select part of a pinned card, or of a file in the [Library](memory.md#the-library), and **Ask for a change** appears under it. Say
 what you want ("make this shorter", "add the return flight") and the bot that made it changes just that part. Your
 selection grows to the whole lines, list items or table rows it touches, marked so you see what will change. Without a
 mouse, **Ask for a change** under the card or file lets you pick a part, or all of it. A card goes to its own bot; for
@@ -377,6 +378,11 @@ request: unless everything before and after the part is exactly as it was, nothi
 change only the part. It can't delete, rename or add to the file in that request, hand the job to another bot, run a
 command in the folder that holds it, copy another file over it, or set up a routine. If something else changes the card
 or file meanwhile (a routine, you), the bot's change isn't written and you're asked to look again.
+
+If the bot asks something back ("one line or two?") or was cut off, your next messages to it in that chat are held to
+the same part, until it's changed, you close the note above the file or card, or a day goes by. If you'd rather have
+all of it rewritten after all, the bot says it may not and asks you to say so; your message after that is an ordinary
+one.
 
 It works in your own chats: the app's, or your own private chat on Telegram, Slack and the like (the exchange shows in
 the app's view of that chat; nothing is sent to the messaging app, since you asked in the app). Not in a guest's chat,

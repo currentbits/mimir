@@ -2,7 +2,7 @@
 // earlier versions to look at and bring back. Opened on an item (`initial`), it shows that one; the open item is the
 // app's focus (its itemKey), so Back goes from an item to the list.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { copyText, inDesktop, invoke, saveDownload } from '../api'
+import { copyText, invoke, saveDownload } from '../api'
 import { ago, fullTime, pigment } from '../format'
 import { itemKey, type ItemRef } from '../items'
 import { Markdown } from '../markdown'
@@ -39,16 +39,8 @@ const days = (until: number) => Math.max(0, Math.ceil((until - Date.now() / 1000
 /** Save what an item holds to Downloads. */
 function download(o: Opened) {
   const name = o.item.section === 'card' ? `${o.item.name}.md` : base(o.item.name)
-  let done: Promise<string>
-  if (o.text != null) done = saveDownload(name, o.text, 'text/plain')
-  else if (!inDesktop) {
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob([Uint8Array.from(atob(o.data ?? ''), c => c.charCodeAt(0))]))
-    a.download = name
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
-    done = Promise.resolve('your downloads')
-  } else done = saveDownload(name, new TextDecoder().decode(Uint8Array.from(atob(o.data ?? ''), c => c.charCodeAt(0))), 'application/octet-stream')
+  const done = o.text != null ? saveDownload(name, o.text, 'text/plain')
+    : saveDownload(name, Uint8Array.from(atob(o.data ?? ''), c => c.charCodeAt(0)), 'application/octet-stream')
   done.then(where => tell(`Saved ${name} to ${where}.`), e => tell(`Couldn't save it: ${e}`))
 }
 

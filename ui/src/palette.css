@@ -33,7 +33,7 @@
   .palette-backdrop { padding: 0; align-items: stretch; height: var(--vvh, 100dvh); bottom: auto; }
   .palette { width: 100%; display: flex; flex-direction: column; border-radius: 0; border: 0; box-shadow: none; animation-name: fade-only; padding-top: env(safe-area-inset-top); }
   .palette-bar { flex: none; height: 56px; padding: 0 6px 0 16px; }
-  .palette-esc { display: none; }
+  .palette-esc, .palette-item kbd { display: none; }
   .palette-close { display: block; flex: none; min-width: 44px; height: 44px; padding: 0 10px; border: 0; background: none; color: var(--accent); font-size: 15px; }
   .palette-list { flex: 1; max-height: none; padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
   .palette-item { min-height: 48px; }

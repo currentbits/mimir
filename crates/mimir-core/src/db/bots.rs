@@ -113,6 +113,13 @@ impl Db {
             )?;
             return Ok(c.last_insert_rowid());
         }
+        // Another working folder: what Mimir knows of the files in the old one stays with that one.
+        let was: Option<String> = c.query_row("SELECT workdir FROM bots WHERE id=?1", [b.id], |r| r.get(0)).optional()?;
+        drop(c);
+        if let Some(was) = was.filter(|w| w.trim() != b.workdir.trim()) {
+            crate::files::folder_changed(self, b.id, &was, &b.workdir)?;
+        }
+        let c = self.c();
         let n = c.execute(
             "UPDATE bots SET name=?2, persona=?3, provider=?4, model=?5, base_url=?6, tools=?7, look=?8, workdir=?9, file_write=?10 WHERE id=?1",
             params![b.id, b.name.trim(), b.persona, b.provider, b.model.trim(), b.base_url.trim(), b.tools, b.look, b.workdir, b.file_write],
@@ -133,7 +140,7 @@ impl Db {
             "DELETE FROM tool_calls WHERE run_id IN (SELECT id FROM runs WHERE bot_id={id}); DELETE FROM tool_cards WHERE bot_id={id};
              UPDATE approvals SET status='expired' WHERE status='pending' AND (bot_id={id} OR run_id IN (SELECT id FROM runs WHERE bot_id={id}));
              DELETE FROM runs WHERE bot_id={id}; DELETE FROM messages WHERE bot_id={id};
-             DELETE FROM signals WHERE bot_id={id}; DELETE FROM cases WHERE bot_id={id}; DELETE FROM digest_items WHERE bot_id={id}; DELETE FROM cards WHERE bot_id={id}; DELETE FROM grants WHERE bot_id={id};
+             DELETE FROM signals WHERE bot_id={id}; DELETE FROM cases WHERE bot_id={id}; DELETE FROM digest_items WHERE bot_id={id}; DELETE FROM cards WHERE bot_id={id}; DELETE FROM kept WHERE bot_id={id}; DELETE FROM grants WHERE bot_id={id};
              DELETE FROM settings WHERE key IN (
                 SELECT prefix || id FROM routines CROSS JOIN
                 (SELECT 'routine_cap:' AS prefix UNION ALL SELECT 'cap_waived:own:' UNION ALL SELECT 'cap_waived:routine:' UNION ALL SELECT 'hold:routine:')
@@ -148,6 +155,7 @@ impl Db {
                 updated_at=max(updated_at+1,unixepoch()) WHERE EXISTS (SELECT 1 FROM json_each(members) WHERE value={id});
              DELETE FROM bots WHERE id={id};"
         ))?;
+        crate::comment::forget(self, |c| c.bot == id)?;
         self.wipe_free_space();
         Ok(())
     }
@@ -248,6 +256,7 @@ impl Db {
         tx.execute("DELETE FROM suggestions WHERE scope=?1 AND status != 'pending'", [format!("chat:{chat}")])?;
         tx.commit()?;
         drop(c);
+        crate::comment::forget(self, |c| c.chat == chat)?;
         self.wipe_free_space();
         Ok(n)
     }

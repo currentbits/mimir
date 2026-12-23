@@ -197,7 +197,7 @@ export function Commentable({ item, text, onChanged, children }: { item: ItemRef
       close()
     }, e => setErr(String(e))).finally(() => setBusy(false))
   }
-  const dismiss = () => { localStorage.removeItem(store(item)); setWork(null); setStatus(null); opener.current?.focus() }
+  const dismiss = () => { if (status?.state === 'unchanged' || status?.state === 'failed') void invoke('comment_dismiss', { id: status.id }).catch(() => {}); localStorage.removeItem(store(item)); setWork(null); setStatus(null); opener.current?.focus() }
   const undo = () => status && invoke<Status>('comment_undo', { id: status.id }).then(s => { setStatus(s); onChanged() }, e => setErr(String(e)))
 
   const who = status ? botOf(status.bot_id).name : ''

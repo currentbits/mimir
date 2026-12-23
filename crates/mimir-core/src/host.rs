@@ -2306,6 +2306,7 @@ impl Host {
             }
             "comment_bots" => ok(crate::comment::bots(&self.db, &a["item"])?),
             "comment_status" => ok(crate::comment::status(&self.db, arg(a, "id")?)?),
+            "comment_dismiss" => ok(crate::comment::dismiss(&self.db, arg(a, "id")?)?),
             "comment_undo" => ok(crate::comment::undo(&self.db, arg(a, "id")?)?),
             // Search (find anything, the ⌘K box).
             // The person's own messages, tasks, memories, files, cards, meetings, routines and projects that match the

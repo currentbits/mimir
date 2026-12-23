@@ -60,6 +60,8 @@ const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCas
 const wordsOf = (q: string) => fold(q).match(/[\p{L}\p{N}]+/gu) ?? []
 /** Worth asking the server: what it would search for (one letter alone isn't). */
 const searchable = (q: string) => { const w = wordsOf(q); return w.length > 1 || (w.length === 1 && (w[0].length > 1 || !/[\p{L}\p{N}]$/u.test(q))) }
+/** Each of `words` begins a word of `text`: "trip" is in "Trip to Lisbon", not in "Stripe". */
+const begins = (text: string, words: string[]) => { const t = wordsOf(text); return words.every(w => t.some(x => x.startsWith(w))) }
 const has = (text: string, words: string[]) => { const t = fold(text); return words.every(w => t.includes(w)) }
 
 /** The words of `text` that start with one of `words`, marked. */
@@ -192,10 +194,8 @@ export function Palette({ items, ctx, onClose }: { items: PaletteItem[]; ctx: Pa
   } else {
     if (actions.length) sections.push({ id: 'do', title: 'Do', rows: actions })
     const said = new Set(actions.map(a => typeof a.label === 'string' ? a.label : ''))
-    const go = items.filter(it => has(`${it.label} ${it.sub ?? ''}`, words) && !said.has(it.label)).slice(0, 8)
+    const go = items.filter(it => begins(`${it.label} ${it.sub ?? ''}`, words) && !said.has(it.label)).slice(0, 8)
     if (go.length) sections.push({ id: 'go', title: 'Go to', rows: go.map(row) })
-    const sets = q.trim().length > 1 ? Object.entries(ctx.settings).filter(([name, also]) => has(`${name} ${also}`, words)).slice(0, 3) : []
-    if (sets.length) sections.push({ id: 'settings', title: 'Settings', rows: sets.map(([name]) => ({ key: `set-${name}`, icon: <Icon name="settings" size={15} />, label: <Marked text={name} words={words} />, sub: 'Settings', run: () => ctx.openSettings(name) })) })
     for (const g of found.groups) {
       const rows: Row[] = g.hits.map(h => {
         const w = ctx.where(h)
@@ -212,6 +212,8 @@ export function Palette({ items, ctx, onClose }: { items: PaletteItem[]; ctx: Pa
         run: () => void found.more(g.kind).then(next => { if (next) setSel(hitKey(next)) }, () => {}) })
       sections.push({ id: g.kind, title: TITLES[g.kind], rows })
     }
+    const sets = q.trim().length > 1 ? Object.entries(ctx.settings).filter(([name, also]) => begins(`${name} ${also}`, words)).slice(0, 3) : []
+    if (sets.length) sections.push({ id: 'settings', title: 'Settings', rows: sets.map(([name]) => ({ key: `set-${name}`, icon: <Icon name="settings" size={15} />, label: <Marked text={name} words={words} />, sub: 'Settings', run: () => ctx.openSettings(name) })) })
     if (found.error) sections.push({ id: 'error', title: 'Couldn’t search', rows: [
       { key: 'err', icon: <Icon name="alert" size={15} />, label: 'Messages, tasks, memories and files couldn’t be searched', sub: found.error, off: true },
       { key: 'retry', icon: <Icon name="history" size={15} />, label: 'Try again', keep: true, run: found.retry },
@@ -220,7 +222,8 @@ export function Palette({ items, ctx, onClose }: { items: PaletteItem[]; ctx: Pa
   const flat = sections.flatMap(s => s.rows)
   const usable = (i: number) => !!flat[i] && !flat[i].off
   const picked = sel ? flat.findIndex(r => r.key === sel) : -1
-  const at = picked >= 0 ? picked : flat.findIndex(r => !r.off)
+  // Settings come last, and aren't picked for you while the search still looks: Enter would open them instead of what you typed for.
+  const at = picked >= 0 ? picked : flat.findIndex(r => !r.off && !(q && !found.settled && r.key.startsWith('set-')))
   const step = (d: 1 | -1) => { for (let i = at + d; i >= 0 && i < flat.length; i += d) if (usable(i)) return setSel(flat[i].key) }
   const pick = (r: Row) => {
     if (r.off) return

@@ -358,6 +358,10 @@ impl Db {
     }
 
     pub fn card_delete(&self, chat: i64, id: i64) -> Result<bool> {
-        Ok(self.c().execute("DELETE FROM cards WHERE id=?1 AND chat_id=?2", [id, chat])? > 0)
+        let gone = self.c().execute("DELETE FROM cards WHERE id=?1 AND chat_id=?2", [id, chat])? > 0;
+        if gone {
+            crate::comment::forget(self, |c| c.item == crate::comment::Item::Card { chat, id })?;
+        }
+        Ok(gone)
     }
 }

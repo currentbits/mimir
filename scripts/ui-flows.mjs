@@ -1066,6 +1066,12 @@ check('both cancellations are recorded', await until(async () => sql(`SELECT cou
   check('⌘K: nothing from a guest\'s chat', !(await p.locator('.palette').innerText()).includes('from the guest'))
   check('⌘K: the count is announced', /\d+ results/.test(await p.locator('.palette [role=status]').innerText()))
   check('⌘K: the combobox points at the selected option', !!(await box.getAttribute('aria-activedescendant')))
+  // Words are matched by their beginning (not "trip" in "Stripe"), and settings come after what was found.
+  await open('trip')
+  check('⌘K: a file comes before settings', await until(async () => (await p.locator('.palette [role=option][aria-selected=true]').innerText().catch(() => '')).includes('trip'), 5000)
+    && !(await p.locator('.palette').innerText()).includes('Tool servers'), (await groups()).join(', '))
+  await open('budget')
+  check('⌘K: settings are last', await until(async () => (await groups()).at(-1) === 'Settings', 5000), (await groups()).join(', '))
   // The landed message is lit for 2.4 s: waited for, not polled.
   await land('zebra quilt pattern', 'Messages', () => p.locator('.msg-hit', { hasText: 'zebra quilt pattern' }).waitFor({ timeout: 6000 }).then(() => true, () => false))
   await land('wash zebra', 'Tasks', async () => await byTest('task-editor').getAttribute('data-task-id') === String(zTask.id))

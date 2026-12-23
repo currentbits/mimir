@@ -8,6 +8,7 @@ license = "AGPL-3.0-only"
 # Copying and saving from the app: the webview has no reliable clipboard, and no downloads without a handler.
 arboard = { version = "3", default-features = false }
 dirs = "6"
+base64 = "0.22.1"
 anyhow = "1.0.104"
 mimir-core = { path = "../mimir-core", features = ["local-whisper"] }
 # Meeting transcription: the microphone (everywhere) and, on macOS, the computer's own sound.

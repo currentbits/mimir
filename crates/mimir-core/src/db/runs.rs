@@ -299,9 +299,13 @@ impl Db {
                 }
                 a => a,
             };
+            // A comment on part of a file or card (comment.rs) was asked in the app, so it's said there only, and without
+            // Try again: its rule holds for what you say next, not for the same words sent as a new message.
+            let part = said.starts_with("<about_part>");
+            let address = address.filter(|_| !part);
             // Masked like a reply (it goes straight to the outbox): what it quotes first, so a key isn't cut short of its shape.
             let asked = crate::redact::mask(self, &said).text;
-            let text = crate::redact::mask(self, &interrupted_note(&asked, &crate::receipts::changed(self, run)?, address.is_some())).text;
+            let text = crate::redact::mask(self, &interrupted_note(&asked, &crate::receipts::changed(self, run)?, address.is_some() || part)).text;
             notes.push((run, bot, chat, conv, said, started, text, address));
         }
         let mut c = self.c();

@@ -104,11 +104,18 @@ export async function copyText(text: string | Promise<string>): Promise<void> {
   return navigator.clipboard.writeText(await text)
 }
 
+/** Bytes as base64, a piece at a time (a big file at once is too many arguments). */
+function toBase64(bytes: Uint8Array): string {
+  let s = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(s)
+}
+
 /** Save a file to Downloads; says where it went. (The desktop app's webview downloads nothing by itself.) */
-export async function saveDownload(name: string, text: string, type = 'application/json'): Promise<string> {
-  if (inDesktop) return localInvoke<string>('save_download', { name, text })
+export async function saveDownload(name: string, data: string | Uint8Array<ArrayBuffer>, type = 'application/json'): Promise<string> {
+  if (inDesktop) return localInvoke<string>('save_download', typeof data === 'string' ? { name, text: data } : { name, base64: toBase64(data) })
   const a = document.createElement('a')
-  a.href = URL.createObjectURL(new Blob([text], { type }))
+  a.href = URL.createObjectURL(new Blob([data], { type }))
   a.download = name
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)

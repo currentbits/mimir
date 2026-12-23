@@ -1461,7 +1461,7 @@ fn parked_ctx(db: &Db, a: &crate::db::Approval, who: Option<&str>, tainted: bool
 /// bot that handed the task over gone or no longer allowed to hand tasks over, and the call's own limits (the 20 emails
 /// a day among them). An ask is fine: it was just answered. Err says why it won't run.
 pub(super) fn still_allowed(ctx: &ToolCtx, a: &crate::db::Approval, args: &Value) -> Result<()> {
-    crate::comment::parked(&ctx.db, a.id)?;
+    crate::comment::parked(&ctx.db, a.id, &a.tool)?;
     if let Some(why) = ctx.db.approval_goal_halted(a.id)? {
         bail!("{why}, so its work waits; resume the goal and I'll ask again");
     }

@@ -193,9 +193,28 @@ pub(crate) fn sent_chat(name: &str) -> Option<i64> {
     Some(if neg { -n } else { n })
 }
 
+/// The reply each sent file went with, by the file's saved name: (bot, run). One search for them all (the mark's words are
+/// in the messages' index), so a long history costs little. The first reply that names it: the one it was sent with.
+fn sent_with(db: &Db) -> Result<HashMap<String, (i64, Option<i64>)>> {
+    let c = db.c();
+    let mut st = c.prepare(
+        "SELECT m.content, m.bot_id, m.run_id FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
+         WHERE messages_fts MATCH '\"file sent\"' AND m.role = 'assistant' ORDER BY m.id",
+    )?;
+    let mut out = HashMap::new();
+    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)))? {
+        let (content, bot, run) = row?;
+        for name in content.split(files::SENT_MARK).skip(1).filter_map(|s| s.split_once("]]")).map(|x| x.0) {
+            out.entry(name.to_string()).or_insert((bot, run));
+        }
+    }
+    Ok(out)
+}
+
 /// Files bots sent to these chats, still kept.
 fn sent_of(db: &Db, home: &Path, chats: &[i64]) -> Vec<Item> {
     let mut out = vec![];
+    let with = sent_with(db).unwrap_or_default();
     for e in std::fs::read_dir(home.join("media")).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let Some(chat) = sent_chat(&name).filter(|c| chats.contains(c)) else { continue };
@@ -205,15 +224,8 @@ fn sent_of(db: &Db, home: &Path, chats: &[i64]) -> Vec<Item> {
             continue;
         }
         let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-        // The reply it went with: which bot, and whether that run had read outside content (not known: it had).
-        let from: Option<(i64, Option<i64>)> = db
-            .c()
-            .query_row(
-                "SELECT bot_id, run_id FROM messages WHERE chat_id=?1 AND role='assistant' AND instr(content, ?2) > 0 ORDER BY id DESC LIMIT 1",
-                rusqlite::params![chat, format!("{}{name}]]", files::SENT_MARK)],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok();
+        // Which bot sent it, and whether that run had read outside content (not known: it had).
+        let from = with.get(&name).copied();
         let r = Ref::Sent { chat, name: name.clone() };
         out.push(Item {
             item: r.json(),
@@ -356,7 +368,6 @@ pub fn delete(db: &Db, home: &Path, r: &Ref) -> Result<()> {
     match r {
         Ref::File { ws, path } => {
             files::delete(db, *ws, path)?;
-            db.c().execute("DELETE FROM kept WHERE ws=?1 AND lower(path)=lower(?2)", rusqlite::params![ws, path])?;
         }
         Ref::Card { chat, id } => {
             db.card_delete(*chat, *id)?;
@@ -387,7 +398,7 @@ fn kept_name(text: &str) -> String {
     }
     let name = name.trim_matches(|c: char| matches!(c, '-' | ',' | ' ' | '\'' | '&' | '+')).to_string();
     let reserved = ["con", "prn", "aux", "nul"].contains(&name.to_lowercase().as_str())
-        || (name.len() == 4 && ["com", "lpt"].contains(&name[..3].to_lowercase().as_str()) && name.as_bytes()[3].is_ascii_digit());
+        || (name.len() == 4 && name.get(..3).is_some_and(|p| ["com", "lpt"].contains(&p.to_lowercase().as_str())) && name.as_bytes()[3].is_ascii_digit());
     if name.is_empty() {
         "Reply".into()
     } else if reserved {
@@ -560,6 +571,68 @@ mod tests {
         assert!(find(&db, &h.0, &Ref::File { ws, path: "src/f1.rs".into() }).unwrap().is_none());
         assert!(delete(&db, &h.0, &Ref::File { ws, path: "src/f1.rs".into() }).is_err());
         assert!(folder.join("src/f1.rs").exists());
+    }
+
+    #[test]
+    fn another_folder_never_gets_the_old_ones_versions() {
+        let (h, db) = Home::new("moved");
+        let dev = bot(&db, "Dev");
+        let ws = files::bot_ws(dev);
+        let to = |name: &str| {
+            let dir = if name.is_empty() { String::new() } else { h.0.join(name).display().to_string() };
+            if !name.is_empty() {
+                std::fs::create_dir_all(&dir).unwrap();
+            }
+            db.bot_save(&crate::db::Bot { workdir: dir, ..db.bot(dev).unwrap() }).unwrap();
+        };
+        let mine = || names(&list(&db, &h.0).unwrap()).into_iter().filter(|k| k.contains("notes.md")).count();
+        to("a");
+        files::write(&db, ws, "notes.md", "A secret v1", "create", false).unwrap();
+        files::write(&db, ws, "notes.md", "A v2", "replace", false).unwrap();
+        // A file of the person's own in the next folder, with the same name: not Mimir's.
+        std::fs::create_dir_all(h.0.join("b")).unwrap();
+        std::fs::write(h.0.join("b/notes.md"), "theirs").unwrap();
+        to("b");
+        assert_eq!(mine(), 0, "Mimir didn't write that one");
+        assert!(files::versions(&db, ws, "notes.md").unwrap().is_empty());
+        files::write(&db, ws, "notes.md", "B v1", "replace", false).unwrap();
+        assert_eq!(files::versions(&db, ws, "notes.md").unwrap().len(), 1, "only its own");
+        files::delete(&db, ws, "notes.md").unwrap();
+        // Back in the first folder (by way of none): its versions and marks are there again.
+        to("");
+        to("a");
+        let v = files::versions(&db, ws, "notes.md").unwrap();
+        assert_eq!(files::version_text(&db, ws, "notes.md", &v[0].id).unwrap(), ("A secret v1".into(), false));
+        assert_eq!((v.len(), mine()), (1, 1));
+        assert!(!files::read(&db, ws, "notes.md").unwrap().1, "still Mimir's own clean words");
+    }
+
+    #[test]
+    fn a_long_path_can_be_rewritten_and_brought_back() {
+        let (_h, db) = Home::new("long");
+        let path = format!("research/{}.md", "a".repeat(188));
+        assert_eq!(path.len(), 200, "the longest a path may be");
+        files::write(&db, 0, &path, "one", "create", false).unwrap();
+        files::write(&db, 0, &path, "two", "replace", false).unwrap();
+        let v = files::versions(&db, 0, &path).unwrap();
+        files::restore(&db, 0, &path, &v[0].id).unwrap();
+        assert_eq!(files::read(&db, 0, &path).unwrap().0, "one");
+        assert!(files::write(&db, 0, &format!("{path}x"), "one", "create", false).is_err());
+    }
+
+    #[test]
+    fn a_sent_file_is_its_first_replys() {
+        let (h, db) = Home::new("sent");
+        let (scout, other) = (bot(&db, "Scout"), bot(&db, "Other"));
+        db.pair(5, "My Telegram").unwrap();
+        files::send(&db, 5, 900, "plan.pdf", b"%PDF").unwrap();
+        let name = list(&db, &h.0).unwrap()[0].item["name"].as_str().unwrap().to_string();
+        // Said in a topic of that chat (logged under the topic's own number), and named again later by another bot.
+        let clean = reply(&db, scout, 77, &format!("Here it is.\n[[file:{name}]]"), false);
+        reply(&db, other, 5, &format!("As before: [[file:{name}]]"), true);
+        assert!(clean > 0);
+        let i = list(&db, &h.0).unwrap().remove(0);
+        assert_eq!((i.bot_id, i.outside, i.chat_id), (Some(scout), false, Some(5)));
     }
 
     #[test]
@@ -748,6 +821,11 @@ mod tests {
 
     #[test]
     fn a_kept_name_is_readable_and_safe() {
+        // Four bytes with a letter of two or three among them: not sliced through.
+        for t in ["Olá!", "Até", "1万", "Olá", "abcé", "éa1", "Com1", "com¹"] {
+            assert!(!kept_name(t).is_empty(), "{t}");
+        }
+        assert_eq!((kept_name("Olá!").as_str(), kept_name("Com1").as_str()), ("Olá", "Com1 reply"));
         assert_eq!(kept_name("Sure! Here's what I found.\n## Flights to Rome\n"), "Flights to Rome");
         assert_eq!(kept_name("../../etc/passwd"), "etc passwd");
         assert_eq!(kept_name(".hidden"), "hidden");

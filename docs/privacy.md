@@ -10,7 +10,8 @@ to the services you connected.
 | Memories, bots, chats (searchable by your bots with `chat_search`), routines, runs, approvals, meetings (transcripts, your notes, speaker names, summaries) | `~/.mimir/mimir.db` (one SQLite file; `MIMIR_HOME` moves it) |
 | Bot tokens, API keys (including Brave Search's), saved logins, tool-server tokens and sign-ins, the calendar link, the email and calendar app passwords, Google and Microsoft sign-ins | The OS keychain (macOS Keychain, Windows Credential Manager, the Linux keyring); on a server, its database; the data folder is owner-only (mode 0700) |
 | Your mailboxes' server names and addresses (not their passwords), the Outlook app's client ID | `~/.mimir/mimir.db` (settings) |
-| The chats' file workspaces (notes, lists, drafts bots keep, replies you kept) | `~/.mimir/files/chat-<id>/`, with earlier versions (the last 20 per file) under `.history/` |
+| The chats' file workspaces (notes, lists, drafts bots keep, replies you kept) | `~/.mimir/files/chat-<id>/`, with earlier versions (the last 20 per file) under `.history/`; for a bot with a working folder of yours, its versions are in `~/.mimir/files/bot-<id>-history/` |
+| Pinned cards with their earlier versions (the last 20 per card), which replies you kept, and for a change you asked for to part of a file or card, the text from before it (30 days, for **Undo**) | `~/.mimir/mimir.db`; gone with the card, the file, the chat's history or the bot |
 | Photos you send (and a scanned PDF's pages) | `~/.mimir/media/`, deleted after 60 days (a Claude Code turn gets a private copy of its own photos only, deleted after the reply) |
 | A file's text you send (PDF, Word, Excel, text file) | In the chat's history, with your message |
 | Each bot's browser profile (its logins and cookies on sites) | `~/.mimir/browser/`; deleted with the bot |

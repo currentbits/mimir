@@ -318,6 +318,8 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
         // A comment on part of a file or card: from now on its rule holds for this run (comment.rs).
         if let Some(c) = ctx.comment {
             comment::bind(&ctx.db, c, run)?;
+        } else if kind == "message" && matches!(trigger, Trigger::Message(_)) && ctx.depth == 0 && ctx.conv == ctx.chat_id {
+            comment::follow(&ctx.db, ctx.bot_id, ctx.chat_id, run)?;
         }
         // Replies to a person stream into a live draft the UI can show as it's written.
         // Not guest mode's: its reply goes elsewhere, and what you write in your private chat meanwhile mustn't steer it.
