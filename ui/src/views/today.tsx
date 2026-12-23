@@ -184,7 +184,7 @@ export function TodayView(props: Props) {
     return invoke<TodayData>('today', { since: visit.since, until: midnight.getTime() / 1000 })
   }, [visit.since], 30_000)
   const data = today.data
-  // Due and done tasks; a date-only deadline is a calendar day on the viewer's device. Refresh when a sheet closes.
+  // Due and done tasks; a date-only deadline is a calendar day on the viewer's device. Refresh when a page over Today closes.
   const day = new Date(clock.getTime() - clock.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
   const tasks = useLoad(() => props.active ? invoke<Task[]>('tasks') : Promise.resolve(null), [props.active], 30_000)
   const running = useRunning()

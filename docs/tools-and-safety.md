@@ -48,7 +48,11 @@ Each bot has a tool allowlist on its page; tools outside it are hidden from that
 ## Allow, ask, deny
 
 Every tool has a rule under **Settings → Permissions**: *allow*, *ask* or *deny*. *Ask* sends Approve / Deny buttons
-to Telegram, Slack or Discord and shows a card in the app with **Deny…**, **Allow for…** and **Allow once**. **Allow
+to Telegram, Slack or Discord and shows a card in the app with **Deny…**, **Allow for…** and **Allow once**. The card
+sits at the end of the conversation that asked, after the reply it's part of (in a bot's own chat, only that bot's),
+and never covers a message. Requests from other bots and chats, and a routine's, wait in one line at the top of the
+window ("Scout is waiting for your OK · Review", "2 more waiting · Review", with "answer within 4 min" when one runs
+out soon) that opens Inbox at the most urgent. **Allow
 once** is always the main button, however often you've allowed the same thing before: saying yes a few times isn't a
 yes for longer. If the buttons can't be sent (the app is down, a rate limit), Mimir tries again a few times over a
 minute; then it sends a plain message saying it needs your OK and to answer in the app. If even that can't be sent, the
@@ -90,7 +94,9 @@ number still picks a button. In the app, **Deny…** takes an optional reason. T
 words and carries on with that, instead of only saying it wasn't done. A routine's ask has moved on by the time you
 answer, so your reason goes into that chat's conversation for the bot's next turn there.
 
-**Edit before it goes.** An email's card (to send, or to draft after outside content) has **Edit** in the app: change
+**Edit before it goes.** An email's card (to send, or to draft after outside content) shows who it's from and to, the
+cc and the subject as lines of their own, and the whole text with its line breaks, under any note about why it asks. It
+has **Edit** in the app: change
 the subject and text, then approve, and that's what goes. Who it's to, the cc and the account can't be changed on the
 card, and the edited email is checked again (one-line subject, whole on the card). In a messaging app the card has
 **Edit in Mimir**, a link to it in the web app, when Mimir runs as a server with an https address.

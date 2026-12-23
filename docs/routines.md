@@ -55,7 +55,7 @@ appears in Activity. The notice follows the routine’s delivery setting.
 A goal is one thing you want a bot to see through, over days if need be: "find a plumber who can come this week", "get
 the insurance refund paid". Ask the bot to keep at it and it sets the chat's goal (`goal_set`): the goal in your words,
 what has to be true for it to be done, and a progress line it keeps up to date (`goal_update`). A chat has one goal at a
-time. It's pinned at the top of the chat, and the chat's header shows it.
+time. It's pinned at the top of the chat (in a bot's own chat, only when that bot set it), and the chat's header shows it.
 
 While the goal is on, the follow-ups the bot books in that chat, and tasks it hands to another bot, belong to it
 (marked *For the goal* in the Routines tab). Routines you ask for stay yours, whatever happens to the goal. Its card has these

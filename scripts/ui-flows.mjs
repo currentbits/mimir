@@ -29,6 +29,16 @@ const tab = name => name === 'Chat' ? p.locator('.side-panel-close')
 const leavePage = async () => { await p.keyboard.press('Escape'); await p.locator('.place').waitFor({ state: 'hidden' }) }
 const say = async text => { const box = p.locator('textarea').first(); await box.fill(text); await box.press('Enter') }
 const until = async (fn, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await p.waitForTimeout(300) } return false }
+const db = `${process.env.MIMIR_HOME || '/tmp/flow-home'}/mimir.db`
+const sql = q => execFileSync('sqlite3', [db, q]).toString().trim()
+// Real boxes: the approval cards in the open chat's thread, how many messages (or the composer) any of them overlaps,
+// and whether each comes after the last message.
+const cardBoxes = (pg = p) => pg.evaluate(() => {
+  const box = e => e.getBoundingClientRect(), hit = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1
+  const cards = [...document.querySelectorAll('.thread .approval')].map(box), msgs = [...document.querySelectorAll('.thread .msg-user, .thread .msg-bot')].map(box)
+  const others = [...msgs, ...[...document.querySelectorAll('.composer')].map(box)], last = msgs.at(-1)
+  return { cards: cards.length, over: cards.reduce((n, c) => n + others.filter(o => hit(c, o)).length, 0), after: cards.every(c => !last || c.top >= last.bottom) }
+})
 
 // A separate first visit, with simulated connection and sample responses. Previewing a task
 // must not save a bot or start a conversation. Use a phone viewport for the longest step.
@@ -286,9 +296,25 @@ check('delegation answer shows', await until(async () => (await main()).includes
 // An approval card in the app: MAKE BOT → Allow
 await say('MAKE BOT for prices')
 check('approval card appears', await until(async () => (await p.locator('.approval').count()) > 0))
+const inThread = await cardBoxes()
+check('the card is in its own bot\'s thread, after the reply, over no message', inThread.cards === 1 && inThread.over === 0 && inThread.after, JSON.stringify(inThread))
+const makeBot = (await api('inbox')).approvals.find(a => a.tool === 'bot_create')
+await bot('Search').click()
+const bar = p.locator('.approval-bar')
+check("another bot's chat shows only the bar", await until(async () => await bar.isVisible() && (await bar.innerText()).includes('Ada is waiting for your OK')
+  && /answer within [1-5] min/.test(await bar.innerText())) && await p.locator('.thread .approval').count() === 0, await bar.innerText().catch(() => 'no bar'))
+const barBox = await bar.boundingBox(), topBox = await p.locator('.chat-top').boundingBox()
+check('the bar is in the flow, above the chat, covering nothing', barBox.y + barBox.height <= topBox.y + 1)
+await bar.getByRole('button').click()
+check('the bar opens that request in Inbox', await until(() => p.locator(`#inbox-approval-${makeBot?.id}:focus`).isVisible()))
+await p.keyboard.press('Escape')
+await bot('Ada').click()
+await p.locator('.thread .approval').waitFor()
 const allow = p.locator('.approval').getByRole('button', { name: 'Allow once', exact: true }).first()
 await allow.click().catch(e => errs.push('allow: ' + e.message))
 check('bot made after approving', await until(async () => (await p.locator('.rail-item', { hasText: 'Scout' }).count()) > 0, 20000))
+// The reply that made it ends first: a message sent while it's being written would only add to it.
+await until(async () => (await placeholder())?.startsWith('Message Ada'), 10000)
 
 // Deny with a reason: the bot is told why, in your words
 await say('FORGET 999')
@@ -297,6 +323,90 @@ await p.locator('.approval').getByRole('button', { name: 'Deny…' }).click()
 await p.locator('.approval input[aria-label="Why not"]').fill('keep that one')
 await p.locator('.approval').getByRole('button', { name: 'Deny', exact: true }).click()
 check('the bot is told why', await until(async () => (await main()).includes('Denied: keep that one')))
+
+// An email card: who from and to, and the subject, as labelled lines; the text with its line breaks; a note from the
+// core above it. In the chat, the Edit form and Inbox alike.
+const [ada0, ada1] = sql("SELECT chat_id, bot_id FROM messages WHERE content LIKE '%hello Ada%' LIMIT 1").split('|')
+const mailBody = 'Hi Sam,\n\nThe plan is on.\nBring the map.\n\nAda'
+const mailDraft = JSON.stringify({ to: 'sam@example.com', cc: 'kim@example.com', account: 'home', subject: 'The plan', body: mailBody, to_shown: 'sam@example.com', cc_shown: 'kim@example.com' })
+const mailId = sql(`INSERT INTO approvals(chat_id, bot_id, tool, summary, created_at, expires_at, kind, draft) VALUES (${ada0}, ${ada1}, 'email_send',
+  'This run read from Bank, which you marked sensitive. Send an email to sam@example.com (cc kim@example.com) from home: "The plan" — ${mailBody.replace(/\s+/g, ' ')}',
+  strftime('%s','now'), strftime('%s','now') + 3000, 'sensitive', '${mailDraft}'); SELECT last_insert_rowid();`)
+const mail = p.locator('.thread .approval', { hasText: 'The plan' })
+await mail.waitFor()
+const lines = await mail.locator('.email-head').innerText()
+check('an email card shows From, To, Cc and Subject as lines', ['From\nhome', 'To\nsam@example.com', 'Cc\nkim@example.com', 'Subject\nThe plan'].every(l => lines.replace(/\t/g, '\n').includes(l)), lines)
+check('and its text with its line breaks, whole', await mail.locator('.email-body').innerText() === mailBody)
+check('the sensitive note shows above it', (await mail.locator('.what-note').innerText()).startsWith('This run read from Bank'))
+const withMail = await cardBoxes()
+check('the email card overlaps no message', withMail.over === 0 && withMail.cards === 1, JSON.stringify(withMail))
+await mail.getByRole('button', { name: 'Edit', exact: true }).click()
+check('the Edit form keeps the lines and the line breaks', (await mail.locator('.draft-edit .email-head').innerText()).includes('sam@example.com')
+  && await mail.getByLabel('Text').inputValue() === mailBody && await mail.getByLabel('Subject').inputValue() === 'The plan')
+await mail.getByLabel('Text').fill(mailBody + '\nP.S.')
+await p.waitForTimeout(2500)
+check('an edit survives polling', await mail.getByLabel('Text').inputValue() === mailBody + '\nP.S.')
+await mail.getByRole('button', { name: 'Undo edits' }).click()
+await p.locator('.inbox-item').click()
+check('Inbox shows the same lines', await until(async () => (await p.locator(`#inbox-approval-${mailId} .email-body`).innerText().catch(() => '')) === mailBody))
+await p.keyboard.press('Escape')
+await mail.getByRole('button', { name: 'Deny…' }).click()
+await mail.locator('input[aria-label="Why not"]').fill('not yet')
+await p.waitForTimeout(2500)
+check('a half-typed reason survives polling', await mail.locator('input[aria-label="Why not"]').inputValue() === 'not yet')
+await mail.getByRole('button', { name: 'Deny', exact: true }).click()
+check('denied from the chat', await until(async () => sql(`SELECT status FROM approvals WHERE id=${mailId}`) === 'denied'))
+
+// A goal shows in its own bot's chat and in the shared chat, not in another bot's.
+sql(`INSERT OR REPLACE INTO goals(bot_id, chat_id, text, done_when, status, progress, created_at, updated_at) VALUES (${ada1}, ${ada0}, 'ADA-GOAL refund', 'it is paid', 'active', '', strftime('%s','now'), strftime('%s','now'))`)
+await bot('Search').click(); await p.waitForTimeout(300); await bot('Ada').click()
+const goal = p.locator('.pinned-card', { hasText: 'ADA-GOAL' })
+check("the goal shows in its bot's own chat", await until(() => goal.isVisible()))
+await bot('Search').click()
+await until(async () => (await p.locator('.composer textarea').getAttribute('placeholder'))?.includes('Search'))
+await p.waitForTimeout(1200)
+check("and not in another bot's", await goal.count() === 0)
+await p.locator('.rail-chat').first().click()
+check('the shared chat still shows it', await until(() => goal.isVisible()))
+sql(`DELETE FROM goals WHERE chat_id=${ada0}`)
+
+// On a phone (touch, no hover) the icons beside messages are hidden; a long press on a message opens its menu, a
+// press that moves (a scroll) doesn't, and Save as task leaves Open task in reach.
+{
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  const ph = await ctx.newPage()
+  ph.on('pageerror', e => errs.push('phone: ' + e.message))
+  await ph.addInitScript(() => { localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1') })
+  await ph.goto(`${SERVER}/#bot-${ada1}`)
+  const reply = ph.locator('.msg-bot').filter({ hasText: 'OK: hello Ada' }).last()
+  await reply.waitFor()
+  await reply.scrollIntoViewIfNeeded()
+  check('touch hides the icons beside messages', !(await reply.getByRole('button', { name: 'Copy reply' }).isVisible()))
+  const cdp = await ctx.newCDPSession(ph)
+  const touch = async (dy, ms) => {
+    const r = await reply.locator('.msg-bubble').boundingBox(), x = r.x + 20, y = r.y + r.height / 2
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    if (dy) for (let i = 1; i <= 4; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - dy * i / 4 }] })
+    await ph.waitForTimeout(ms)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+  const menu = ph.getByRole('menu')
+  await touch(60, 800)
+  check('a press that scrolls opens no menu', await menu.count() === 0)
+  await touch(0, 800)
+  check('a long press opens the message menu', await until(() => menu.isVisible(), 3000)
+    && (await menu.getByRole('menuitem').allInnerTexts()).join('|') === 'Copy|Save as task|Branch from here|Select text')
+  check('its items fit a finger', (await menu.getByRole('menuitem').evaluateAll(els => els.map(e => e.getBoundingClientRect().height))).every(h => h >= 44))
+  await menu.getByRole('menuitem', { name: 'Save as task' }).click()
+  const open = reply.getByRole('button', { name: 'Open task' })
+  check('after saving, Open task is in reach', await until(() => open.isVisible()) && (await open.boundingBox()).height >= 44)
+  await touch(0, 800)
+  check('and in the menu', await until(() => menu.getByRole('menuitem', { name: 'Open task' }).isVisible(), 3000))
+  await menu.getByRole('menuitem', { name: 'Select text' }).click()
+  check('Select text selects that message', await until(async () => (await ph.evaluate(() => getSelection()?.toString() ?? '')).includes('OK: hello Ada'), 2000))
+  await ctx.close()
+}
+await bot('Ada').click()
 
 // Routines: create by chat, pause, resume, run now, edit, delete
 await say('set a ROUTINE')
@@ -491,7 +601,6 @@ for (const t of ['Memory', 'Skills', 'Routines', 'Activity', 'Chat']) {
 }
 // A chat past the 200 messages the UI loads (issue #7): replies alternate a lookup (no chip) and a saved memory (a chip),
 // so each exchange shifts which reply sits where. Three more exchanges: no page errors, the window still there.
-const db = `${process.env.MIMIR_HOME || '/tmp/flow-home'}/mimir.db`
 const seed = `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250),
   c AS (SELECT chat_id, bot_id FROM messages WHERE content LIKE '%hello Ada%' LIMIT 1)`
 execFileSync('sqlite3', [db, `${seed} INSERT INTO tool_calls(run_id, chat_id, tool, summary, decision, ok, result, ts)
@@ -591,7 +700,6 @@ await api('delete_routine', { chat_id: 0, id: review.id })
 
 // Answering several cards at once (#364): Allow covers only plain asks, each listed whole with the action before any
 // note; the cards that need their own look are named with why, and stay. Always says what it turns off (#362).
-const sql = q => execFileSync('sqlite3', [db, q]).toString().trim()
 const [adaChat, adaBot] = sql("SELECT chat_id, bot_id FROM messages WHERE content LIKE '%hello Ada%' LIMIT 1").split('|')
 const longAction = `Open https://example.com/${'a/'.repeat(90)}TAIL-B-VISIBLE`
 const seedCard = (tool, kind, summary, site = null) => sql(`INSERT INTO approvals(chat_id, bot_id, tool, summary, created_at, expires_at, kind, site)

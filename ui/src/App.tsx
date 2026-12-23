@@ -3,14 +3,14 @@ import { inDesktop, invoke, localInvoke, probe, remoteServer, saveDownload, setW
 import { moodOf, type Mood } from './face'
 import { ahead, setLooks } from './format'
 import { ask, AskHost, tell, Avatar, Icon, Page, Segmented, SidePanel } from './ui'
-import { CHANNEL, useLoad, LOCAL, HOUSEHOLD, Bots, online, presenceOf } from './shared'
+import { CHANNEL, useLoad, LOCAL, HOUSEHOLD, INCOGNITO, Bots, online, presenceOf } from './shared'
 import type { Tab, Status, Busy, Bot, Chat, Inbox, ComputerStatus, Pause } from './types'
 import { LoadingRows } from './foundation'
 import { ActivityView } from './views/activity'
 import { BotImport, BotPage } from './views/bot'
 import { Paused, pausedText, ChatView, Menu, pauseChoices } from './views/chat'
 import { ComputerView } from './views/computer'
-import { inboxCounts, Approvals, InboxView, SignInForm } from './views/inbox'
+import { inboxCounts, ApprovalBar, InboxView, SignInForm } from './views/inbox'
 import { MeetingsView } from './views/meetings'
 import { MemoryView } from './views/memory'
 import { Onboarding } from './views/onboarding'
@@ -502,6 +502,10 @@ function Main() {
   // takes the chat's place until closed.
   const panelShown = view === 'chat' && !!panel && !household
   const chatHidden = surface !== 'chat' || pageOpen || (panelShown && narrow)
+  // A live request shows in the thread that asked (in a bot's own chat, only that bot's); while that chat is on screen
+  // it's left out of the bar, which has the rest.
+  const asksHere = chatHidden || household ? [] : approvals.filter(a => !a.parked
+    && a.chat_id === (incognito && chat.chat_id === LOCAL ? INCOGNITO : chat.chat_id) && (!botChat || a.bot_id === current))
   // One of the chat's tools, for a chat: beside it, or as a page (with the run or routine to show, if any).
   const sectionOf = (v: Tool, id: number, j?: Jump | null) => <>
     {v === 'memory' && <MemoryView key={id} chatId={id} onChange={chats.reload} />}
@@ -675,7 +679,7 @@ function Main() {
       </aside>
 
       <main ref={mainRef} className={'main' + (panelShown ? narrow ? ' panel-over' : ' has-panel' : '')}>
-        {!chatHidden && <Approvals list={approvals} chats={list} chatName={chatName} onDecided={inbox.reload} onOpen={() => openInbox()} />}
+        {view !== 'inbox' && view !== 'today' && <ApprovalBar list={approvals.filter(a => !asksHere.includes(a))} here={asksHere.length} onOpen={openInbox} />}
         {signIn && <SignInForm onClose={() => { setSignIn(false); inbox.reload() }} />}
 
         {surface === 'today' && (
@@ -696,7 +700,7 @@ function Main() {
           ) : (
             <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} message={jump?.tab === 'chat' ? jump : undefined} chat={chat} bots={botList} onTurn={chats.reload}
               incognito={incognito && chat.chat_id === LOCAL} setIncognito={setIncognito} openBot={openBot} openSettings={openSettings} top={top}
-              botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} />
+              botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} asks={asksHere} onDecided={inbox.reload} />
           )}
         </div>
 
