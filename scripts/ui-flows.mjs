@@ -269,6 +269,8 @@ await p.locator('.thread .approval').waitFor()
 const allow = p.locator('.approval').getByRole('button', { name: 'Allow once', exact: true }).first()
 await allow.click().catch(e => errs.push('allow: ' + e.message))
 check('bot made after approving', await until(async () => (await p.locator('.rail-item', { hasText: 'Scout' }).count()) > 0, 20000))
+// The reply that made it ends first: a message sent while it's being written would only add to it.
+await until(async () => (await placeholder())?.startsWith('Message Ada'), 10000)
 
 // Deny with a reason: the bot is told why, in your words
 await say('FORGET 999')
