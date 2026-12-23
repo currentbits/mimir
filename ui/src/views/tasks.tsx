@@ -49,7 +49,7 @@ const LONG = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeri
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
 
 /** "Today", "Tomorrow", "Friday", "Mon 6 Jan"; the year only when it isn't this one. */
-function dayText(due: string, today: string) {
+export function dayText(due: string, today: string) {
   const n = diffDays(due, today)
   if (n === 0) return 'Today'
   if (n === 1) return 'Tomorrow'

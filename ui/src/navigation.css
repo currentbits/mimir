@@ -107,6 +107,8 @@
   .routine-actions { grid-column: 2; margin: 4px 0 0 -2px; }
   .presets, .stats, .tool-grid { grid-template-columns: 1fr; }
   .tool-grid .row:nth-child(odd) { border-right: 0; }
+  .suggest-head { flex-wrap: wrap; gap: 2px 10px; }
+  .suggest-head small { order: 1; flex-basis: 100%; }
 }
 
 /* A page's back button: on a phone, for pages the tab bar doesn't have. */

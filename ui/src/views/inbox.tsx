@@ -218,10 +218,10 @@ const plain = (s = '') => s.replace(/[\u202a-\u202e\u2066-\u2069\u200e\u200f\u06
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
 
 /** An email card read from its draft: the notes the core put before the email (an Ask first rule, a sensitive source, a
- *  routine's drift, a helper asking for another bot) and the verb. Null unless the summary is exactly that email, as
+ *  routine's drift, a helper asking for another bot), the verb, and the email as one line without its text. Null unless the summary is exactly that email, as
  *  gate.rs describe_email writes it (its text may be cut short there: the draft has all of it); then the card shows its
  *  summary whole, as before. */
-function emailOf(a: Approval): { before: string; verb: string } | null {
+export function emailOf(a: Approval): { before: string; verb: string; line: string } | null {
   const d = a.draft
   if (!d || (a.tool !== 'email_send' && a.tool !== 'email_draft')) return null
   const verb = a.tool === 'email_send' ? 'Send' : 'Draft'
@@ -235,7 +235,7 @@ function emailOf(a: Approval): { before: string; verb: string } | null {
   }
   const body = squash(plain(d.body)), said = squash(rest)
   if (cut ? !body.startsWith(said) : body !== said) return null
-  return { before: a.summary.slice(0, at).trim(), verb }
+  return { before: a.summary.slice(0, at).trim(), verb, line: plain(`${verb === 'Send' ? 'Email' : 'Draft an email to'} ${d.to_shown ?? d.to}${d.cc?.trim() ? ` (cc ${d.cc_shown ?? d.cc})` : ''}: “${d.subject ?? ''}”`) }
 }
 
 /** Who an email is from and to, as labelled lines (look-alike addresses flagged by the core in to_shown / cc_shown). */

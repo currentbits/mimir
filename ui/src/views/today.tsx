@@ -12,10 +12,11 @@ import { INCOGNITO, useLoad } from '../shared'
 import { Avatar, Icon, Segmented } from '../ui'
 import type { Bot, Chat, Inbox, Routine, Run, Tab } from '../types'
 import { RUN_TITLE } from './activity'
-import { failure } from './inbox'
+import { emailOf, failure } from './inbox'
 import { RunRow, useRunning } from './running'
 import { byPref, Customize, prefRank, PrefChoices, PrefNotice, useBriefings, type BriefingCategory, type BriefingGo, type BriefingSection, type Briefings } from './briefing'
 import { OpportunityRows, OpportunitySettings, useOpportunities } from './opportunities'
+import { dayText } from './tasks'
 import './today.css'
 
 
@@ -92,13 +93,12 @@ function sinceText(ts: number) {
   return `Since ${a.replace(/^(Today|Yesterday) /, (_, d: string) => d === 'Today' ? '' : 'yesterday ')}`
 }
 
-/** How soon, after its clock time: "in 25 min", "in 1 h 40 min", "in 5 h". */
+/** How soon, after its clock time: "in 25 min", "in 5 h" (the clock time beside it is exact). */
 function soon(ts: number, nowS: number) {
   const m = Math.round((ts - nowS) / 60)
   if (m <= 0) return 'due now'
   if (m < 60) return `in ${m} min`
-  const h = Math.floor(m / 60), r = m % 60
-  return h < 3 && r ? `in ${h} h ${r} min` : `in ${Math.round(m / 60)} h`
+  return `in ${Math.round(m / 60)} h`
 }
 
 const routineKind = (r: Routine) => r.quiet ? 'Quiet check' : r.followup ? 'Follow-up' : r.once ? 'Reminder' : r.watch ? 'Watch' : 'Routine'
@@ -118,9 +118,11 @@ function needsOf(p: Props, botName: (id: number) => string, where: (id: number) 
   if (inbox.damage) add({ key: 'damage', rank: 0, tone: 'blocked', lead: glyph('alert'), title: 'The database reports damage', desc: inbox.damage, action: 'See what to do', go: () => openInbox('needs') })
   for (const t of troubled) add({ key: `bot-${t.id}`, rank: 3, tone: 'blocked', lead: face(t.id, true), title: `${botName(t.id)} can’t connect`, desc: t.text, action: 'Fix', go: () => openBot(t.id) })
   for (const a of inbox.approvals) {
-    const left = a.expires_at - now()
+    const left = a.expires_at - now(), mail = emailOf(a)
     add({
-      key: `approval-${a.id}`, rank: a.parked ? 2 : 1, due: a.expires_at, tone: 'waiting', lead: face(a.bot_id), title: a.summary,
+      key: `approval-${a.id}`, rank: a.parked ? 2 : 1, due: a.expires_at, tone: 'waiting', lead: face(a.bot_id),
+      // An email by who it's to and its subject; its text is on the card.
+      title: mail && !mail.before ? mail.line : a.summary,
       desc: `${!a.parked && left > 0 && left < 3600 ? `Answer within ${Math.max(1, Math.round(left / 60))} min · ` : ''}${botName(a.bot_id)} asks in ${where(a.chat_id)} · ${ago(a.created_at)}`,
       action: 'Review', go: () => openInbox(`approval-${a.id}`),
     })
@@ -266,7 +268,7 @@ export function TodayView(props: Props) {
     key: `task-${t.id}`, things: [`task-${t.id}`],
     node: <Item tone={t.due < day ? 'blocked' : 'waiting'} onClick={() => openTasks(t.id)} testid="today-task-item" data={{ 'data-task': t.id }}
       lead={<span className="today-glyph" aria-hidden="true"><Icon name="check" size={15} /></span>}
-      title={t.title} desc={`${t.due < day ? `Overdue since ${t.due}` : 'Due today'}${t.priority === 'high' ? ' · high priority' : ''}${t.bot_id ? ' · ' + botName(t.bot_id) : ''}`} />,
+      title={t.title} desc={`${t.due < day ? `Overdue · ${dayText(t.due, day)}` : 'Due today'}${t.priority === 'high' ? ' · high priority' : ''}${t.bot_id ? ' · ' + botName(t.bot_id) : ''}`} />,
   }))
   const routineRows: Row[] = (data?.upcoming ?? []).map(r => {
     const ran = results.find(x => x.routine === r.id)

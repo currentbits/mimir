@@ -26,7 +26,8 @@
 /* The bots: one row that scrolls sideways within itself when they don't fit. */
 .today-talk {
   display: flex; align-items: center; gap: 8px; margin: 14px calc(-1 * clamp(14px, 4vw, 32px)) 0;
-  padding: 2px clamp(14px, 4vw, 32px); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity;
+  padding: 2px clamp(14px, 4vw, 32px); overflow-x: auto; scrollbar-width: none;
+  scroll-snap-type: x proximity; scroll-padding-inline: clamp(14px, 4vw, 32px);
 }
 .today-talk::-webkit-scrollbar { display: none; }
 .today-talk-btn {
