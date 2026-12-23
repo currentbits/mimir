@@ -109,6 +109,12 @@ const routineKind = (r: Routine) => r.quiet ? 'Quiet check' : r.followup ? 'Foll
 /** `things` names what a row is about (approval-3, run-12, routine-4, task-7, goal-2), so nothing gets two rows. */
 type Need = { key: string; things: string[]; rank: number; tone: Tone; lead: ReactNode; title: string; desc: string; action: string; go: () => void; due?: number; routine?: number | null }
 
+/** What a request asks: an email by who it's to and its subject (its text is on the card), anything else as the core says it. */
+function askTitle(a: Inbox['approvals'][number]): string {
+  const mail = emailOf(a)
+  return mail && !mail.before ? mail.line : a.summary
+}
+
 function needsOf(p: Props, botName: (id: number) => string, where: (id: number) => string, inbox: Inbox): Need[] {
   const { troubled, openBot, openChat, openInbox } = p
   const face = (id: number, sad = false) => <Avatar id={id} name={botName(id)} size={28} mood={sad ? 'sad' : 'asking'} still />
@@ -118,11 +124,10 @@ function needsOf(p: Props, botName: (id: number) => string, where: (id: number) 
   if (inbox.damage) add({ key: 'damage', rank: 0, tone: 'blocked', lead: glyph('alert'), title: 'The database reports damage', desc: inbox.damage, action: 'See what to do', go: () => openInbox('needs') })
   for (const t of troubled) add({ key: `bot-${t.id}`, rank: 3, tone: 'blocked', lead: face(t.id, true), title: `${botName(t.id)} can’t connect`, desc: t.text, action: 'Fix', go: () => openBot(t.id) })
   for (const a of inbox.approvals) {
-    const left = a.expires_at - now(), mail = emailOf(a)
+    const left = a.expires_at - now()
     add({
       key: `approval-${a.id}`, rank: a.parked ? 2 : 1, due: a.expires_at, tone: 'waiting', lead: face(a.bot_id),
-      // An email by who it's to and its subject; its text is on the card.
-      title: mail && !mail.before ? mail.line : a.summary,
+      title: askTitle(a),
       desc: `${!a.parked && left > 0 && left < 3600 ? `Answer within ${Math.max(1, Math.round(left / 60))} min · ` : ''}${botName(a.bot_id)} asks in ${where(a.chat_id)} · ${ago(a.created_at)}`,
       action: 'Review', go: () => openInbox(`approval-${a.id}`),
     })
@@ -361,7 +366,7 @@ export function TodayView(props: Props) {
         {customize && <Customize b={b} id={ids.custom}><OpportunitySettings o={opps} /></Customize>}
       </header>
 
-      {view === 'week' ? <WeekView b={b} go={go} botName={botName} /> : <>
+      {view === 'week' ? <WeekView b={b} go={go} botName={botName} asks={inbox?.approvals ?? []} /> : <>
         <Section title="Needs you" testid="today-attention" cls="attention"
           menu={<MenuLink onClick={() => openInbox('needs')}>Open Inbox</MenuLink>}>
           {needs == null ? props.inboxError ? <Failed error={props.inboxError} retry={props.retryInbox} /> : <LoadingRows label="Loading what needs you" />
@@ -432,7 +437,7 @@ export function TodayView(props: Props) {
 // ---------------- This week ----------------
 
 /** The weekly briefing's sections, in Today's rows; each section's ⋯ holds your say on it and where to see all. */
-function WeekView({ b, go, botName }: { b: Briefings; go: (g: BriefingGo) => void; botName: (id: number) => string }) {
+function WeekView({ b, go, botName, asks }: { b: Briefings; go: (g: BriefingGo) => void; botName: (id: number) => string; asks: Inbox['approvals'] }) {
   const w = b.weekly
   return (
     <div className="today-week" data-testid="briefing" data-kind="weekly">
@@ -444,14 +449,15 @@ function WeekView({ b, go, botName }: { b: Briefings; go: (g: BriefingGo) => voi
               {s.all && <MenuLink onClick={() => go(s.all!)} testid={`briefing-all-${s.category}`}>See all</MenuLink>}
               <PrefChoices b={b} category={s.category} />
             </>}>
-            <WeekRows s={s} go={go} botName={botName} />
+            <WeekRows s={s} go={go} botName={botName} asks={asks} />
           </Section>
         ))}
     </div>
   )
 }
 
-function WeekRows({ s, go, botName }: { s: BriefingSection; go: (g: BriefingGo) => void; botName: (id: number) => string }) {
+function WeekRows({ s, go, botName, asks }: { s: BriefingSection; go: (g: BriefingGo) => void; botName: (id: number) => string; asks: Inbox['approvals'] }) {
+  const titleOf = (it: BriefingSection['items'][number]) => { const a = asks.find(x => `approval-${x.id}` === it.key); return a ? askTitle(a) : it.title }
   if (!s.items.length) return <p className="today-quiet-line">{s.empty}</p>
   return (
     <>
@@ -460,7 +466,7 @@ function WeekRows({ s, go, botName }: { s: BriefingSection; go: (g: BriefingGo) 
           <li key={it.key}>
             <Item tone={it.tone} onClick={() => go(it.go)} testid="briefing-item" data={{ 'data-key': it.key }}
               lead={it.bot_id != null ? <Avatar id={it.bot_id} name={botName(it.bot_id)} size={28} still /> : <span className="today-glyph" aria-hidden="true"><Icon name="check" size={15} /></span>}
-              title={it.title} desc={`${it.detail}${it.at != null ? ' · ' + ago(it.at) : ''}`} />
+              title={titleOf(it)} desc={`${it.detail}${it.at != null ? ' · ' + ago(it.at) : ''}`} />
           </li>
         ))}
       </ul>
