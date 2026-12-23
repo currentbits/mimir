@@ -137,20 +137,24 @@ class H(BaseHTTPRequestHandler):
     def gateway(self):
         ws = mockws.upgrade(self)
         conn["ws"], noack[0] = ws, False
-        ws.send({"op": 10, "d": {"heartbeat_interval": 1000}})
-        ws.recv()  # IDENTIFY
-        log("identify")
-        ws.send({"op": 0, "t": "READY", "s": 0, "d": {"user": {"id": BOT_ID, "username": BOT_NAME}}})
-        while True:
-            v = ws.recv()
-            if v is None:
-                break
-            if v.get("op") == 1:
-                log("heartbeat")
-                if not noack[0]:
-                    ws.send({"op": 11})
-        if conn["ws"] is ws:
-            conn["ws"] = None
+        try:
+            ws.send({"op": 10, "d": {"heartbeat_interval": 1000}})
+            ws.recv()  # IDENTIFY
+            log("identify")
+            ws.send({"op": 0, "t": "READY", "s": 0, "d": {"user": {"id": BOT_ID, "username": BOT_NAME}}})
+            while True:
+                v = ws.recv()
+                if v is None:
+                    break
+                if v.get("op") == 1:
+                    log("heartbeat")
+                    if not noack[0]:
+                        ws.send({"op": 11})
+        finally:
+            # Also when it ended with an error (the bot dropped it, on a busy machine): a later /control/close or dispatch
+            # must not write to this one.
+            if conn["ws"] is ws:
+                conn["ws"] = None
 
 
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
