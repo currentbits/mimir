@@ -706,8 +706,9 @@ function TaskEditor({ task, presetProject, presetDue, tasks, projects, bots, cha
             <ul className="task-steps" aria-labelledby={f.steps}>
               {d.steps.map((s, i) => (
                 <li key={i} className={'task-step' + (s.done ? ' done' : '')} data-testid="task-step">
-                  <input type="checkbox" checked={s.done} aria-label={`Step ${i + 1} done`}
-                    onChange={e => set('steps', d.steps.map((x, j) => j === i ? { ...x, done: e.target.checked } : x))} />
+                  {/* The label is its touch area on a phone. */}
+                  <label className="task-step-check"><input type="checkbox" checked={s.done} aria-label={`Step ${i + 1} done`}
+                    onChange={e => set('steps', d.steps.map((x, j) => j === i ? { ...x, done: e.target.checked } : x))} /></label>
                   <input className="task-step-text" value={s.text} aria-label={`Step ${i + 1}`}
                     onChange={e => set('steps', d.steps.map((x, j) => j === i ? { ...x, text: e.target.value } : x))} />
                   <button type="button" className="task-step-x" aria-label={`Remove step ${i + 1}`} onClick={() => set('steps', d.steps.filter((_, j) => j !== i))}>

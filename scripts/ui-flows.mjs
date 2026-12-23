@@ -652,6 +652,64 @@ check('the other reply is still active', (await api('running_now')).runs.some(r 
 await bRow.getByTestId('running-stop').click()
 await runningB
 check('both cancellations are recorded', await until(async () => sql(`SELECT count(*) FROM runs WHERE id IN (${aId},${bId}) AND status='error' AND error='Stopped by you'`) === '2'))
+// Phone: every control is at least 44 px to a finger, or has a 44 px touch area that answers 21 px from its middle
+// (ui/src/touch.css). For now this covers Inbox (not its approval cards or tabs), Tasks with a task open, Memory, Skills,
+// Routines with a routine's menu and the editor, Activity with a run open, Settings scrolled through, and a dialog. Not yet:
+// the frame (sheet header and tab bar), the chat and its approval cards, Today. Links inside a sentence are exempt.
+{
+  const phone = await (await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, timezoneId })).newPage()
+  phone.on('pageerror', e => errs.push('phone: ' + e.message))
+  await phone.addInitScript(() => { localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1') })
+  await phone.goto(SERVER); await phone.waitForTimeout(1500)
+  const NOT_YET = '.tabbar, .rail, .sheet-close, .sheet-nav, .more-page, .approvals, .approval, .decide-all, .composer, .msgs, .today-page, .inbox > .page-head .segmented, [data-testid=tasks-following]'
+  const small = () => phone.evaluate(NOT_YET => {
+    const box = [...document.querySelectorAll('.ask-box, .ctx-menu, .task-menu, .sheet-scroll')].reverse().find(e => e.checkVisibility())?.getBoundingClientRect()
+    const edges = [...document.querySelectorAll('.tabbar, .savebar')].filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect().top)
+    const top = Math.max(box?.top ?? 0, document.querySelector('.sheet-close')?.getBoundingClientRect().bottom ?? 0) + 22, bottom = Math.min(box?.bottom ?? innerHeight, ...edges) - 22
+    return [...document.querySelectorAll('button, select, a[href], summary, input:not([type=hidden]), textarea')].flatMap(e => {
+      const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
+      if (e.closest(NOT_YET) || !r.width || y < top || y > bottom || !e.checkVisibility({ visibilityProperty: true })) return []
+      if (e.tagName === 'A' && !e.matches('.btn') && e.parentElement.innerText.trim().length > e.innerText.trim().length + 2) return []
+      const at = (dx, dy) => { const t = document.elementFromPoint(x + dx, y + dy); return t && (e.contains(t) || t.closest('label')?.contains(e)) }
+      if (!at(0, 0)) return []
+      return (r.height >= 43.5 || at(0, -21) && at(0, 21)) && (r.width >= 43.5 || at(-21, 0) && at(21, 0)) ? [] : [`${(e.getAttribute('aria-label') || e.innerText || e.tagName).trim().slice(0, 24)} ${Math.round(r.width)}x${Math.round(r.height)}`]
+    })
+  }, NOT_YET)
+  const found = new Set()
+  const sweep = async name => {
+    const scroller = phone.locator('.ask-box, .sheet-scroll').last()
+    await scroller.evaluate(e => e.scrollTo(0, 0))
+    for (let i = 0; i < 30; i++) {
+      for (const s of await small()) found.add(`${name}: ${s}`)
+      if (!await scroller.evaluate(e => { const t = e.scrollTop; e.scrollBy(0, e.clientHeight * 0.8); return e.scrollTop > t })) break
+      await phone.waitForTimeout(100)
+    }
+  }
+  const tabTo = n => phone.locator('.tab-' + n).click().then(() => phone.waitForTimeout(700))
+  // Once more if the More list was still settling under the first tap.
+  const moreTo = async n => {
+    for (let i = 0; ; i++) {
+      await tabTo('more')
+      try { await phone.locator('.more-item', { hasText: n }).first().click({ timeout: 8000 }); break } catch (e) { if (i) throw e }
+    }
+    await phone.waitForTimeout(800)
+  }
+  await tabTo('inbox'); await sweep('Inbox')
+  await tabTo('tasks'); await sweep('Tasks')
+  await phone.getByTestId('task-open').first().click(); await phone.waitForTimeout(600); await sweep('a task')
+  await moreTo('Memory'); await sweep('Memory')
+  await moreTo('Skills'); await sweep('Skills')
+  await moreTo('Routines'); await sweep('Routines')
+  const routineMenu = phone.getByRole('button', { name: 'More for this routine' }).first()
+  if (await routineMenu.count()) { await routineMenu.click(); await phone.waitForTimeout(300); await sweep('a routine menu'); await phone.keyboard.press('Escape') }
+  await phone.getByRole('button', { name: 'New routine' }).click(); await phone.waitForTimeout(500); await sweep('the routine editor')
+  await moreTo('Activity'); await phone.locator('.runrow').first().click(); await phone.waitForTimeout(500); await sweep('Activity')
+  await phone.getByRole('button', { name: /Delete this chat/ }).click(); await phone.waitForTimeout(300); await sweep('a dialog'); await phone.keyboard.press('Escape')
+  await moreTo('Settings'); await sweep('Settings')
+  check('phone controls are at least 44 px (Inbox, Tasks, Memory, Skills, Routines, Activity, Settings, menus, dialogs)', !found.size, [...found].slice(0, 12).join(' | '))
+  check('text fields are 16 px on a phone, so iOS doesn\'t zoom', await phone.locator('.sheet-scroll input.input').first().evaluate(e => parseFloat(getComputedStyle(e).fontSize) >= 16))
+  await phone.context().close()
+}
 console.log(errs.length ? errs.join('\n') : 'no page errors')
 console.log(failed ? `${failed} FAILED` : 'ALL PASS'); await b.close()
 process.exitCode = failed || errs.length ? 1 : 0

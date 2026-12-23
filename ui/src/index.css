@@ -1451,7 +1451,7 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
   .sheet-nav ~ .page-head .head-action { margin-left: 0; }
   .sheet .col, .sheet .col.wide { padding: max(18px, env(safe-area-inset-top)) 18px 40px; }
   .sheet .savebar { margin: 0 -18px -40px; padding: 12px 18px; }
-  .settings-layout { grid-template-columns: 1fr; gap: 12px; }
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .settings-nav { position: static; display: flex; overflow-x: auto; scrollbar-width: none; }
   .settings-nav button { flex: none; }
 }
