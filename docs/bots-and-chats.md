@@ -281,7 +281,8 @@ real path, so it can tell you exactly where a file is.
   resolved. The disk's root, your home folder itself, system folders and Mimir's data can't be chosen.
 - **Your files ask.** Deleting a file there, or rewriting or appending to one that's already there, asks every time (no
   Always, no plan covers it). **Writing files** sets whether a new file asks: as Permissions says, Ask, Allow or Off.
-  Earlier versions of rewritten files are kept in Mimir's data, not in your folder.
+  Earlier versions of rewritten files are kept in Mimir's data, not in your folder. The [Library](memory.md#the-library)
+  shows only the files Mimir wrote there.
 - **If it's gone** (moved, renamed, a drive that isn't connected), the bot gets an error saying so and tells you; it
   never writes to another folder instead. The bot's settings show the problem too.
 - **On a server or in Docker**, the folder is a path on the server (a mounted volume in Docker); the settings say which
@@ -320,6 +321,8 @@ tracker:
   their first cell, so the bot keeps those the same from one version to the next. A rewrite that only re-ticks your
   items doesn't count as a change.
 - **As of.** A routine's card says when it was true ("as of 10 min ago"), not just when it was touched.
+- **Earlier versions.** Each rewrite that changes a card keeps the version before (the last 20), to look at and bring
+  back in the [Library](memory.md#the-library), where every chat's cards are together.
 
 ## Incognito
 

@@ -68,7 +68,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 23;
+pub(crate) const VERSION: i64 = 24;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -274,6 +274,9 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 23 {
         runs::migrate_task(c)?;
+    }
+    if v < 24 {
+        cards::migrate_library(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {
@@ -879,6 +882,35 @@ mod tests {
         assert_eq!(asked, [(task, Some("Find a court".to_string())), (old, Some("Book padel".to_string()))]);
         // Safe to run again (two processes can open the same old file).
         super::runs::migrate_task(&d.c()).unwrap();
+    }
+
+    #[test]
+    fn an_older_database_gets_card_versions_and_keeps_its_cards() {
+        let p = std::env::temp_dir().join(format!("mimir-card-versions-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let id = {
+            let d = Db::open(&p).unwrap();
+            let k = d.card_write(1, 0, "Prices", "- AMS: €89", false, false).unwrap();
+            d.card_write(1, 0, "Prices", "- AMS: €74", false, false).unwrap();
+            d.card_write(1, 0, "Other", "- [ ] x", false, false).unwrap();
+            k.id
+        };
+        Connection::open(&p).unwrap().execute_batch("DROP TRIGGER card_versions_gone; DROP TABLE card_versions; DROP TABLE kept; PRAGMA user_version = 23").unwrap();
+        let d = Db::open(&p).unwrap();
+        assert_eq!(user_version(&d.c()).unwrap(), VERSION);
+        let cards = d.cards(0).unwrap();
+        assert_eq!(cards.len(), 2);
+        assert_eq!((cards[0].body.as_str(), cards[0].changes.clone()), ("- AMS: €74", vec!["AMS: €89 → €74".to_string()]), "Changed since still works");
+        // The bot's last version carried over, as outside content (whether it was clean wasn't kept).
+        let v = d.card_versions(0, id).unwrap();
+        assert_eq!((v.len(), v[0].body.as_str(), v[0].tainted), (1, "- AMS: €89", true));
+        assert!(d.card_versions(0, cards[1].id).unwrap().is_empty());
+        // Safe to run again (two processes can open the same old file).
+        super::cards::migrate_library(&d.c()).unwrap();
+        assert_eq!(d.card_versions(0, id).unwrap().len(), 1);
+        d.card_delete(0, id).unwrap();
+        assert_eq!(d.c().query_row("SELECT count(*) FROM card_versions", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "gone with the card");
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

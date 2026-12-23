@@ -171,6 +171,36 @@ check("card lane: the run says where it went", q("SELECT delivered FROM runs WHE
 api("delete_routine", {"chatId": 0, "id": rt["id"]})
 check("card_delete", api("card_delete", {"chatId": 0, "id": cards[0]["id"]}) and len(api("cards", {"chatId": 0})) == 1)
 
+# The Library: your files and cards from every bot in one list, a reply kept as a file; nothing of a guest's.
+shelf = api("shelf")["items"]
+check("shelf: the file Ada wrote is in the Library, as Ada's", any(i["key"] == "file:0:notes/trip.md" and i["bot_id"] == 1 for i in shelf), shelf)
+check("shelf: so is the routine's card", any(i["section"] == "card" and i["name"] == "list bills due" for i in shelf), shelf)
+with sqlite3.connect(DB) as c:
+    c.execute("INSERT OR REPLACE INTO chats(chat_id, title, guest) VALUES (424242, 'A guest', 1)")
+    c.execute("INSERT INTO cards(bot_id, chat_id, title, body, updated_at) VALUES (1, 424242, 'Theirs', '- [ ] tea', strftime('%s','now'))")
+    guest_msg = c.execute("INSERT INTO messages(chat_id, bot_id, role, content, ts) VALUES (424242, 1, 'assistant', 'their reply', strftime('%s','now'))").lastrowid
+guest_ws = os.path.join(os.path.dirname(DB), "files", "chat-424242")
+os.makedirs(guest_ws, exist_ok=True)
+open(os.path.join(guest_ws, "theirs.md"), "w").write("theirs")
+check("shelf: nothing of a guest's chat", not any(":424242:" in i["key"] for i in api("shelf")["items"]))
+check("shelf_item: a guest's file isn't opened", api("shelf_item", {"item": {"kind": "file", "ws": 424242, "path": "theirs.md"}}) is None)
+def refused(cmd, args):
+    try:
+        api(cmd, args)
+        return False
+    except Exception:
+        return True
+check("shelf_keep: not from a guest's chat", refused("shelf_keep", {"chatId": 424242, "messageId": guest_msg}) and not os.path.exists(os.path.join(guest_ws, "Kept")))
+check("shelf_delete: not a guest's card", refused("shelf_delete", {"item": {"kind": "card", "chat": 424242, "id": q("SELECT id FROM cards WHERE chat_id=424242")[0][0]}}) and q("SELECT id FROM cards WHERE chat_id=424242"))
+reply = [m for m in api("messages", {"chatId": 0, "botId": 1}) if m["role"] == "assistant" and m.get("run_id")][-1]
+kept = api("shelf_keep", {"chatId": 0, "messageId": reply["id"]})
+again = api("shelf_keep", {"chatId": 0, "messageId": reply["id"]})
+check("shelf_keep: a reply becomes a file under Kept/, and again opens the same one", kept["path"].startswith("Kept/") and not kept["existed"]
+      and again["existed"] and again["path"] == kept["path"], (kept, again))
+opened = api("shelf_item", {"item": kept["item"]})
+check("shelf_keep: it holds the reply as you saw it, from Ada", opened["text"].strip() == reply["content"].split("[[file:")[0].strip() and opened["item"]["section"] == "kept"
+      and opened["item"]["bot_id"] == 1, opened)
+
 # Deleting a bot takes its routines and runs with it; memories stay
 api("add_routine", {"chatId": 0, "botId": scout[0][0], "cron": "0 9 * * *", "prompt": "check prices", "quiet": True})
 api("delete_bot", {"id": scout[0][0]})

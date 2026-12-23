@@ -35,7 +35,8 @@ For contributors: how the pieces fit together.
 | `ocr` | A scanned PDF's pages read by a local document model through Ollama's `/api/chat` (setting `ocr_model`, `ocr_url`); unread pages stay photos |
 | `calendar` | iCal links: parsing, recurrence (`rrule`), the meeting on now, events between dates (`calendar_list`) |
 | `email` | The mailbox list; IMAP (async-imap, mail-parser): search, read, drafts by APPEND, all EXAMINE/PEEK; SMTP sending (lettre); app passwords or Outlook's XOAUTH2; every operation within 60 s |
-| `files` | The per-chat file workspace: path checks, versions under `.history/`, outside-content marks keyed by canonical name and modification time |
+| `files` | The per-chat file workspace: path checks, versions under `.history/v/<path>@<ms>-<mark>` (the last 20; older Mimir's flat `a__b.md.<secs>` still read), outside-content marks keyed by canonical name and modification time |
+| `shelf` | The Library: one list of your own chats' and bots' files, cards, sent files and kept replies, earlier versions (cards' in `card_versions`), bringing one back, keeping a reply as a file |
 | `library` | Mimir's skill library: the SKILL.md files in `crates/mimir-core/skills/`, compiled in, with what each needs and a suggested schedule |
 | `fmt`, `live`, `openrouter` | Message formatting per app, "what it's doing now", OpenRouter sign-in |
 

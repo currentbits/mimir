@@ -333,8 +333,8 @@ aren't answered later. Not on a server, and not in the app connected to one.
 
 ## Files
 
-Nothing to set up: each chat has a small workspace of text files bots keep there (notes, lists, drafts), under
-**Memory → Files**. See [Memory](memory.md#files).
+Nothing to set up: each chat has a small workspace of text files bots keep there (notes, lists, drafts), in the
+**Library**. See [Memory](memory.md#files).
 
 ## Turning things off
 

@@ -74,24 +74,56 @@ commitment).
 ## Files
 
 Next to memories, each chat has a small **workspace** of text files your bots keep there with `file_write`: a packing
-list, running notes, a draft, research too long for a memory. They're under **Memory → Files** (open, or delete); the
-folder is `files/chat-<id>/` in Mimir's data folder. Rewriting a file keeps the previous version, deleting one asks,
-and a file written after reading a web page stays marked as outside content when a bot reads it again. Like memory,
-it belongs to the chat, so a group chat can't read your private chat's files.
+list, running notes, a draft, research too long for a memory. They're in the [Library](#the-library) with everything
+else your bots made (**Memory → Files** links there, filtered to that chat); the folder is `files/chat-<id>/` in
+Mimir's data folder. Rewriting a file keeps the previous version, deleting one asks, and a file written after reading a
+web page stays marked as outside content when a bot reads it again. Like memory, it belongs to the chat, so a group
+chat can't read your private chat's files. (A guest's chat, or a chat API token's, keeps its files under its own
+**Memory → Files**, not in your Library.)
 
 **Where the files are.** They're plain files on disk, not in the database (SQLite keeps only which ones count as
 outside content):
 
 | Where Mimir runs | Folder |
 | --- | --- |
-| Desktop app (macOS, Linux) | `~/.mimir/files/chat-<id>/` (hidden in Finder: **Memory → Files → Open workspace folder**, or Go → Go to Folder) |
+| Desktop app (macOS, Linux) | `~/.mimir/files/chat-<id>/` (hidden in Finder: **Library → Open folder**, or Go → Go to Folder) |
 | Desktop app (Windows) | `%USERPROFILE%\.mimir\files\chat-<id>\` |
 | `mimir server` | `files/chat-<id>/` in its data folder (`$MIMIR_HOME`, default `~/.mimir`) on the server |
 | Docker | the same inside the container; on the host, in the volume mounted for Mimir's data |
 
-**Memory → Files** shows the exact path and which machine it's on, and a bot's `file_list` says the same, so you can
-ask a bot where it put something. (An AI tool may also show a "working directory" of its own, like
-`~/.mimir/workspace`: that's only where it starts, and nothing is kept there.)
+**Memory → Files** and each file in the Library show the exact path and which machine it's on, and a bot's
+`file_list` says the same, so you can ask a bot where it put something. (An AI tool may also show a "working
+directory" of its own, like `~/.mimir/workspace`: that's only where it starts, and nothing is kept there.)
+
+## The Library
+
+**Library** (in the sidebar, on a phone under **More**, or Ctrl+K / ⌘K) holds what all your bots made for you, newest
+first: the files in your chats' workspaces and in each bot's own folder, the cards pinned in your chats, files bots
+sent you, and replies you kept. Filter by kind (All, Files, Cards, Kept, Sent) or by bot, or type part of a name. Open
+one to read it (Markdown as it's meant to look, a card's checklist you can tick, a photo as a photo, anything else to
+download), copy it, open its chat, open its folder (desktop app) or delete it. Nothing from a guest's chat, a family
+group, incognito or a chat API token is in it.
+
+- **In a folder you chose for a bot** ([working folder](bots-and-chats.md#a-bots-working-folder)), only the files
+  Mimir wrote there show, not the rest of your folder; **Open folder** shows you all of it.
+- **Earlier versions.** A file or card a bot rewrote lists its earlier versions with their dates. Pick one to see what
+  changed since (lines added and removed), and **Bring this version back**: what it replaces becomes an earlier version
+  itself, so **Undo** (or bringing that one back) puts it as it was. A version written after reading outside content
+  stays marked when it comes back; one whose origin Mimir didn't note (kept before the Library came) counts as outside
+  content. A card brought back keeps the items you ticked.
+- **Keep a reply.** Under a bot's reply in the app's chat, **Keep in Library** (on a phone, press and hold the reply)
+  saves it as a Markdown file under `Kept/` in the workspace that bot uses in that chat, named after its first heading
+  or line. It's the text you saw, without the files it sent. A reply from a run that read outside content is kept as
+  outside content. Keeping it again opens the one you kept. Not in incognito chats.
+
+**How long things are kept.**
+
+| What | Kept |
+| --- | --- |
+| Files bots wrote, kept replies, cards | Until you (or a bot) delete them |
+| Earlier versions of a file | The last 20 per file; they count towards the chat's 50 MB, and go when the file is deleted |
+| Earlier versions of a card | The last 20 per card (only a bot's rewrite makes one, not your ticks); they go when the card is removed |
+| Files bots sent | 60 days, then deleted with the photos (the Library says when each one goes) |
 
 ## Changing and removing
 

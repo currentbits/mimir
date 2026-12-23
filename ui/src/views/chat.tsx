@@ -15,6 +15,7 @@ import { useLoad, Bots, skillSlug, when, INCOGNITO, LOCAL, CHANNEL } from '../sh
 import type { Approval, Kind, Run, Skill, Routine, Chat, Bot, Busy } from '../types'
 import { openTask, ownChat, SaveTask, saveDraft, titleOf, type TaskDraft } from './capture'
 import { TaskChats, type Task } from '../work'
+import type { ItemRef } from '../items'
 
 type Action = { tool: string; summary: string; decision: string; ok: boolean; result?: string }
 
@@ -314,7 +315,7 @@ export function Menu({ at, name, items, onClose }: { at: { x: number; y: number 
   )
 }
 
-export function ChatView({ chat, message, bots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top, asks = [], onDecided }: {
+export function ChatView({ chat, message, bots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top, asks = [], onDecided, openLibrary }: {
   chat: Chat; bots: Bot[]; onTurn: () => void; incognito?: boolean; setIncognito?: (on: boolean) => void; openBot?: (id: number) => void
   message?: { ref: number; ts?: number; n: number }
   // The floating header's content (who you're talking to, the chat's sections); the chat adds its search to it.
@@ -330,6 +331,8 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
   busy?: Busy[]
   // This conversation's live requests, shown at the end of its thread; onDecided reloads them.
   asks?: Approval[]; onDecided?: () => void
+  // Open the Library at an item (a reply you kept).
+  openLibrary?: (item: ItemRef) => void
 }) {
   const [own, setOwn] = useState<number>(bots[0]?.id ?? 1)
   // A bot that was deleted falls back to the first one.
@@ -636,6 +639,14 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
   }
   const branchable = (m: Message) => m.role === 'assistant' && local && !incognito && !working && (!only || m.bot_id === botId)
   const note = (t: string, ms = 1800) => { setFresh(t); setTimeout(() => setFresh(f => (f === t ? null : f)), ms) }
+  // A reply kept in the Library: a file in the workspace its bot uses here. Kept already, it opens.
+  const [kept, setKept] = useState<{ item: ItemRef; path: string } | null>(null)
+  const keepable = (m: Message) => !incognito && !!openLibrary && m.id > 0 && !chat.guest && chat.channel !== 'api'
+  const keepReply = (m: Message) => invoke<{ item: ItemRef; path: string; existed: boolean }>('shelf_keep', { chatId: chat.chat_id, messageId: m.id }).then(k => {
+    if (k.existed) return openLibrary?.(k.item)
+    setKept(k)
+    setTimeout(() => setKept(x => (x === k ? null : x)), 10000)
+  }, e => tell(`Couldn't keep it: ${e}`))
   const openMenu = (x: number, y: number, m: Message, text: string, task: TaskDraft | null, from?: HTMLElement) => {
     setSelecting(null)
     setMsgMenu({ x, y, from, name: m.role === 'user' ? 'Your message' : `${botOf(m.bot_id).name}'s reply`, items: menuItems(m, text, task, from) })
@@ -689,6 +700,7 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
       ...(done ? [['check', 'Open task', close(() => openTask(done.id))] as MenuItem]
         : task ? [['plus', 'Save as task', close(() => saveDraft(task).then(t => { setSaved(s => ({ ...s, [m.id]: t })); note('Saved as a task.') }, e => tell(`Couldn't save it as a task: ${e}`)))] as MenuItem] : []),
       ...(branchable(m) ? [['branch', 'Branch from here', close(() => branchFrom(m))] as MenuItem] : []),
+      ...(m.role === 'assistant' && keepable(m) ? [['archive', 'Keep in Library', close(() => keepReply(m))] as MenuItem] : []),
       ['pencil', 'Select text', close(() => selectText(m.id))],
     ]
   }
@@ -743,6 +755,7 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
                 {branchable(m) && <button type="button" className="msg-copy" onClick={() => branchFrom(m)} aria-label="Branch from here" title="Branch from here: a new conversation that picks up from this message"><Icon name="branch" size={13} /></button>}
                 {capture(task)}
                 <CopyButton text={text} />
+                {keepable(m) && <button type="button" className="msg-copy" onClick={() => void keepReply(m)} aria-label="Keep in Library" title="Keep in Library: save this reply as a file"><Icon name="archive" size={13} /></button>}
                 {more(text, task)}
               </span>
             </div>
@@ -882,6 +895,8 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
             )
           })()}
           {fresh && <div className="guarded ok" role="status"><Icon name="check" size={14} /><span>{fresh}</span></div>}
+          {kept && <div className="guarded ok" role="status" data-testid="kept-note"><Icon name="check" size={14} /><span>Kept in the Library as {kept.path}.</span>
+            <button className="btn btn-sm btn-ghost" onClick={() => { openLibrary?.(kept.item); setKept(null) }}>Open it</button></div>}
           {local ? (
             <>
               {!incognito && doc && (

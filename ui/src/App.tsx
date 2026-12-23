@@ -196,7 +196,8 @@ function Main() {
     if (v === 'today' || v === 'chat') setBase(v)
   }
   const openTasks = (target?: number | 'projects' | 'following' | 'finished') => { go('tasks'); setFocus(target?.toString()) }
-  const openLibrary = (item?: ItemRef) => { go('library'); setFocus(item && itemKey(item)) }
+  // An item, or only a chat's things (`chat:<id>`, from its Memory page).
+  const openLibrary = (item?: ItemRef, chat?: number) => { go('library'); setFocus(item ? itemKey(item) : chat !== undefined ? `chat:${chat}` : undefined) }
   // Following and Finished are in Tasks: older links and buttons that ask the inbox for them land there.
   const openInbox = (f?: string) => {
     if (f === 'following' || f === 'finished') return openTasks(f)
@@ -512,7 +513,7 @@ function Main() {
     && a.chat_id === (incognito && chat.chat_id === LOCAL ? INCOGNITO : chat.chat_id) && (!botChat || a.bot_id === current))
   // One of the chat's tools, for a chat: beside it, or as a page (with the run or routine to show, if any).
   const sectionOf = (v: Tool, id: number, j?: Jump | null) => <>
-    {v === 'memory' && <MemoryView key={id} chatId={id} onChange={chats.reload} />}
+    {v === 'memory' && <MemoryView key={id} chatId={id} onChange={chats.reload} openLibrary={() => openLibrary(undefined, id)} />}
     {v === 'skills' && <SkillsView key={id} chatId={id} />}
     {v === 'routines' && <RoutinesView key={`routines-${id}-${j?.tab === 'routines' ? j.n : 0}`} chatId={id} bots={botList} initialRoutine={j?.tab === 'routines' ? j.ref : undefined} />}
     {v === 'activity' && <ActivityView key={`activity-${id}-${j?.tab === 'activity' ? j.n : 0}`} chatId={id} initialRun={j?.tab === 'activity' ? j.ref : undefined} />}
@@ -703,12 +704,12 @@ function Main() {
           {household ? (
             // The household is memories only: nobody chats there.
             <div className="page" key={`household-${chat.chat_id}`}>
-              <div className="col fade-in"><MemoryView key={chat.chat_id} chatId={chat.chat_id} onChange={chats.reload} /></div>
+              <div className="col fade-in"><MemoryView key={chat.chat_id} chatId={chat.chat_id} onChange={chats.reload} openLibrary={() => openLibrary(undefined, chat.chat_id)} /></div>
             </div>
           ) : (
             <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} message={jump?.tab === 'chat' ? jump : undefined} chat={chat} bots={botList} onTurn={chats.reload}
               incognito={incognito && chat.chat_id === LOCAL} setIncognito={setIncognito} openBot={openBot} openSettings={openSettings} top={top}
-              botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} asks={asksHere} onDecided={inbox.reload} />
+              botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} asks={asksHere} onDecided={inbox.reload} openLibrary={openLibrary} />
           )}
         </div>
 
@@ -722,7 +723,7 @@ function Main() {
 
         {pageLabel && (
           // Keyed: each view starts at the top. The chat's sections share one page, with tabs to move between them.
-          <Page key={`${section ? 'section' : view}-${sectionId}-${botId}`} page={view} label={pageLabel} onClose={closePage} wide={view === 'tasks' || view === 'settings' || view === 'computer'}
+          <Page key={`${section ? 'section' : view}-${sectionId}-${botId}`} page={view} label={pageLabel} onClose={closePage} wide={view === 'tasks' || view === 'library' || view === 'settings' || view === 'computer'}
             onBack={view === 'inbox' || view === 'tasks' || view === 'more' ? undefined : pageBack}
             nav={section && sectionChat?.channel !== 'household' ? <Segmented label="Sections" value={view as Tab} onChange={v => go(v, pageChatId)} options={tools} /> : undefined}
             lead={sectionId === LOCAL ? `${LOCAL_NAME}: shared by all your bots` : sectionName}>
@@ -732,7 +733,10 @@ function Main() {
             {view === 'meetings' && <MeetingsView initialMeeting={Number(focus) || undefined} bots={botList} onSent={talkTo} />}
             {view === 'tasks' && <TasksView key={focus ?? 'all'} bots={botList} chats={list} onSource={taskSource} openChat={openChat} initialProject={focus?.startsWith('project-') ? Number(focus.slice(8)) : undefined}
               initial={focus?.startsWith('project') ? 'projects' : focus === 'following' || focus === 'finished' ? focus : Number(focus) || undefined} />}
-            {view === 'library' && <LibraryView key={focus ?? 'all'} initial={itemOf(focus)} openChat={openChat} chatName={id => chatName(list.find(c => c.chat_id === id) ?? { chat_id: id, title: '', memories: 0, channel: 'local' })} />}
+            {/* One view whatever is open: opening another item, or going back to the list, is a change of focus (kept for Back). */}
+            {view === 'library' && <LibraryView initial={itemOf(focus)} chat={focus?.startsWith('chat:') ? Number(focus.slice(5)) : undefined} bots={botList} openChat={openChat} talkTo={talkTo}
+              chatName={id => chatName(list.find(c => c.chat_id === id) ?? { chat_id: id, title: '', memories: 0, channel: 'local' })}
+              onFocus={f => { const p = nav.previous(); if (p && spotKey(p) === spotKey({ ...spot, focus: f })) nav.back(); else setFocus(f) }} />}
             {view === 'inbox' && <InboxView key={inboxN} focus={focus} loadError={inbox.error} data={inbox.data} troubled={troubled} reload={inbox.reload} chats={list} chatName={chatName} openBot={openBot} openChat={openChat} openSettings={() => go('settings')} />}
             {view === 'more' && (
               <div className="more-page">

@@ -31,6 +31,8 @@
   .swatches { gap: 14px; }
   .swatch { width: 30px; height: 30px; }
 
+  /* The Library's filters, versions and Back. */
+  .lib-tab, .lib-version, .lib-versions-toggle { min-height: 44px; }
   /* Rows of icons and checks. */
   .task-check, .task-snooze, .ay-icon-btn, .tasks-toast-x, .task-step-x { width: 44px; height: 44px; margin-top: 0; }
   .task-step-check { width: 44px; height: 44px; margin: 0 -10px 0 -14px; }
