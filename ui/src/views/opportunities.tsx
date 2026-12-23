@@ -1,10 +1,11 @@
 // Opportunities on Today: connections between your own tasks, commitments, projects and routines that are worth a
 // look (a close deadline still waiting on unfinished work, a reminder booked after the date it's for). Off until you
-// turn it on. Everything comes from the `opportunities` command's fixed local rules: no AI and no network. Accepting
-// only opens the thing to review; "Not now" sets one aside until its facts change. Nothing is ever changed for you.
+// turn it on in Customize; then a short group in Today. Everything comes from the `opportunities` command's fixed
+// local rules: no AI and no network. Accepting only opens the thing to review; "Not now" sets one aside until its
+// facts change. Nothing is ever changed for you.
 import { useEffect, useId, useRef, useState } from 'react'
 import { invoke } from '../api'
-import { StateLabel, type Tone } from '../foundation'
+import type { Tone } from '../foundation'
 import { useLoad } from '../shared'
 import { Icon } from '../ui'
 import type { Tab } from '../types'
@@ -36,13 +37,6 @@ export type OpportunitiesData = {
   sources: OpportunitySource[]
 }
 
-type Props = {
-  active: boolean
-  /** Open a task to review (no id: the task list). */
-  open: (id?: number) => void
-  openChat: (id: number, tab: Tab, ref?: number) => void
-}
-
 const SOURCES: { id: OpportunitySource; label: string; hint: string }[] = [
   { id: 'tasks', label: 'Tasks', hint: 'Deadlines against unfinished dependencies, last steps, overdue piles' },
   { id: 'commitments', label: 'Commitments', hint: 'Things you’re waiting on, and promises from chats and meetings with no date' },
@@ -71,112 +65,107 @@ const nextLabel = (next: string | null) => {
   return date.getTime() === tomorrow.getTime() ? 'tomorrow' : new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'short' }).format(date)
 }
 
-export function Opportunities({ active, open, openChat }: Props) {
+export type Opps = ReturnType<typeof useOpportunities>
+
+/** Today's suggestions and your settings for them; an answer from a change (saved settings, something set aside)
+ *  shows at once, until the next load catches up. */
+export function useOpportunities(active: boolean) {
   const [day, setDay] = useState(localDay)
   useEffect(() => { const t = setInterval(() => setDay(localDay()), 60_000); return () => clearInterval(t) }, [])
   const load = useLoad(() => active ? invoke<OpportunitiesData>('opportunities', { day }) : Promise.resolve(null), [active, day], 60_000)
-  // An answer from a change (saved choices, something set aside) shows at once, until the next load catches up.
   const [fresh, setFresh] = useState<{ base: OpportunitiesData | null; data: OpportunitiesData } | null>(null)
   const data = fresh && fresh.base === load.data ? fresh.data : load.data
-  const [setup, setSetup] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // What failed ('config', or the key of a suggestion set aside), so the message shows where it was tried.
+  const [error, setError] = useState<{ what: string; text: string } | null>(null)
   const [announce, setAnnounce] = useState('')
-  const ids = { head: useId(), setup: useId() }
-
   const send = async (args: Record<string, unknown>, what: string, said: string) => {
     setBusy(what); setError(null)
     try {
       setFresh({ base: load.data, data: await invoke<OpportunitiesData>('opportunities', { day, ...args }) })
       setAnnounce(said)
       return true
-    } catch (e) { setError(String(e)); return false } finally { setBusy(null) }
+    } catch (e) { setError({ what, text: String(e) }); return false } finally { setBusy(null) }
   }
+  // Nothing here is for a guest's or incognito view.
+  const on = !!data?.enabled && !data.restricted
+  return { data, loadError: load.error, reload: load.reload, on, busy, error, announce, send }
+}
 
-  // Nothing here is for a guest's or incognito view; and nothing at all until the first answer.
-  if (!data) return load.error
-    ? <section className="opp opp-quiet" data-testid="opportunities" data-state="error" aria-label="Opportunities">
-        <p className="opp-error" role="alert">Couldn’t check for opportunities. <button type="button" className="today-link" onClick={() => load.reload()}>Try again</button></p>
-      </section>
+/** Opportunities in Customize: on or off, and the settings. Off, this is the only place they appear. */
+export function OpportunitySettings({ o }: { o: Opps }) {
+  const [setup, setSetup] = useState(false)
+  const id = useId()
+  const { data } = o
+  if (!data) return o.loadError
+    ? <p className="opp-error" role="alert">Couldn’t check for opportunities. <button type="button" className="brief-text-btn" onClick={() => o.reload()}>Try again</button></p>
     : null
   if (data.restricted) return null
-
-  const review = (o: Opportunity) => {
-    if (o.review.kind === 'routine' && o.review.chat_id != null) openChat(o.review.chat_id, 'routines', o.review.id)
-    else open(o.review.kind === 'task' ? o.review.id : undefined)
-  }
-
-  const settings = setup && (
-    <Setup id={ids.setup} config={data.config} busy={busy === 'config'}
-      cancel={() => setSetup(false)}
-      save={async c => { if (await send({ config: c }, 'config', c.enabled ? 'Opportunities saved.' : 'Opportunities turned off.')) setSetup(false) }} />
-  )
-  const status = <p className="opp-sr" aria-live="polite">{announce}</p>
-
-  if (!data.enabled) return (
-    <section className="opp opp-quiet" data-testid="opportunities" data-state="off" aria-labelledby={ids.head}>
+  return (
+    <section className="opp-settings" data-testid="opportunities" data-state={data.enabled ? 'on' : 'off'} aria-labelledby={id + 'h'}>
       <div className="opp-off">
         <span className="opp-glyph" aria-hidden="true"><Icon name="wand" size={15} /></span>
-        <p className="opp-off-text"><strong id={ids.head}>Opportunities</strong> <span>Off. Spots connections in your tasks and reminders, worked out locally.</span></p>
-        <button type="button" className="today-link" aria-expanded={setup} aria-controls={ids.setup} onClick={() => setSetup(s => !s)} data-testid="opportunities-setup">
-          {setup ? 'Close' : 'Set up'}<Icon name={setup ? 'x' : 'chevron'} size={13} />
+        <p className="opp-off-text"><strong id={id + 'h'}>Opportunities</strong> <span>{data.enabled
+          ? 'On. Connections in your tasks and reminders show in Today.' : 'Off. Spots connections in your tasks and reminders, worked out locally.'}</span></p>
+        <button type="button" className="brief-text-btn" aria-expanded={setup} aria-controls={id} onClick={() => setSetup(s => !s)} data-testid="opportunities-setup">
+          {setup ? 'Close' : data.enabled ? 'Settings' : 'Set up'}
         </button>
       </div>
-      {settings}
-      {error && <p className="opp-error" role="alert">{error}</p>}
-      {status}
-    </section>
-  )
-
-  const held = data.held && data.next ? `New suggestions ${nextLabel(data.next)}` : ''
-  return (
-    <section className="today-section opp" data-testid="opportunities" data-state="on" aria-labelledby={ids.head}>
-      <div className="today-section-head">
-        <h2 id={ids.head}>Opportunities</h2>
-        {data.items.length > 0 && <span className="today-count">{data.items.length}</span>}
-        {held && <span className="today-note" data-testid="opportunities-next">{held}</span>}
-        <span className="today-section-action">
-          <button type="button" className="today-link" aria-expanded={setup} aria-controls={ids.setup} onClick={() => setSetup(s => !s)} data-testid="opportunities-setup">
-            {setup ? 'Close' : 'Settings'}
-          </button>
-        </span>
-      </div>
-      {settings}
-      {error && <p className="opp-error" role="alert">{error}</p>}
-      {!data.items.length ? (
-        <p className="opp-empty" data-testid="opportunities-empty">
-          {data.config.sources.length ? 'Nothing stands out right now. Suggestions appear here when your own data connects in a useful way.' : 'Choose at least one source in Settings to see suggestions.'}
-        </p>
-      ) : (
-        <ul className="opp-list" data-testid="opportunities-list">
-          {data.items.map(o => (
-            <Item key={o.key} o={o} busy={busy === o.key} review={() => review(o)}
-              dismiss={() => send({ dismiss: o.key }, o.key, 'Set aside. It comes back if anything about it changes.')} />
-          ))}
-        </ul>
-      )}
-      {data.total > data.items.length && (
-        <p className="opp-more" data-testid="opportunities-more">
-          Showing {data.items.length} of {data.total}. {data.held ? `The rest can come ${nextLabel(data.next)}.` : 'Raise the limit in Settings to see more.'}
-        </p>
-      )}
-      {status}
+      {setup && <Setup id={id} config={data.config} busy={o.busy === 'config'} cancel={() => setSetup(false)}
+        save={async c => { if (await o.send({ config: c }, 'config', c.enabled ? 'Opportunities saved.' : 'Opportunities turned off.')) setSetup(false) }} />}
+      {o.error?.what === 'config' && <p className="opp-error" role="alert">{o.error.text}</p>}
     </section>
   )
 }
 
-function Item({ o, busy, review, dismiss }: { o: Opportunity; busy: boolean; review: () => void; dismiss: () => void }) {
+/** On, the suggestions as a short group in Today. One about a task or routine already listed as its own row leads
+ *  with what it adds (its recommendation) rather than naming the thing again. */
+export function OpportunityRows({ o, listed, open, openChat }: {
+  o: Opps; listed: (key: string) => boolean; open: (id?: number) => void; openChat: (id: number, tab: Tab, ref?: number) => void
+}) {
+  const data = o.data
+  // What a change did is said once, here, wherever it was made.
+  const status = <p className="opp-sr" aria-live="polite">{o.announce}</p>
+  if (!o.on || !data?.items.length) return status
+  const review = (x: Opportunity) => {
+    if (x.review.kind === 'routine' && x.review.chat_id != null) openChat(x.review.chat_id, 'routines', x.review.id)
+    else open(x.review.kind === 'task' ? x.review.id : undefined)
+  }
+  const held = data.held && data.next ? `New suggestions ${nextLabel(data.next)}` : ''
+  return (
+    <div className="opp" role="group" aria-label="Opportunities">
+      <p className="opp-label">Worth a look{held && <span data-testid="opportunities-next"> · {held}</span>}</p>
+      <ul className="today-list" data-testid="opportunities-list">
+        {data.items.map(x => (
+          <Item key={x.key} o={x} again={x.review.id != null && listed(`${x.review.kind}-${x.review.id}`)} busy={o.busy === x.key} review={() => review(x)}
+            dismiss={() => o.send({ dismiss: x.key }, x.key, 'Set aside. It comes back if anything about it changes.')} />
+        ))}
+      </ul>
+      {data.total > data.items.length && (
+        <p className="opp-more" data-testid="opportunities-more">
+          Showing {data.items.length} of {data.total}. {data.held ? `The rest can come ${nextLabel(data.next)}.` : 'Raise the limit in Customize to see more.'}
+        </p>
+      )}
+      {o.error && o.error.what !== 'config' && <p className="opp-error" role="alert">{o.error.text}</p>}
+      {status}
+    </div>
+  )
+}
+
+function Item({ o, again, busy, review, dismiss }: { o: Opportunity; again: boolean; busy: boolean; review: () => void; dismiss: () => void }) {
   const [more, setMore] = useState(false)
-  const details = useId(), title = useId()
+  const details = useId()
   const level = LEVEL[o.level] ?? LEVEL.low
   return (
-    <li className={'opp-item level-' + o.level} data-testid="opportunity" data-key={o.key} data-kind={o.kind} aria-labelledby={title}>
-      <div className="opp-item-top">
-        <StateLabel tone={level.tone}>{level.label}</StateLabel>
-        <span className="opp-source">{SOURCE_LABEL[o.source] ?? o.source}</span>
-      </div>
-      <p className="opp-title" id={title}>{o.title}</p>
-      <p className="opp-rec"><span className="opp-sr">Recommendation: </span>{o.recommendation}</p>
+    <li className={'opp-item level-' + o.level} data-testid="opportunity" data-key={o.key} data-kind={o.kind}>
+      <button type="button" className={'today-item tone-' + level.tone} aria-expanded={more} aria-controls={details} onClick={() => setMore(m => !m)} data-testid="opportunity-why">
+        <span className="today-item-lead"><span className="today-glyph" aria-hidden="true"><Icon name="wand" size={15} /></span></span>
+        <span className="today-item-main">
+          <span className="today-item-title">{again ? o.recommendation : o.title}</span>
+          <span className="today-item-desc">{level.label} · {again ? SOURCE_LABEL[o.source] ?? o.source : o.recommendation}</span>
+        </span>
+        <span className="today-item-go"><Icon name="down" size={13} className={more ? 'up' : ''} /></span>
+      </button>
       {more && (
         <div className="opp-details" id={details} data-testid="opportunity-details">
           <h3 className="opp-h">Evidence</h3>
@@ -187,19 +176,16 @@ function Item({ o, busy, review, dismiss }: { o: Opportunity; busy: boolean; rev
           <p>{o.why}</p>
           <h3 className="opp-h">If you accept</h3>
           <p>{o.outcome}</p>
+          <div className="opp-actions">
+            <button type="button" className="btn btn-primary" onClick={review} data-testid="opportunity-review">
+              <span className="opp-btn-text">{o.review.label}</span><Icon name="chevron" size={13} />
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={dismiss} disabled={busy} data-testid="opportunity-dismiss">
+              {busy ? 'Setting aside…' : 'Not now'}
+            </button>
+          </div>
         </div>
       )}
-      <div className="opp-actions">
-        <button type="button" className="btn btn-sm btn-primary" onClick={review} data-testid="opportunity-review">
-          <span className="opp-btn-text">{o.review.label}</span><Icon name="chevron" size={13} />
-        </button>
-        <button type="button" className="btn btn-sm btn-ghost" aria-expanded={more} aria-controls={details} onClick={() => setMore(m => !m)} data-testid="opportunity-why">
-          {more ? 'Hide details' : 'Why?'}
-        </button>
-        <button type="button" className="btn btn-sm btn-ghost opp-dismiss" onClick={dismiss} disabled={busy} data-testid="opportunity-dismiss">
-          {busy ? 'Setting aside…' : 'Not now'}
-        </button>
-      </div>
     </li>
   )
 }

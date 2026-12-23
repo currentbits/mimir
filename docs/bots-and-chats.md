@@ -2,17 +2,22 @@
 
 ## Today
 
-After setup, Mimir opens on **Today**. The page uses your existing schedule, inbox and run log. Opening it
-doesn’t send anything to an AI. Choose a bot near the top to start a chat.
+After setup, Mimir opens on **Today**: one list, with each thing on it once. The line under the greeting counts
+what’s below. Opening it doesn’t send anything to an AI. Choose a bot near the top to start a chat.
 
-- **Needs your attention** takes you to the request, failed run or chat that needs a decision.
-- **Running now** shows each run separately, even when one bot has several jobs. Review an approval there
-  or use **Stop** on a reply that Mimir can interrupt. Stopping leaves completed actions in place.
-- **Coming up** shows the next scheduled time for each routine or reminder due before midnight on your device.
-  Select one to find it in Routines. A watch waiting for an event has no fixed start time.
-- **Since you were away** shows recent results and counts unchanged checks. Select a result for the full reply
-  and tool history in Activity. Your first visit covers a day. Later visits look back up to a week, with the
-  same starting point when you return within 30 minutes. The schedule and recap omit guest and incognito chats.
+- **Needs you** takes you to the request, failed run or chat that needs a decision, the most pressing first.
+- **Today** shows what’s working now, overdue and due tasks, then each routine or reminder still to come before
+  midnight on your device. Use **Stop** on a reply that Mimir can interrupt; stopping leaves completed actions in
+  place. Select a routine to find it in Routines. A watch waiting for an event has no fixed start time.
+- **Finished** shows results and tasks done since you were away, newest first, with several results of one
+  routine as one row. Unchanged checks are one line. Select a result for the full reply and tool history in
+  Activity. Your first visit covers a day. Later visits look back up to a week, with the same starting point when
+  you return within 30 minutes. The schedule and recap omit guest and incognito chats.
+
+Each section shows its first few rows; the rest are a press away. A thing shows only in the first section it
+belongs to: a routine that failed stays under Needs you, with when it runs again.
+[Briefings and automation](briefings-and-automation.md#personalize-today) covers **This week**, **⋯** and
+**Customize**.
 
 On desktop, drag the edge of the sidebar or focus it and use the arrow keys. Enter folds or expands it.
 Right-click a bot or chat to pin it. Press **Ctrl+6** for Today, **Ctrl+0** for Inbox or **Ctrl+K** to find
