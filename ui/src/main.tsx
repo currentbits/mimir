@@ -5,6 +5,8 @@ import App from './App.tsx'
 import { inDesktop, invoke, localInvoke, platform } from './api'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { QuickAsk } from './quick'
+// Last: the phone and touch sizes win over each screen's own.
+import './touch.css'
 
 /** The desktop app has two windows: the main one and the quick-ask panel. */
 const isQuick = inDesktop && (() => { try { return getCurrentWindow().label === 'quick' } catch { return false } })()

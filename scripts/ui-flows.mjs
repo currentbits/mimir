@@ -22,12 +22,23 @@ let failed = 0
 const check = (name, ok, detail = '') => { if (!ok) failed++; console.log((ok ? 'PASS ' : 'FAIL ') + name + (!ok && detail ? `  [${detail}]` : '')) }
 const main = () => p.locator('.main').innerText()
 const bot = name => p.locator('.rail-item', { hasText: name }).filter({ hasNot: p.locator('text=Built-in chat') }).first()
-// The chat's sections open as sheets over it from the icons at its top right (or, with one open, its tabs); back to the
-// chat is the sheet's ×.
-const tab = name => name === 'Chat' ? p.locator('.sheet-close')
-  : p.locator(`.sheet [role=tab]:text-is("${name}"), .main:not(:has(.sheet)) .chat-tool[aria-label="${name}"]`)
+// The chat's sections open beside it from the icons at its top right (or, with one open, its tabs); back to the chat
+// is the panel's ×. Opened from elsewhere they're a page in the chat's place, which Escape leaves.
+const tab = name => name === 'Chat' ? p.locator('.side-panel-close')
+  : p.locator(`.side-panel [role=tab]:text-is("${name}"), .place [role=tab]:text-is("${name}"), .main:not(:has(.place, .side-panel)) .chat-tool[aria-label="${name}"]`)
+const leavePage = async () => { await p.keyboard.press('Escape'); await p.locator('.place').waitFor({ state: 'hidden' }) }
 const say = async text => { const box = p.locator('textarea').first(); await box.fill(text); await box.press('Enter') }
 const until = async (fn, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await p.waitForTimeout(300) } return false }
+const db = `${process.env.MIMIR_HOME || '/tmp/flow-home'}/mimir.db`
+const sql = q => execFileSync('sqlite3', [db, q]).toString().trim()
+// Real boxes: the approval cards in the open chat's thread, how many messages (or the composer) any of them overlaps,
+// and whether each comes after the last message.
+const cardBoxes = (pg = p) => pg.evaluate(() => {
+  const box = e => e.getBoundingClientRect(), hit = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1
+  const cards = [...document.querySelectorAll('.thread .approval')].map(box), msgs = [...document.querySelectorAll('.thread .msg-user, .thread .msg-bot')].map(box)
+  const others = [...msgs, ...[...document.querySelectorAll('.composer')].map(box)], last = msgs.at(-1)
+  return { cards: cards.length, over: cards.reduce((n, c) => n + others.filter(o => hit(c, o)).length, 0), after: cards.every(c => !last || c.top >= last.bottom) }
+})
 
 // A separate first visit, with simulated connection and sample responses. Previewing a task
 // must not save a bot or start a conversation. Use a phone viewport for the longest step.
@@ -82,6 +93,7 @@ const until = async (fn, ms = 15000) => { const t = Date.now(); while (Date.now(
 
 const next = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Check the itinerary', at: Math.floor(Date.now() / 1000) + 3600, cron: '' })
 const packing = await api('task_save', { task: { title: 'Pack the suitcase', steps: [{ text: 'Clothes', done: true }, { text: 'Charger' }] } })
+const plants = await api('task_save', { task: { title: 'Water the plants', due: '2020-01-02' } })
 const runCount = async () => (await api('runs', { chat_id: 0 })).map(r => r.id).join(',')
 const beforeToday = await runCount()
 await p.goto(`${SERVER}/`)
@@ -89,32 +101,69 @@ await p.getByTestId('today-greeting').waitFor()
 const itinerary = p.locator(`[data-testid="today-upcoming-item"][data-routine="${next.id}"]`)
 check('Today opens on the scheduled reminder', await until(() => itinerary.isVisible()))
 check('opening Today starts no runs', await runCount() === beforeToday)
-await p.setViewportSize({ width: 320, height: 800 })
 const byTest = id => p.getByTestId(id)
+// Each thing (approval, task, routine, run, goal) has one row on Today, and its name shows once.
+const twiceOnToday = (names = []) => byTest('today').evaluate((el, names) => {
+  const seen = {}
+  for (const e of el.querySelectorAll('[data-key],[data-run],[data-routine],[data-task]')) {
+    const d = e.dataset, k = d.key ?? (d.run ? 'run-' + d.run : d.routine ? 'routine-' + d.routine : 'task-' + d.task)
+    seen[k] = (seen[k] ?? 0) + 1
+  }
+  const text = el.innerText
+  return [...Object.keys(seen).filter(k => seen[k] > 1), ...names.filter(n => text.split(n).length > 2)]
+}, names)
+// "0 results", a lone "0" badge: Today never counts nothing.
+const zeroCounts = () => byTest('today').evaluate(el => [...(el.innerText.match(/(^|[^\d.:])0 [a-z]+/gim) ?? []), ...[...el.querySelectorAll('*')].filter(e => !e.children.length && e.textContent.trim() === '0').map(() => '0')])
+const plantsRow = byTest('today-task-item').filter({ hasText: 'Water the plants' })
+check('Today lists an overdue task with the day’s plan', await until(() => plantsRow.isVisible()))
+check('no seeded thing appears twice on Today', !(await twiceOnToday(['Check the itinerary', 'Water the plants'])).length, String(await twiceOnToday(['Check the itinerary', 'Water the plants'])))
+check('Today shows no zero counts', !(await zeroCounts()).length, String(await zeroCounts()))
+// An old failure still in Needs you doesn't hide what the routine did since, nor that it's working now.
+const oldRuns = [['error', 'Rate limit reached', '', 172800], ['ok', null, 'ITINERARY-RESULT gate B4', 1800], ['running', null, '', 5]].map(([status, error, reply, back]) =>
+  sql(`INSERT INTO runs(chat_id, bot_id, trigger, routine_id, provider, status, error, reply, started_at, ended_at) VALUES (0, 1, 'routine', ${next.id}, '', '${status}', ${error ? `'${error}'` : 'NULL'}, '${reply}', strftime('%s','now') - ${back}, ${status === 'running' ? 'NULL' : `strftime('%s','now') - ${back}`}); SELECT last_insert_rowid();`))
+await p.reload(); await p.getByTestId('today-greeting').waitFor()
+check('Today shows a routine’s old failure, its newer result and that it’s running', await until(async () => {
+  const text = await byTest('today').innerText()
+  return text.includes('ITINERARY-RESULT') && await byTest('today').locator(`[data-key="run-${oldRuns[0]}"]`).count() === 1 && await byTest('today').locator(`[data-run="${oldRuns[2]}"], [data-running="${oldRuns[2]}"]`).count() === 1
+}))
+sql(`DELETE FROM runs WHERE id IN (${oldRuns.join(',')})`)
+await p.reload(); await p.getByTestId('today-greeting').waitFor()
+await plantsRow.waitFor()
+await p.setViewportSize({ width: 390, height: 844 })
+await p.waitForTimeout(500)
+const screens = await p.locator('.today-page').evaluate(e => e.scrollHeight / e.clientHeight)
+check('Today fits in two phone screens', screens <= 2, `${screens.toFixed(2)} screens`)
+await p.setViewportSize({ width: 320, height: 800 })
 await byTest('briefing-customize').click()
 await byTest('briefing-pref-due-never').click()
 await byTest('briefing-restore-due').waitFor()
 check('hiding a briefing category persists across views', (await api('briefing', { kind: 'weekly' })).hidden.some(c => c.id === 'due'))
+check('hiding a category removes its rows from Today', await until(async () => !await plantsRow.count()))
 await byTest('briefing-undo').click()
 await byTest('briefing-restore-due').waitFor({ state: 'hidden' })
-await byTest('briefing-customize').click()
 check('undo restores the category', !(await api('briefing')).hidden.some(c => c.id === 'due'))
-check('opportunities start off', await byTest('opportunities').getAttribute('data-state') === 'off')
+check('undo brings its rows back', await until(() => plantsRow.isVisible()))
+check('opportunities start off, and only Customize shows them', await byTest('opportunities').getAttribute('data-state') === 'off' && !await byTest('opportunities-list').count())
 await byTest('opportunities-setup').click()
 await byTest('opportunities-enabled').check()
 await byTest('opportunities-save').click()
+await byTest('briefing-customize').click()
 const lastStep = byTest('opportunity').filter({ hasText: 'Pack the suitcase' })
 await lastStep.getByTestId('opportunity-why').click()
 check('the suggestion explains the remaining step', (await lastStep.getByTestId('opportunity-details').innerText()).includes('Charger'))
+check('a suggestion doesn’t repeat a task listed on Today', !(await twiceOnToday(['Water the plants'])).length, String(await twiceOnToday(['Water the plants'])))
 check('Today fits a narrow phone', await p.getByTestId('today').evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth))
 await p.screenshot({ path: '/tmp/ss/today-phone.png' })
 await lastStep.getByTestId('opportunity-dismiss').click()
 await lastStep.waitFor({ state: 'hidden' })
+await byTest('briefing-customize').click()
 await byTest('opportunities-setup').click()
 await byTest('opportunities-enabled').uncheck()
 await byTest('opportunities-save').click()
 await p.locator('[data-testid="opportunities"][data-state="off"]').waitFor()
+await byTest('briefing-customize').click()
 check('review and dismissal leave the task and run log alone', (await api('tasks')).find(t => t.id === packing.id)?.updated_at === packing.updated_at && await runCount() === beforeToday)
+await api('task_delete', { id: plants.id })
 await api('task_delete', { id: packing.id })
 check('five destinations fit the phone tab bar', await p.locator('.tabbar button:visible').count() === 5 && await p.locator('.tabbar').evaluate(el => el.scrollWidth <= el.clientWidth))
 await p.locator('.tab-tasks').click()
@@ -131,8 +180,9 @@ await quoteTask.waitFor()
 await byTest('tasks-tab-overdue').click()
 check('the overdue view shows the new task', await quoteTask.isVisible())
 await p.locator('.tab-today').click()
-check('the briefing picks up a newly overdue task', await until(() => byTest('briefing-section-due').getByText('Review the insurance quote').isVisible()))
-await byTest('today-tasks').getByText('Review the insurance quote').click()
+const quoteOnToday = byTest('today-task-item').filter({ hasText: 'Review the insurance quote' })
+check('Today, the briefing, picks up a newly overdue task', await until(() => quoteOnToday.isVisible()))
+await quoteOnToday.click()
 check('Today opens the saved task and its checklist', await until(async () => await byTest('task-step').count() === 1 && await byTest('task-title').inputValue() === 'Review the insurance quote'))
 await byTest('task-complete').click()
 await byTest('tasks-tab-completed').click()
@@ -161,12 +211,13 @@ check('private memory is excluded by default', await byTest('project-shared-obje
 check('the team view fits a narrow phone', await byTest('projects').evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth))
 await byTest('project-ask-send').click()
 check('the project keeps its member’s answer', await until(() => byTest('project-conversation').getByText('OK: Suggest a comparison').isVisible()))
-await byTest('tasks-following').click()
-const selectedTab = () => p.locator('.sheet [role=tab][aria-selected=true]')
-check('Tasks still opens Following', await until(async () => await selectedTab().textContent() === 'Following'))
-await selectedTab().press('ArrowRight')
-check('arrow keys select and focus the next tab', await p.locator('.sheet [role=tab][aria-selected=true]:focus').innerText() === 'Finished')
-check('the phone navigation follows the Inbox tab', await p.locator('.tab-inbox').getAttribute('aria-current') === 'page')
+await byTest('tasks-tab-following').click()
+const selectedTab = () => p.locator('.place [role=tab][aria-selected=true]')
+check('Tasks opens Following', await until(async () => await selectedTab().textContent() === 'Following'))
+check('Following shows in Tasks', await until(() => byTest('tasks').getByTestId('following').isVisible()))
+await selectedTab().press('ArrowLeft')
+check('arrow keys select and focus the next tab', (await p.locator('.place [role=tab][aria-selected=true]:focus').innerText()).startsWith('Projects'))
+check('the phone navigation follows the Tasks tab', await p.locator('.tab-tasks').getAttribute('aria-current') === 'page')
 await p.locator('.tab-more').click()
 check('More gives phone users settings', await p.locator('.more-list').getByText('Settings', { exact: true }).isVisible())
 await p.locator('.tab-today').click()
@@ -195,22 +246,39 @@ await p.keyboard.press('Control+6')
 const recap = p.getByTestId('today-recent-item').filter({ hasText: 'OK: hello Ada' }).first()
 await recap.waitFor()
 const recapId = await recap.getAttribute('data-run')
+await p.getByRole('tab', { name: 'This week' }).click()
+check('This week shows the recap', await until(() => byTest('briefing-section-bots').getByText('Ada').isVisible()))
+check('This week shows no zero counts', !(await zeroCounts()).length, String(await zeroCounts()))
+await p.getByRole('tab', { name: 'Today' }).click()
 await recap.click()
 check('a result opens the matching Activity detail', await until(() => p.locator(`.runrow[data-run="${recapId}"][aria-expanded=true]:focus`).isVisible()))
+const recapRow = p.locator(`.runrow[data-run="${recapId}"]`)
+check('Activity says what was asked and what came of it', await recapRow.locator('.run-t b').innerText() === 'hello Ada'
+  && (await recapRow.locator('.run-out').innerText()).startsWith('OK: hello Ada') && (await recapRow.locator('.run-t small').innerText()).startsWith('Reply'))
 const explanation = p.locator(`[data-testid="run-explanation"][data-run="${recapId}"]`)
 check('Activity explains the reply and its trigger', await explanation.getAttribute('data-kind') === 'success' && await explanation.getByTestId('run-explanation-why').isVisible())
 await p.keyboard.press('Escape')
-await p.locator('.sheet').waitFor({ state: 'hidden' })
+await p.locator('.place').waitFor({ state: 'hidden' })
 await p.keyboard.press('Control+1')
 check('opening a result from Today preserves a bot chat draft', await p.locator('.composer textarea').inputValue() === 'Still writing')
 await p.locator('.composer textarea').fill('')
 await p.evaluate(() => { location.hash = '#tasks' })
-await p.getByRole('dialog', { name: 'Tasks' }).waitFor()
+const tasksPage = p.getByRole('region', { name: 'Tasks' })
+await tasksPage.waitFor()
+// A page takes the chat's place: not a dialog, nothing laid over it, the chat underneath kept but out of reach.
+check('a page is not a dialog and nothing covers it', await p.locator('[role=dialog], [aria-modal]').count() === 0 && await tasksPage.evaluate(el => {
+  const r = el.getBoundingClientRect()
+  return [[0.5, 0.5], [0.1, 0.9], [0.9, 0.1]].every(([x, y]) => el.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)))
+}) && await p.locator('.chat-host[inert]').count() === 1)
 await p.goBack()
 check('Back from a deep link returns to the composer', await until(() => p.locator('.composer textarea').isVisible()))
 await p.locator('.nav-today').click()
 await p.goBack()
 check('Back still works after a deep link', await until(() => p.locator('.composer textarea').isVisible()))
+await p.evaluate(() => { location.hash = '#following' })
+check('#following opens Tasks at Following', await until(async () => await p.getByRole('region', { name: 'Tasks' }).locator('[role=tab][aria-selected=true]').textContent().catch(() => '') === 'Following')
+  && await p.locator('.nav-tasks').getAttribute('aria-current') === 'page')
+await p.goBack()
 await bot('Search').click(); await p.waitForTimeout(800)
 check("Search's thread doesn't show Ada's", !(await main()).includes('OK: hello Ada'))
 await say('check the title')
@@ -242,9 +310,25 @@ check('delegation answer shows', await until(async () => (await main()).includes
 // An approval card in the app: MAKE BOT → Allow
 await say('MAKE BOT for prices')
 check('approval card appears', await until(async () => (await p.locator('.approval').count()) > 0))
+const inThread = await cardBoxes()
+check('the card is in its own bot\'s thread, after the reply, over no message', inThread.cards === 1 && inThread.over === 0 && inThread.after, JSON.stringify(inThread))
+const makeBot = (await api('inbox')).approvals.find(a => a.tool === 'bot_create')
+await bot('Search').click()
+const bar = p.locator('.approval-bar')
+check("another bot's chat shows only the bar", await until(async () => await bar.isVisible() && (await bar.innerText()).includes('Ada is waiting for your OK')
+  && /answer within [1-5] min/.test(await bar.innerText())) && await p.locator('.thread .approval').count() === 0, await bar.innerText().catch(() => 'no bar'))
+const barBox = await bar.boundingBox(), topBox = await p.locator('.chat-top').boundingBox()
+check('the bar is in the flow, above the chat, covering nothing', barBox.y + barBox.height <= topBox.y + 1)
+await bar.getByRole('button').click()
+check('the bar opens that request in Inbox', await until(() => p.locator(`#inbox-approval-${makeBot?.id}:focus`).isVisible()))
+await p.keyboard.press('Escape')
+await bot('Ada').click()
+await p.locator('.thread .approval').waitFor()
 const allow = p.locator('.approval').getByRole('button', { name: 'Allow once', exact: true }).first()
 await allow.click().catch(e => errs.push('allow: ' + e.message))
 check('bot made after approving', await until(async () => (await p.locator('.rail-item', { hasText: 'Scout' }).count()) > 0, 20000))
+// The reply that made it ends first: a message sent while it's being written would only add to it.
+await until(async () => (await placeholder())?.startsWith('Message Ada'), 10000)
 
 // Deny with a reason: the bot is told why, in your words
 await say('FORGET 999')
@@ -254,11 +338,107 @@ await p.locator('.approval input[aria-label="Why not"]').fill('keep that one')
 await p.locator('.approval').getByRole('button', { name: 'Deny', exact: true }).click()
 check('the bot is told why', await until(async () => (await main()).includes('Denied: keep that one')))
 
+// An email card: who from and to, and the subject, as labelled lines; the text with its line breaks; a note from the
+// core above it. In the chat, the Edit form and Inbox alike.
+const [ada0, ada1] = sql("SELECT chat_id, bot_id FROM messages WHERE content LIKE '%hello Ada%' LIMIT 1").split('|')
+const mailBody = 'Hi Sam,\n\nThe plan is on.\nBring the map.\n\nAda'
+const mailDraft = JSON.stringify({ to: 'sam@example.com', cc: 'kim@example.com', account: 'home', subject: 'The plan', body: mailBody, to_shown: 'sam@example.com', cc_shown: 'kim@example.com' })
+const mailId = sql(`INSERT INTO approvals(chat_id, bot_id, tool, summary, created_at, expires_at, kind, draft) VALUES (${ada0}, ${ada1}, 'email_send',
+  'This run read from Bank, which you marked sensitive. Send an email to sam@example.com (cc kim@example.com) from home: "The plan" — ${mailBody.replace(/\s+/g, ' ')}',
+  strftime('%s','now'), strftime('%s','now') + 3000, 'sensitive', '${mailDraft}'); SELECT last_insert_rowid();`)
+const mail = p.locator('.thread .approval', { hasText: 'The plan' })
+await mail.waitFor()
+const lines = await mail.locator('.email-head').innerText()
+check('an email card shows From, To, Cc and Subject as lines', ['From\nhome', 'To\nsam@example.com', 'Cc\nkim@example.com', 'Subject\nThe plan'].every(l => lines.replace(/\t/g, '\n').includes(l)), lines)
+check('and its text with its line breaks, whole', await mail.locator('.email-body').innerText() === mailBody)
+check('the sensitive note shows above it', (await mail.locator('.what-note').innerText()).startsWith('This run read from Bank'))
+const withMail = await cardBoxes()
+check('the email card overlaps no message', withMail.over === 0 && withMail.cards === 1, JSON.stringify(withMail))
+await mail.getByRole('button', { name: 'Edit', exact: true }).click()
+check('the Edit form keeps the lines and the line breaks', (await mail.locator('.draft-edit .email-head').innerText()).includes('sam@example.com')
+  && await mail.getByLabel('Text').inputValue() === mailBody && await mail.getByLabel('Subject').inputValue() === 'The plan')
+await mail.getByLabel('Text').fill(mailBody + '\nP.S.')
+await p.waitForTimeout(2500)
+check('an edit survives polling', await mail.getByLabel('Text').inputValue() === mailBody + '\nP.S.')
+await p.locator('.rail-item', { hasText: 'Settings' }).click()
+await p.locator('.place').waitFor()
+await p.keyboard.press('Escape')
+check('an edit survives a visit to another page', await until(async () => await mail.getByLabel('Text').inputValue({ timeout: 1000 }).catch(() => '') === mailBody + '\nP.S.'))
+await mail.getByRole('button', { name: 'Undo edits' }).click()
+await p.locator('.inbox-item').click()
+check('Inbox shows the same lines', await until(async () => (await p.locator(`#inbox-approval-${mailId} .email-body`).innerText().catch(() => '')) === mailBody))
+await p.keyboard.press('Escape')
+await mail.getByRole('button', { name: 'Deny…' }).click()
+await mail.locator('input[aria-label="Why not"]').fill('not yet')
+await p.waitForTimeout(2500)
+check('a half-typed reason survives polling', await mail.locator('input[aria-label="Why not"]').inputValue() === 'not yet')
+await mail.getByRole('button', { name: 'Deny', exact: true }).click()
+check('denied from the chat', await until(async () => sql(`SELECT status FROM approvals WHERE id=${mailId}`) === 'denied'))
+
+// A goal shows in its own bot's chat and in the shared chat, not in another bot's.
+sql(`INSERT OR REPLACE INTO goals(bot_id, chat_id, text, done_when, status, progress, created_at, updated_at) VALUES (${ada1}, ${ada0}, 'ADA-GOAL refund', 'it is paid', 'active', '', strftime('%s','now'), strftime('%s','now'))`)
+await bot('Search').click(); await p.waitForTimeout(300); await bot('Ada').click()
+const goal = p.locator('.pinned-card', { hasText: 'ADA-GOAL' })
+check("the goal shows in its bot's own chat", await until(() => goal.isVisible()))
+await bot('Search').click()
+await until(async () => (await p.locator('.composer textarea').getAttribute('placeholder'))?.includes('Search'))
+await p.waitForTimeout(1200)
+check("and not in another bot's", await goal.count() === 0)
+await p.locator('.rail-chat').first().click()
+check('the shared chat still shows it', await until(() => goal.isVisible()))
+sql(`DELETE FROM goals WHERE chat_id=${ada0}`)
+
+// On a phone (touch, no hover) the icons beside messages are hidden; a long press on a message opens its menu, a
+// press that moves (a scroll) doesn't, and Save as task leaves Open task in reach.
+{
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  const ph = await ctx.newPage()
+  ph.on('pageerror', e => errs.push('phone: ' + e.message))
+  await ph.addInitScript(() => { localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1') })
+  await ph.goto(`${SERVER}/#bot-${ada1}`)
+  const reply = ph.locator('.msg-bot').filter({ hasText: 'OK: hello Ada' }).last()
+  await reply.waitFor()
+  await reply.scrollIntoViewIfNeeded()
+  check('touch hides the icons beside messages', !(await reply.getByRole('button', { name: 'Copy reply' }).isVisible()))
+  const cdp = await ctx.newCDPSession(ph)
+  const touch = async (dy, ms) => {
+    const r = await reply.locator('.msg-bubble').boundingBox(), x = r.x + 20, y = r.y + r.height / 2
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    if (dy) for (let i = 1; i <= 4; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - dy * i / 4 }] })
+    await ph.waitForTimeout(ms)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+  const menu = ph.getByRole('menu')
+  await touch(60, 800)
+  check('a press that scrolls opens no menu', await menu.count() === 0)
+  await touch(0, 800)
+  check('a long press opens the message menu', await until(() => menu.isVisible(), 3000)
+    && (await menu.getByRole('menuitem').allInnerTexts()).join('|') === 'Copy|Save as task|Branch from here|Select text')
+  check('its items fit a finger', (await menu.getByRole('menuitem').evaluateAll(els => els.map(e => e.getBoundingClientRect().height))).every(h => h >= 44))
+  await menu.getByRole('menuitem', { name: 'Save as task' }).click()
+  const open = reply.getByRole('button', { name: 'Open task' })
+  check('after saving, Open task is in reach', await until(() => open.isVisible()) && (await open.boundingBox()).height >= 44)
+  await touch(0, 800)
+  check('and in the menu', await until(() => menu.getByRole('menuitem', { name: 'Open task' }).isVisible(), 3000))
+  await menu.getByRole('menuitem', { name: 'Select text' }).click()
+  check('Select text selects that message', await until(async () => (await ph.evaluate(() => getSelection()?.toString() ?? '')).includes('OK: hello Ada'), 2000))
+  await ctx.close()
+}
+await bot('Ada').click()
+
 // Routines: create by chat, pause, resume, run now, edit, delete
 await say('set a ROUTINE')
 await until(async () => (await main()).includes('DONE routine_create'))
 await tab('Routines').click(); await p.waitForTimeout(1000)
 check('routine listed', await until(async () => (await p.locator('.routine').count()) === 1))
+// The chat's tools open beside it: the chat makes room and stays usable.
+const sideBySide = await p.evaluate(() => {
+  const panel = document.querySelector('.side-panel')?.getBoundingClientRect(), chat = document.querySelector('.composer')?.getBoundingClientRect()
+  return !!panel && !!chat && chat.right <= panel.left && !document.querySelector('.chat-host[inert]')
+})
+check('the panel sits beside the chat without covering it', sideBySide)
+await say('beside the panel')
+check('the composer still works with the panel open', await until(async () => (await main()).includes('OK: beside the panel')))
 const sw = p.locator('.routine [role=switch], .routine input[type=checkbox]').first()
 await sw.click(); await p.waitForTimeout(800)
 check('pause shows Paused', (await p.locator('.routine').innerText()).includes('Paused'))
@@ -323,10 +503,10 @@ await api('delete_routine', { chat_id: reminder.chat_id, id: reminder.id })
 await p.getByRole('button', { name: 'New routine' }).click()
 await form.locator('textarea').fill('Prepare for external meetings')
 await chooseWhen('calendar')
-check('one Routines heading', await p.locator('.sheet h1').count() === 1)
+check('one Routines heading', await p.locator('.side-panel h1').count() === 1)
 await p.setViewportSize({ width: 320, height: 800 })
-await p.locator('.sheet-scroll').evaluate(el => { el.scrollTop = 0 })
-const closeBox = await p.locator('.sheet-close').boundingBox()
+await p.locator('.side-panel-scroll').evaluate(el => { el.scrollTop = 0 })
+const closeBox = await p.locator('.side-panel-close').boundingBox()
 const activityBox = await tab('Activity').boundingBox()
 check('phone tabs clear the close button', activityBox.x + activityBox.width <= closeBox.x)
 check('calendar controls fit on a phone', await form.evaluate(el => el.scrollWidth <= el.clientWidth))
@@ -342,7 +522,8 @@ await form.getByRole('button', { name: 'Cancel' }).click()
 await api('delete_routine', { chat_id: meeting.chat_id, id: meeting.id })
 
 // Memory: remember by chat, then forget and erase from the Memory tab
-await tab('Chat').click(); await p.waitForTimeout(500)
+await p.goBack()
+check('Back closes the panel', await until(async () => await p.locator('.side-panel').count() === 0 && await p.locator('.composer textarea').isVisible()))
 await say('REMEMBER my dentist')
 await until(async () => (await main()).includes('DONE memory_store'))
 await tab('Memory').click(); await p.waitForTimeout(1000)
@@ -374,6 +555,7 @@ check('skill added', await until(async () => (await main()).match(/Morning brief
 // Activity has the runs
 await tab('Activity').click(); await p.waitForTimeout(1200)
 check('activity lists runs', await until(async () => (await p.locator('.run').count()) > 3))
+await tab('Chat').click()
 
 // Delete the new bot from its page
 await p.locator('.rail-item', { hasText: 'Scout' }).first().click({ button: 'right' }); await p.waitForTimeout(300)
@@ -411,14 +593,14 @@ await bot('Ada').click(); await p.waitForTimeout(500)
 
 // Bot settings: Ada's page, then Search's: Search's own name and role
 await settings('Ada')
-const nameOf = () => p.locator('.sheet input').first().inputValue()
+const nameOf = () => p.locator('.place input').first().inputValue()
 check("Ada's page shows Ada", (await nameOf()) === 'Ada', await nameOf())
 await settings('Search')
 check("Search's page shows Search", (await nameOf()) === 'Search', await nameOf())
-check("Search's page shows its role", (await main()).includes('SEO research') || (await p.locator('.sheet textarea').first().inputValue()).includes('SEO research'))
+check("Search's page shows its role", (await main()).includes('SEO research') || (await p.locator('.place textarea').first().inputValue()).includes('SEO research'))
 // Rename from the page
-await p.locator('.sheet input').first().fill('Searcher')
-const save = p.locator('.sheet').getByRole('button', { name: /^Save/ }).first()
+await p.locator('.place input').first().fill('Searcher')
+const save = p.locator('.place').getByRole('button', { name: /^Save/ }).first()
 check('bot page has a Save button', (await save.count()) > 0)
 if (await save.count()) { await save.click(); await p.waitForTimeout(1200) }
 check('rename shows in the sidebar', await until(async () => (await p.locator('.rail-item', { hasText: 'Searcher' }).count()) > 0))
@@ -437,7 +619,6 @@ for (const t of ['Memory', 'Skills', 'Routines', 'Activity', 'Chat']) {
 }
 // A chat past the 200 messages the UI loads (issue #7): replies alternate a lookup (no chip) and a saved memory (a chip),
 // so each exchange shifts which reply sits where. Three more exchanges: no page errors, the window still there.
-const db = `${process.env.MIMIR_HOME || '/tmp/flow-home'}/mimir.db`
 const seed = `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250),
   c AS (SELECT chat_id, bot_id FROM messages WHERE content LIKE '%hello Ada%' LIMIT 1)`
 execFileSync('sqlite3', [db, `${seed} INSERT INTO tool_calls(run_id, chat_id, tool, summary, decision, ok, result, ts)
@@ -474,7 +655,16 @@ const failedRun = (await api('runs', { chat_id: 0 })).find(r => r.routine_id ===
 await p.locator(`.runrow[data-run="${failedRun.id}"]`).click()
 const failedExplanation = p.locator(`[data-testid="run-explanation"][data-run="${failedRun.id}"]`)
 check('a failed run explains the problem and offers a next step', await failedExplanation.getAttribute('data-kind') === 'failed' && await failedExplanation.getByTestId('run-explanation-next').isVisible())
-await tab('Chat').click()
+check('a routine run is titled with its prompt', await p.locator(`.runrow[data-run="${failedRun.id}"] .run-t b`).innerText() === 'Check the delivery window')
+// Housekeeping (a tidy-up that failed, a chat title) waits behind one toggle that says a run of it failed.
+execFileSync('sqlite3', [db, `INSERT INTO runs (chat_id, bot_id, trigger, provider, status, error, started_at, ended_at) VALUES
+  (0, 1, 'tidy', 'fake', 'error', 'timed out', unixepoch() - 50, unixepoch() - 40), (0, 1, 'catch_up', 'fake', 'ok', NULL, unixepoch() - 30, unixepoch() - 29)`])
+const chores = byTest('activity-housekeeping'), tidyRow = p.locator('.runrow', { hasText: 'Memory tidy-up' })
+check('housekeeping is hidden behind one toggle that says a run of it failed', await until(async () => /^Show housekeeping \(\d+\)\s*· \d+ failed$/.test(await chores.innerText()) && !await tidyRow.count()))
+await chores.click()
+check('the toggle shows housekeeping', await until(() => tidyRow.first().isVisible()) && await chores.getAttribute('aria-expanded') === 'true')
+await chores.click()
+await leavePage()
 
 // The permission preview checks every recipient without sending and updates when a rule is removed.
 execFileSync('sqlite3', [db, `INSERT INTO settings(key,value) VALUES ('email_accounts','[{"user":"test@example.com","host":"127.0.0.1","port":9,"oauth":"gone"}]')`])
@@ -532,12 +722,11 @@ check('preview catches the second recipient', await until(async () => (await pre
 await p.locator('.row').filter({ hasText: 'Emails to anyone outside acme.com' }).getByRole('button', { name: 'Remove', exact: true }).click()
 check('removing a rule refreshes the same preview', await until(async () => await p.locator('.preview-ask').count() === 1))
 execFileSync('sqlite3', [db, "DELETE FROM settings WHERE key='email_accounts'"])
-await p.locator('.sheet-close').click()
+await leavePage()
 await api('delete_routine', { chat_id: 0, id: review.id })
 
 // Answering several cards at once (#364): Allow covers only plain asks, each listed whole with the action before any
 // note; the cards that need their own look are named with why, and stay. Always says what it turns off (#362).
-const sql = q => execFileSync('sqlite3', [db, q]).toString().trim()
 const [adaChat, adaBot] = sql("SELECT chat_id, bot_id FROM messages WHERE content LIKE '%hello Ada%' LIMIT 1").split('|')
 const longAction = `Open https://example.com/${'a/'.repeat(90)}TAIL-B-VISIBLE`
 const seedCard = (tool, kind, summary, site = null) => sql(`INSERT INTO approvals(chat_id, bot_id, tool, summary, created_at, expires_at, kind, site)
@@ -559,6 +748,8 @@ const decision = await askOnToday.getAttribute('data-key')
 await askOnToday.click()
 check('Today focuses exactly the approval it showed', await until(() => p.locator(`#inbox-${decision}:focus`).isVisible()))
 check('the Inbox has a decision count', await p.locator('.inbox-item .decisions').isVisible())
+check('Inbox is only Needs you, without tabs', await p.getByRole('region', { name: 'Inbox' }).locator('[role=tablist]').count() === 0
+  && await p.getByRole('region', { name: 'Inbox' }).locator('h1').innerText() === 'Needs you')
 await p.locator('.inbox-item').click()
 // Inbox can poll between the separate seed inserts. "Allow 2…" appears before all five other cards arrive.
 await p.locator(`#inbox-approval-${cards.guarded}`).waitFor()
@@ -640,6 +831,73 @@ check('the other reply is still active', (await api('running_now')).runs.some(r 
 await bRow.getByTestId('running-stop').click()
 await runningB
 check('both cancellations are recorded', await until(async () => sql(`SELECT count(*) FROM runs WHERE id IN (${aId},${bId}) AND status='error' AND error='Stopped by you'`) === '2'))
+// Phone: every control is at least 44 px to a finger, or has a 44 px touch area that answers 21 px from its middle
+// (ui/src/touch.css; the chat, Today and the frame size their own). Links inside a sentence are exempt.
+{
+  const phone = await (await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, timezoneId })).newPage()
+  phone.on('pageerror', e => errs.push('phone: ' + e.message))
+  await phone.addInitScript(() => { localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1') })
+  await phone.goto(SERVER); await phone.waitForTimeout(1500)
+  const small = all => phone.evaluate(all => {
+    // Only what's clear of the edges, so a control cut by them isn't judged; `all` takes the whole screen.
+    const box = [...document.querySelectorAll('.ask-box, .ctx-menu, .task-menu, .place-scroll, .today-page, .chat-host .page')].reverse().find(e => e.checkVisibility({ visibilityProperty: true }))?.getBoundingClientRect()
+    const edges = [...document.querySelectorAll('.tabbar, .savebar')].filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect().top)
+    const top = Math.max(box?.top ?? 0, document.querySelector('.place-back')?.getBoundingClientRect().bottom ?? 0) + 22, bottom = Math.min(box?.bottom ?? innerHeight, ...edges) - 22
+    return [...document.querySelectorAll('button, select, a[href], summary, input:not([type=hidden]), textarea')].flatMap(e => {
+      const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
+      if (!r.width || !all && (y < top || y > bottom) || !e.checkVisibility({ visibilityProperty: true })) return []
+      if (e.tagName === 'A' && !e.matches('.btn') && e.parentElement.innerText.trim().length > e.innerText.trim().length + 2) return []
+      const at = (dx, dy) => { const t = document.elementFromPoint(x + dx, y + dy); return t && (e.contains(t) || t.closest('label')?.contains(e)) }
+      if (!at(0, 0)) return []
+      return (r.height >= 43.5 || at(0, -21) && at(0, 21)) && (r.width >= 43.5 || at(-21, 0) && at(21, 0)) ? [] : [`${(e.getAttribute('aria-label') || e.innerText || e.tagName).trim().slice(0, 24)} ${Math.round(r.width)}x${Math.round(r.height)}`]
+    })
+  }, all)
+  const SCROLLERS = '.ask-box, .place-scroll, .today-page:not(.covered), .chat-host:not(.covered) > .page'
+  const found = new Set()
+  const sweep = async name => {
+    const scroller = phone.locator(SCROLLERS).last()
+    await scroller.evaluate(e => e.scrollTo(0, 0))
+    for (let i = 0; i < 30; i++) {
+      for (const s of await small()) found.add(`${name}: ${s}`)
+      if (!await scroller.evaluate(e => { const t = e.scrollTop; e.scrollBy(0, e.clientHeight * 0.8); return e.scrollTop > t })) break
+      await phone.waitForTimeout(100)
+    }
+  }
+  // What doesn't scroll: the tab bar, a page's back arrow, the chat's header and composer.
+  const frame = async name => { for (const s of await small('all')) found.add(`${name}: ${s}`) }
+  const tabTo = n => phone.locator('.tab-' + n).click().then(() => phone.waitForTimeout(700))
+  // Once more if the More list was still settling under the first tap.
+  const moreTo = async n => {
+    for (let i = 0; ; i++) {
+      await tabTo('more')
+      try { await phone.locator('.more-item', { hasText: n }).first().click({ timeout: 8000 }); break } catch (e) { if (i) throw e }
+    }
+    await phone.waitForTimeout(800)
+  }
+  const askCard = seedCard('email_send', 'send', 'Send an email to sam@example.com: "Hi" — Hello', null)
+  sql(`UPDATE approvals SET draft='{"to":"sam@example.com","to_shown":"sam@example.com","cc":"","account":"","subject":"Hi","body":"Hello"}' WHERE id=${askCard}`)
+  await sweep('Today')
+  await phone.getByTestId('briefing-customize').click(); await phone.waitForTimeout(400); await sweep('Customize'); await tabTo('inbox')
+  await phone.locator(`#inbox-approval-${askCard}`).waitFor(); await sweep('Inbox')
+  await tabTo('chats'); await frame('Chats')
+  await phone.locator('.rail-bot', { hasText: 'Ada' }).click(); await phone.locator('.approval').waitFor(); await frame('chat'); await sweep('chat')
+  sql(`UPDATE approvals SET status='denied' WHERE id=${askCard}`)
+  await tabTo('more'); await frame('More')
+  await tabTo('tasks'); await sweep('Tasks')
+  await phone.getByTestId('task-open').first().click(); await phone.waitForTimeout(600); await sweep('a task')
+  await moreTo('Memory'); await frame('a page'); await sweep('Memory')
+  await moreTo('Skills'); await sweep('Skills')
+  await moreTo('Routines'); await sweep('Routines')
+  const routineMenu = phone.getByRole('button', { name: 'More for this routine' }).first()
+  if (await routineMenu.count()) { await routineMenu.click(); await phone.waitForTimeout(300); await sweep('a routine menu'); await phone.keyboard.press('Escape') }
+  await phone.getByRole('button', { name: 'New routine' }).click(); await phone.waitForTimeout(500); await sweep('the routine editor')
+  await moreTo('Activity'); await phone.locator('.runrow').first().click(); await phone.waitForTimeout(500); await sweep('Activity')
+  await phone.getByRole('button', { name: /Delete this chat/ }).click(); await phone.waitForTimeout(300); await sweep('a dialog'); await phone.keyboard.press('Escape')
+  await moreTo('Settings'); await sweep('Settings')
+  check('phone controls are at least 44 px (every main screen, the chat, approval cards, menus, dialogs)', !found.size, [...found].slice(0, 12).join(' | '))
+  check('text fields are 16 px on a phone, so iOS doesn\'t zoom', await phone.locator('.place-scroll input.input').first().evaluate(e => parseFloat(getComputedStyle(e).fontSize) >= 16))
+  await phone.context().close()
+}
 console.log(errs.length ? errs.join('\n') : 'no page errors')
 console.log(failed ? `${failed} FAILED` : 'ALL PASS'); await b.close()
 process.exitCode = failed || errs.length ? 1 : 0

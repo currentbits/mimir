@@ -2,22 +2,33 @@
 
 ## Today
 
-After setup, Mimir opens on **Today**. The page uses your existing schedule, inbox and run log. Opening it
-doesn’t send anything to an AI. Choose a bot near the top to start a chat.
+After setup, Mimir opens on **Today**: one list, with each thing on it once. The line under the greeting counts
+what’s below. Opening it doesn’t send anything to an AI. Choose a bot near the top to start a chat.
 
-- **Needs your attention** takes you to the request, failed run or chat that needs a decision.
-- **Running now** shows each run separately, even when one bot has several jobs. Review an approval there
-  or use **Stop** on a reply that Mimir can interrupt. Stopping leaves completed actions in place.
-- **Coming up** shows the next scheduled time for each routine or reminder due before midnight on your device.
-  Select one to find it in Routines. A watch waiting for an event has no fixed start time.
-- **Since you were away** shows recent results and counts unchanged checks. Select a result for the full reply
-  and tool history in Activity. Your first visit covers a day. Later visits look back up to a week, with the
-  same starting point when you return within 30 minutes. The schedule and recap omit guest and incognito chats.
+- **Needs you** takes you to the request, failed run or chat that needs a decision, the most pressing first.
+- **Today** shows what’s working now, overdue and due tasks, then each routine or reminder still to come before
+  midnight on your device. Use **Stop** on a reply that Mimir can interrupt; stopping leaves completed actions in
+  place. Select a routine to find it in Routines. A watch waiting for an event has no fixed start time.
+- **Finished** shows results and tasks done since you were away, newest first, with several results of one
+  routine as one row. Unchanged checks are one line. Select a result for the full reply and tool history in
+  Activity. Your first visit covers a day. Later visits look back up to a week, with the same starting point when
+  you return within 30 minutes. The schedule and recap omit guest and incognito chats.
+
+Each section shows its first few rows; the rest are a press away. A thing shows only in the first section it
+belongs to: a routine that failed stays under Needs you, with when it runs again.
+[Briefings and automation](briefings-and-automation.md#personalize-today) covers **This week**, **⋯** and
+**Customize**.
 
 On desktop, drag the edge of the sidebar or focus it and use the arrow keys. Enter folds or expands it.
 Right-click a bot or chat to pin it. Press **Ctrl+6** for Today, **Ctrl+0** for Inbox or **Ctrl+K** to find
 a bot, chat or page. On a Mac use Command in place of Ctrl. On a phone, the bottom bar has Today, Chats,
 Inbox, Tasks and More. **[Tasks](tasks-and-projects.md)** collects commitments and projects. Select **Following** there to check goals and watches.
+
+Inbox, Tasks, Settings and the rest open as pages in place of the chat or Today, which stay as you left them: Back
+(or Escape, or **Ctrl+[**) returns there. On a phone, a page from More or a bot's page has a back arrow at its top left.
+The icons at the top right of a chat open its **Memory**, **Skills**, **Routines** and **Activity** beside it, so you
+can keep chatting; select the same icon, **×** or Escape to close it. In a narrow window or on a phone they open as a
+page instead.
 
 ## Bots
 
@@ -206,7 +217,8 @@ skills (see [Skills](skills.md)). Everything else is plain language.
 **Branch from here:** to try another direction without re-explaining, send `/branch` as a reply to a message (in Slack,
 `branch`). A new conversation starts with a short "where we left off" up to that message, the same one a chat gets
 after a quiet spell. With Telegram topics on, it's a new topic and the old one carries on; elsewhere the chat itself
-starts afresh. In the app, hover a reply and click the branch icon next to Copy.
+starts afresh. In the app, hover a reply and click the branch icon next to Copy. On a phone, press and hold the message
+instead: its menu has Copy, Save as task, Branch from here and Select text.
 
 **Telegram topics** (opt-in): with topics turned on in your private chat with the bot, switch on "Each topic is its
 own conversation" under Telegram on the bot's page. Each topic then has its own conversation, its own "read outside

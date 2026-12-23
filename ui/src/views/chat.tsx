@@ -9,11 +9,12 @@ import { ToolCard, type ToolCardData } from './toolcard'
 import { WhyNow } from './whynow'
 import { ComputerStrip, type ComputerNow } from './computer'
 import { ask, tell, Avatar, Empty, Icon, talkLabel, useHoldToTalk } from '../ui'
-import { failure } from './inbox'
+import { failure, InlineApprovals } from './inbox'
 import { Editor } from './memory'
 import { useLoad, Bots, skillSlug, when, INCOGNITO, LOCAL, CHANNEL } from '../shared'
-import type { Kind, Run, Skill, Routine, Chat, Bot, Busy } from '../types'
-import { SaveTask, titleOf } from './capture'
+import type { Approval, Kind, Run, Skill, Routine, Chat, Bot, Busy } from '../types'
+import { openTask, ownChat, SaveTask, saveDraft, titleOf, type TaskDraft } from './capture'
+import { TaskChats, type Task } from '../work'
 
 type Action = { tool: string; summary: string; decision: string; ok: boolean; result?: string }
 
@@ -313,7 +314,7 @@ export function Menu({ at, name, items, onClose }: { at: { x: number; y: number 
   )
 }
 
-export function ChatView({ chat, message, bots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top }: {
+export function ChatView({ chat, message, bots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top, asks = [], onDecided }: {
   chat: Chat; bots: Bot[]; onTurn: () => void; incognito?: boolean; setIncognito?: (on: boolean) => void; openBot?: (id: number) => void
   message?: { ref: number; ts?: number; n: number }
   // The floating header's content (who you're talking to, the chat's sections); the chat adds its search to it.
@@ -327,6 +328,8 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
   troubleOf?: (id: number) => string | null
   // What bots are working on right now (to pick up a reply that started before this view opened).
   busy?: Busy[]
+  // This conversation's live requests, shown at the end of its thread; onDecided reloads them.
+  asks?: Approval[]; onDecided?: () => void
 }) {
   const [own, setOwn] = useState<number>(bots[0]?.id ?? 1)
   // A bot that was deleted falls back to the first one.
@@ -372,14 +375,24 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
   const [react, setReact] = useState<Mood | null>(null)
   const flash = (m: Mood, ms = 1500) => { setReact(m); setTimeout(() => setReact(r => (r === m ? null : r)), ms) }
   const scroller = useRef<HTMLDivElement>(null)
+  // Touch has no hover for the icons beside a message: a long press opens them as a menu instead (iOS Safari has no
+  // contextmenu event, so it's timed from the press). Moving or scrolling first is a scroll, not a press.
+  const pressing = useRef<{ x: number; y: number; t: number; moved: boolean } | null>(null)
+  const [msgMenu, setMsgMenu] = useState<{ x: number; y: number; name: string; items: MenuItem[]; from?: HTMLElement } | null>(null)
+  // The message whose text you chose to select (on touch, messages don't select on a long press: that opens the menu).
+  const [selecting, setSelecting] = useState<number | null>(null)
+  // Replies saved as tasks from that menu: the icon beside them opens the task.
+  const [saved, setSaved] = useState<Record<number, Task>>({})
+  const ownHere = ownChat(useContext(TaskChats).find(c => c.chat_id === chat.chat_id))
   // Follow new messages only if you're at the bottom; otherwise offer a way down.
   const atBottom = useRef(true)
-  const [unseen, setUnseen] = useState(false)
+  const [unseen, setUnseen] = useState<false | 'message' | 'request'>(false)
   const onScroll = () => {
     const el = scroller.current
     if (!el) return
     atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
     if (atBottom.current) setUnseen(false)
+    if (pressing.current) pressing.current.moved = true
   }
   // All the way down: the composer floats over the thread's end, so scrolling a marker into view would hide the last message.
   const toEnd = (smooth = false) => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
@@ -492,9 +505,24 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
   const shown = useRef(0)
   useLayoutEffect(() => {
     if (atBottom.current || pending) toEnd()
-    else if (lastId > shown.current && shown.current > 0) setUnseen(true)
+    else if (lastId > shown.current && shown.current > 0) setUnseen(u => u || 'message')
     shown.current = lastId
   }, [lastId, pending, draft.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  // At the bottom, stay there as the page grows: pinned cards, a request or a table can come in after the messages.
+  useEffect(() => {
+    const el = scroller.current?.firstElementChild
+    if (!el) return
+    const grew = new ResizeObserver(() => { if (atBottom.current) toEnd() })
+    grew.observe(el)
+    return () => grew.disconnect()
+  }, [])
+  // A new request at the thread's end: in view if you're at the bottom, else the jump button says one is waiting.
+  const askIds = asks.map(a => a.id)
+  const asked = useRef<number[]>([])
+  useLayoutEffect(() => {
+    if (askIds.some(id => !asked.current.includes(id))) { if (atBottom.current) toEnd(); else setUnseen('request') }
+    asked.current = askIds
+  }, [askIds.join()]) // eslint-disable-line react-hooks/exhaustive-deps
   // While a reply is being written, show it as it streams in.
   // How long it's been working (shown after a few seconds).
   const [started, setStarted] = useState(0)
@@ -606,6 +634,64 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
       // Swap the pending bubbles for the saved messages in one frame: no flash in between.
       .finally(() => { ownSend.current = true; log.reload().finally(() => { setPending(null); setTo(null) }); conv.reload(); onTurn(); if (only && to !== botId) onBot?.(to) })
   }
+  const branchable = (m: Message) => m.role === 'assistant' && local && !incognito && !working && (!only || m.bot_id === botId)
+  const note = (t: string, ms = 1800) => { setFresh(t); setTimeout(() => setFresh(f => (f === t ? null : f)), ms) }
+  const openMenu = (x: number, y: number, m: Message, text: string, task: TaskDraft | null, from?: HTMLElement) => {
+    setSelecting(null)
+    setMsgMenu({ x, y, from, name: m.role === 'user' ? 'Your message' : `${botOf(m.bot_id).name}'s reply`, items: menuItems(m, text, task, from) })
+  }
+  // Opened from its button (a keyboard, a screen reader), focus goes back there; a long press leaves it alone (focusing
+  // the composer would bring up the keyboard).
+  const closeMenu = (from = msgMenu?.from) => { from?.focus(); setMsgMenu(null) }
+  const press = (m: Message, text: string, task: TaskDraft | null) => {
+    // Held still long enough (our timer, or Android's own long press, whichever is first): the menu opens.
+    const held = () => {
+      const p = pressing.current
+      if (!p || p.moved) return false
+      clearTimeout(p.t)
+      pressing.current = null
+      // The finger is still down: the click its lift may make mustn't land on the menu that just opened under it.
+      const stop = (ev: Event) => { ev.preventDefault(); ev.stopPropagation() }
+      const off = () => { window.removeEventListener('click', stop, true); window.removeEventListener('pointerdown', off, true) }
+      window.addEventListener('click', stop, true)
+      window.addEventListener('pointerdown', off, true)
+      window.addEventListener('pointerup', () => setTimeout(off, 120), { capture: true, once: true })
+      openMenu(p.x, p.y, m, text, task)
+      return true
+    }
+    const drop = () => { clearTimeout(pressing.current?.t); pressing.current = null }
+    return selecting === m.id ? {} : {
+      onPointerDown: (e: React.PointerEvent) => {
+        // A mouse has the icons; links, buttons and ticks inside a message keep their own press.
+        if (e.pointerType === 'mouse' || (e.target as Element).closest('a, button, input, select, textarea, summary, label')) return
+        drop()
+        pressing.current = { x: e.clientX, y: e.clientY, t: window.setTimeout(held, 500), moved: false }
+      },
+      onPointerMove: (e: React.PointerEvent) => {
+        const p = pressing.current
+        if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10) { p.moved = true; clearTimeout(p.t) }
+      },
+      onPointerUp: drop,
+      onPointerCancel: drop,
+      // Android's own long-press menu (and text selection) would open too: the message's menu stands in for it.
+      onContextMenu: (e: React.MouseEvent) => { if (held() || msgMenu) e.preventDefault() },
+    }
+  }
+  const selectText = (id: number) => {
+    setSelecting(id)
+    requestAnimationFrame(() => { const el = document.querySelector(`#m${id}.msg-user, #m${id} .msg-bubble`); if (el) getSelection()?.selectAllChildren(el) })
+  }
+  const menuItems = (m: Message, text: string, task: TaskDraft | null, from?: HTMLElement): MenuItem[] => {
+    const close = (run: () => unknown) => () => { closeMenu(from); void run() }
+    const done = saved[m.id]
+    return [
+      ['copy', 'Copy', close(() => copyText(text).then(() => note('Copied.'), e => tell(`Couldn't copy: ${e}`)))],
+      ...(done ? [['check', 'Open task', close(() => openTask(done.id))] as MenuItem]
+        : task ? [['plus', 'Save as task', close(() => saveDraft(task).then(t => { setSaved(s => ({ ...s, [m.id]: t })); note('Saved as a task.') }, e => tell(`Couldn't save it as a task: ${e}`)))] as MenuItem] : []),
+      ...(branchable(m) ? [['branch', 'Branch from here', close(() => branchFrom(m))] as MenuItem] : []),
+      ['pencil', 'Select text', close(() => selectText(m.id))],
+    ]
+  }
   // cont: the same bot's reply right after its last one: one face and name for the run.
   const bubble = (m: Message, last = false, cont = false) => {
     const sched = m.role === 'user' ? m.content.match(SCHEDULED) : null
@@ -622,18 +708,29 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
         <span>Task from {handed[1]} — {handed[2]}</span>
       </div>
     )
-    const capture = (text: string, label: string) => !incognito && <SaveTask compact chatId={chat.chat_id} task={{
+    const taskOf = (text: string, label: string): TaskDraft | null => incognito || !ownHere || !titleOf(text) ? null : {
       title: titleOf(text), notes: text,
       source: { kind: 'message', key: `${m.id}:${m.ts}`, label, chat_id: chat.chat_id, bot_id: m.bot_id, ...(m.run_id ? { run_id: m.run_id } : {}) },
-    }} />
-    if (m.role === 'user') return (
-      <div id={`m${m.id}`} className={'msg-user' + anim(m)} title={fullTime(m.ts)} style={{ '--pig': pigment(m.bot_id) } as React.CSSProperties}>
-        <Said text={m.content} />
-        {capture(m.content.split('\n\n[Attached:')[0], 'Your message')}
-      </div>
-    )
+    }
+    const capture = (task: TaskDraft | null) => saved[m.id]
+      ? <button type="button" className="msg-copy done" onClick={() => openTask(saved[m.id].id)} aria-label="Open task" title={`Saved as a task: ${saved[m.id].title}. Open it`}><Icon name="check" size={13} /></button>
+      : task && <SaveTask compact chatId={chat.chat_id} task={task} />
+    // The way in for a keyboard or screen reader on touch, where the icons are hidden.
+    const more = (text: string, task: TaskDraft | null) => <button type="button" className="msg-more" aria-label="Actions for this message"
+      onClick={e => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom, m, text, task, e.currentTarget) }}><Icon name="more" size={14} /></button>
+    if (m.role === 'user') {
+      const said = m.content.split('\n\n[Attached:')[0], task = taskOf(said, 'Your message')
+      return (
+        <div id={`m${m.id}`} className={'msg-user' + anim(m) + (selecting === m.id ? ' text-select' : '')} title={fullTime(m.ts)} style={{ '--pig': pigment(m.bot_id) } as React.CSSProperties} {...press(m, said, task)}>
+          <Said text={m.content} />
+          {capture(task)}
+          {more(said, task)}
+        </div>
+      )
+    }
     const b = botOf(m.bot_id)
     const [text, files] = splitSent(m.content)
+    const task = text ? taskOf(text, chat.title ? `${b.name} in ${chat.title}` : b.name) : null
     return (
       <div id={`m${m.id}`} className={'msg-bot' + (cont ? ' cont' : '') + anim(m)} style={{ '--pig': pigment(b.id) } as React.CSSProperties}>
         {cont ? <span /> : <Avatar id={b.id} name={b.name} size={28} still />}
@@ -641,11 +738,12 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
           {!cont && <div className="msg-head"><b>{b.name}</b><time title={fullTime(m.ts)}>{ago(m.ts)}</time></div>}
           {text && (
             <div className="msg-line">
-              <div className="msg-bubble msg-body" title={cont ? fullTime(m.ts) : undefined}><Markdown text={text} /></div>
+              <div className={'msg-bubble msg-body' + (selecting === m.id ? ' text-select' : '')} title={cont ? fullTime(m.ts) : undefined} {...press(m, text, task)}><Markdown text={text} /></div>
               <span className="msg-tools">
-                {local && !incognito && !working && (!only || m.bot_id === botId) && <button type="button" className="msg-copy" onClick={() => branchFrom(m)} aria-label="Branch from here" title="Branch from here: a new conversation that picks up from this message"><Icon name="branch" size={13} /></button>}
-                {capture(text, chat.title ? `${b.name} in ${chat.title}` : b.name)}
+                {branchable(m) && <button type="button" className="msg-copy" onClick={() => branchFrom(m)} aria-label="Branch from here" title="Branch from here: a new conversation that picks up from this message"><Icon name="branch" size={13} /></button>}
+                {capture(task)}
                 <CopyButton text={text} />
+                {more(text, task)}
               </span>
             </div>
           )}
@@ -752,6 +850,7 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
               </div>
             </>
           )}
+          {onDecided && <InlineApprovals list={asks} onDecided={onDecided} />}
           {err && (() => {
             const f = failure(err)
             return (
@@ -765,7 +864,7 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
           })()}
         </div>
         <div className="composer-wrap">
-          {unseen && <button className="jump" onClick={() => { setUnseen(false); toEnd(true) }}><Icon name="down" size={13} />New message</button>}
+          {unseen && <button className="jump" onClick={() => { setUnseen(false); toEnd(true) }}><Icon name="down" size={13} />{unseen === 'request' ? 'A request is waiting for your OK' : 'New message'}</button>}
           {incognito && <div className="guarded incog" role="status"><Icon name="incognito" size={14} /><span>Incognito: nothing here is saved.</span>
             {!pending && <button className="btn btn-sm btn-ghost" onClick={() => setIncognito?.(false)}>End</button>}</div>}
           {local && !incognito && conv.data?.tainted && !pending && (
@@ -863,6 +962,7 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
           )}
         </div>
       </div>
+      {msgMenu && <Menu at={msgMenu} name={msgMenu.name} items={msgMenu.items} onClose={() => closeMenu()} />}
     </div>
   )
 }

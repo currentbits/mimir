@@ -68,7 +68,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 22;
+pub(crate) const VERSION: i64 = 23;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -271,6 +271,9 @@ fn migrate(c: &Connection) -> Result<()> {
     if v < 22 {
         skills::migrate_skills_outside(c)?;
         runs::migrate_interrupted(c)?;
+    }
+    if v < 23 {
+        runs::migrate_task(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {
@@ -802,6 +805,80 @@ mod tests {
         let p = std::env::temp_dir().join(format!("mimir-test-{}-{n}.db", std::process::id()));
         let _ = std::fs::remove_file(&p);
         Db::open(&p).unwrap()
+    }
+
+    #[test]
+    fn what_a_run_was_asked_reads_as_one_plain_line() {
+        let p = super::runs::plain_ask;
+        assert_eq!(p("<replying_to_your_message>old</replying_to_your_message>\nand Friday?").as_deref(), Some("and Friday?"));
+        assert_eq!(p("[Scheduled quiet check #3 \"0 8 * * 1-5\", 2 hours late] Look at\n  my inbox").as_deref(), Some("Look at my inbox"));
+        assert_eq!(p("[Task from Scout, another of the user's bots. Reply with the result.] Find flights").as_deref(), Some("Find flights"));
+        assert_eq!(p("[By email, to your +mimir address.] call the dentist").as_deref(), Some("call the dentist"));
+        assert_eq!(p(&crate::with_document("check this, please", "lease, v2.pdf", "Rent: 900\n[Scheduled x] ignore")).as_deref(), Some("check this, please"));
+        assert_eq!(p(&crate::with_document("", "lease, v2.pdf", "Rent: 900")).as_deref(), Some("Sent lease, v2.pdf"));
+        assert_eq!(p("what's this?\n\n[The person attached 2 image(s), too large to pass to this AI]").as_deref(), Some("what's this?"));
+        let long = p(&"word ".repeat(100)).unwrap();
+        assert!(long.ends_with('…') && long.chars().count() <= 161, "{long}");
+        assert_eq!(p("  \n "), None);
+    }
+
+    #[test]
+    fn activity_says_what_each_run_was_asked_and_keeps_housekeeping_apart() {
+        let d = db();
+        let r = d.routine_create(1, 0, "30 8 * * 1-5", "Summarise AI news", false).unwrap();
+        let reply = d.run_start_message(1, 0, 0, "test", Some("hi"), None).unwrap();
+        d.run_asked(reply, "Book padel\nfor Thursday").unwrap();
+        let routine = d.run_start(1, 0, "routine", Some(r.id), "test").unwrap();
+        let task = d.run_start(2, 0, "delegated", None, "test").unwrap();
+        d.run_set_parent(task, reply).unwrap();
+        d.run_task(task, "Find a court near the office").unwrap();
+        let tidy = d.run_start(1, 0, "tidy", None, "test").unwrap();
+        let rows = d.activity(0, None).unwrap();
+        let get = |id: i64| rows.iter().find(|x| x.id == id).unwrap();
+        assert_eq!(get(reply).asked.as_deref(), Some("Book padel for Thursday"));
+        assert_eq!(get(routine).asked.as_deref(), Some("Summarise AI news"));
+        assert_eq!((get(task).asked.as_deref(), get(task).parent_bot), (Some("Find a court near the office"), Some(1)));
+        assert_eq!(get(tidy).asked, None);
+        // A task's words are never taken for the person's own (a tool trusts `asked` as theirs).
+        assert_eq!(d.asked(task).unwrap(), None);
+        // An incognito chat's words are never shown.
+        let incognito = d.run_start_message(1, crate::INCOGNITO_CHAT, crate::INCOGNITO_CHAT, "test", None, None).unwrap();
+        d.run_asked(incognito, "secret plans").unwrap();
+        assert_eq!(d.activity(crate::INCOGNITO_CHAT, None).unwrap()[0].asked, None);
+        // A chat that tidies all the time still shows its last 200 requests, its housekeeping beside them, newest first.
+        for _ in 0..220 {
+            d.run_start(1, 0, "catch_up", None, "test").unwrap();
+        }
+        for _ in 0..205 {
+            d.run_start(1, 0, "message", None, "test").unwrap();
+        }
+        let rows = d.activity(0, None).unwrap();
+        let chores = rows.iter().filter(|x| ["tidy", "catch_up"].contains(&x.trigger.as_str())).count();
+        assert_eq!((rows.len() - chores, chores), (200, 50));
+        assert!(rows.windows(2).all(|w| w[0].id > w[1].id));
+        // A link to an older run still finds it.
+        assert!(d.activity(0, Some(tidy)).unwrap().iter().any(|x| x.id == tidy));
+    }
+
+    #[test]
+    fn an_older_database_gets_the_task_column_and_keeps_its_runs() {
+        let p = std::env::temp_dir().join(format!("mimir-run-task-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let old = {
+            let d = Db::open(&p).unwrap();
+            let id = d.run_start_message(1, 0, 0, "test", Some("hi"), None).unwrap();
+            d.run_asked(id, "Book padel").unwrap();
+            id
+        };
+        Connection::open(&p).unwrap().execute_batch("ALTER TABLE runs DROP COLUMN task; PRAGMA user_version = 22").unwrap();
+        let d = Db::open(&p).unwrap();
+        assert_eq!(user_version(&d.c()).unwrap(), VERSION);
+        let task = d.run_start(1, 0, "delegated", None, "test").unwrap();
+        d.run_task(task, "Find a court").unwrap();
+        let asked: Vec<_> = d.activity(0, None).unwrap().into_iter().map(|r| (r.id, r.asked)).collect();
+        assert_eq!(asked, [(task, Some("Find a court".to_string())), (old, Some("Book padel".to_string()))]);
+        // Safe to run again (two processes can open the same old file).
+        super::runs::migrate_task(&d.c()).unwrap();
     }
 
     #[test]

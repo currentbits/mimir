@@ -4,6 +4,21 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### A calmer app
+- **Today is one list.** What needs you, what's on today and what finished, each thing once. Switch to **This week** for
+  the recap. Each section's ⋯ menu says whether you want more or less of it, and **Customize** brings hidden sections back.
+- **Approvals show in the chat that asked,** under the messages instead of over them. Anything waiting elsewhere is one
+  line at the top; press **Review** to see it.
+- **Email requests read like emails:** From, To, Cc, Subject and the text with its line breaks.
+- **Inbox, Tasks and Settings are full pages,** not pop-ups. A chat's memory, skills, routines and activity open beside
+  the chat, so you can keep writing.
+- **Following moved to Tasks,** with goals, quiet checks and watches, and what finished lately. Inbox only holds what
+  needs you.
+- **A goal is pinned only in its own bot's chat.**
+- **Activity says what was asked and what came of it.** Mimir's own housekeeping stays hidden until you ask for it.
+- **Easier on a phone.** Buttons are big enough to tap, a long press on a message opens its menu, typing no longer zooms
+  the page on an iPhone, and Settings fits the screen.
+
 ### Reliability and safety
 - **A reply cut off by a restart says so.** If Mimir stops in the middle of a reply (a crash, a quit, an update), your
   message stays in the chat with a note naming anything it had already done. It isn't run again on its own. In the app,
@@ -48,8 +63,8 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 ### Today and navigation
 - **Start on Today.** Open a request, a scheduled routine or the details of a recent reply from one page.
   Running now shows work in progress, including tasks handed to other bots. Stop a supported reply from its row.
-- **Find what needs you.** Inbox separates decisions, problems and suggestions. In Tasks, choose Following for
-  goals, quiet checks and watches. On a phone, use More for settings and the chat’s other sections.
+- **Find what needs you.** Inbox separates decisions, problems and suggestions. On a phone, use More for
+  settings and the chat’s other sections.
 - **Make room for your work.** Pin a chat or bot, resize the sidebar or fold it to icons. Use the arrow keys
   to move between tabs.
 - **Check a routine before saving.** The editor summarizes what will run, when and how you’ll hear about it.

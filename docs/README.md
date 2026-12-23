@@ -47,7 +47,7 @@ Setting it all up takes about ten minutes: [Getting started](getting-started.md)
 | **Tool** | One thing a bot can do: search memory, read a web page, draft an email. Every tool is allowed, asks first, or is off. |
 | **Approval** | A card asking you to allow or deny one action. |
 | **Outside content** | Words that didn't come from you: a web page, an email, a file. After reading it, a bot asks before changing anything. |
-| **Run** | One reply or one routine, recorded in Activity with what it did. |
+| **Run** | One reply or one routine, recorded in Activity with what was asked, what came of it and what it did. |
 
 ## Start here
 

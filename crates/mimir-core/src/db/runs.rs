@@ -59,6 +59,51 @@ pub struct Run {
     pub cache_write: i64,
     /// Tokens worked out from the text, the account didn't report them.
     pub estimated: bool,
+    /// What it was asked, as one plain line (`plain_ask`): the person's message, the task handed over, or the routine's
+    /// prompt. None for housekeeping, and never an incognito chat's.
+    pub asked: Option<String>,
+    /// A task handed over: the bot whose run asked for it (often in another chat, so not in the same list).
+    pub parent_bot: Option<i64>,
+}
+
+/// Runs Mimir does for itself rather than for a request (a memory tidy-up, naming a chat, an import, checking a
+/// suggestion, getting to know you): Activity tucks them away, and gives them their own share of its list.
+pub const HOUSEKEEPING: &str = "('tidy','catch_up','import','check','know_me')";
+
+/// How long `Run::asked` may be: one line in a list.
+const ASKED_LEN: usize = 160;
+
+/// What a run was asked, as one plain line: the person's own words without what Mimir wrapped around them (a quoted
+/// reply, "[Scheduled routine #3 …]", "[Task from Scout, …]", "[By email, …]", an attached file and its text), cut short.
+pub(crate) fn plain_ask(text: &str) -> Option<String> {
+    let mut t = crate::own_part(text.trim_start());
+    while let Some(rest) = ["[Scheduled ", "[Task from ", "[Report from ", "[By email", "[Sent while "]
+        .iter()
+        .find(|p| t.starts_with(**p))
+        .and_then(|_| t.split_once(']'))
+        .map(|(_, rest)| rest.trim_start())
+    {
+        t = crate::own_part(rest);
+    }
+    // A file: the words sent with it, or else its name.
+    let mut file = None;
+    if let Some((said, rest)) = t.split_once("\n\n[Attached: ") {
+        file = [". Its text follows", ", a scanned document:", "\n"].iter().try_fold(rest, |n, end| n.split(end).next()).map(str::trim);
+        t = said;
+    }
+    for cut in ["\n\n[The person attached ", "<document name="] {
+        t = t.split(cut).next().unwrap_or(t);
+    }
+    let t = t.trim();
+    let line = match file {
+        Some(name) if t.is_empty() || t == "(I sent you a file.)" => format!("Sent {name}"),
+        _ => t.split_whitespace().collect::<Vec<_>>().join(" "),
+    };
+    match line.char_indices().nth(ASKED_LEN) {
+        _ if line.is_empty() => None,
+        Some((i, _)) => Some(format!("{}…", line[..i].trim_end())),
+        None => Some(line),
+    }
 }
 
 /// A run in progress, as Running now lists it (`Db::running_runs`).
@@ -157,6 +202,14 @@ pub(super) fn migrate_interrupted(c: &Connection) -> Result<()> {
         "CREATE TRIGGER IF NOT EXISTS runs_said_ends AFTER UPDATE OF status ON runs WHEN new.status != 'running' AND new.said IS NOT NULL
          BEGIN UPDATE runs SET said = NULL WHERE id = new.id; END;",
     )?;
+    Ok(())
+}
+
+/// Version 23: the task a handed-over run does or reports back on, for Activity (`Db::run_task`).
+pub(super) fn migrate_task(c: &Connection) -> Result<()> {
+    if !c.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='task'")?.exists([])? {
+        c.execute_batch("ALTER TABLE runs ADD COLUMN task TEXT")?;
+    }
     Ok(())
 }
 
@@ -432,6 +485,13 @@ impl Db {
         Ok(())
     }
 
+    /// The task a handed-over run does, or reports back on: what Activity shows it was asked. Not `asked`, which is only
+    /// ever the person's own words (a tool trusts it as theirs).
+    pub fn run_task(&self, run: i64, task: &str) -> Result<()> {
+        self.c().execute("UPDATE runs SET task=?2 WHERE id=?1", params![run, task])?;
+        Ok(())
+    }
+
     pub fn run_asked(&self, run: i64, text: &str) -> Result<()> {
         self.c().execute("UPDATE runs SET asked=?2 WHERE id=?1", params![run, text])?;
         Ok(())
@@ -654,12 +714,16 @@ impl Db {
         self.query_runs("(?1 IS NULL OR r.chat_id = ?1) AND (?3 IS NULL OR r.parent_run = ?3) ORDER BY r.id DESC LIMIT ?2", params![chat, limit as i64, parent])
     }
 
-    /// Keep a link to a particular run useful even after a busy chat has pushed it off the first page.
+    /// A chat's Activity, newest first: its last 200 runs for a request and, apart, its last 50 housekeeping runs, so
+    /// a chat that tidies often still shows what was asked. Keep a link to a particular run useful even after a busy
+    /// chat has pushed it off the first page.
     pub(crate) fn activity(&self, chat: i64, target: Option<i64>) -> Result<Vec<Run>> {
-        let mut rows = self.runs(Some(chat), 200)?;
+        let mut rows = self.query_runs(&format!("r.chat_id = ?1 AND r.trigger NOT IN {HOUSEKEEPING} ORDER BY r.id DESC LIMIT 200"), [chat])?;
+        rows.extend(self.query_runs(&format!("r.chat_id = ?1 AND r.trigger IN {HOUSEKEEPING} ORDER BY r.id DESC LIMIT 50"), [chat])?);
         if let Some(id) = target && !rows.iter().any(|r| r.id == id) {
             rows.extend(self.query_runs("r.chat_id = ?1 AND r.id = ?2", [chat, id])?);
         }
+        rows.sort_by_key(|r| std::cmp::Reverse(r.id));
         Ok(rows)
     }
 
@@ -667,8 +731,11 @@ impl Db {
         let c = self.c();
         let mut st = c.prepare(&format!(
             "SELECT r.id, r.chat_id, r.trigger, r.routine_id, r.provider, r.model, r.status, r.error, r.started_at, r.ended_at,
-                    r.tokens_in, r.tokens_out, r.cost_usd, (SELECT count(*) FROM tool_calls t WHERE t.run_id = r.id), r.bot_id, r.reply, r.parent_run, r.delivered, r.cache_read, r.estimated, r.cache_write
+                    r.tokens_in, r.tokens_out, r.cost_usd, (SELECT count(*) FROM tool_calls t WHERE t.run_id = r.id), r.bot_id, r.reply, r.parent_run, r.delivered, r.cache_read, r.estimated, r.cache_write,
+                    CASE WHEN r.chat_id != {incognito} THEN substr(COALESCE(r.asked, r.task, (SELECT prompt FROM routines WHERE id = r.routine_id)), 1, 20000) END,
+                    (SELECT p.bot_id FROM runs p WHERE p.id = r.parent_run)
              FROM runs r WHERE {filter}",
+            incognito = crate::INCOGNITO_CHAT,
         ))?;
         let v = st
             .query_map(args, |r| {
@@ -698,6 +765,8 @@ impl Db {
                     cache_read: r.get(18)?,
                     estimated: r.get(19)?,
                     cache_write: r.get(20)?,
+                    asked: r.get::<_, Option<String>>(21)?.as_deref().and_then(plain_ask),
+                    parent_bot: r.get(22)?,
                 })
             })?
             .collect::<Result<_, _>>()?;

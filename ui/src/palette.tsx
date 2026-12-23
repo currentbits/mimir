@@ -31,7 +31,7 @@ export function Palette({ items, onClose }: { items: PaletteItem[]; onClose: () 
               else if (e.key === 'Enter') { if (hits[at]) pick(hits[at]) }
               else if (e.key === 'Escape') onClose()
               else return
-              // Not the sheet's Escape too, nor the textarea's caret.
+              // Not the page's Escape too, nor the textarea's caret.
               e.preventDefault(); e.stopPropagation()
             }} />
           <kbd>esc</kbd>

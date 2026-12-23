@@ -30,11 +30,12 @@ export async function closeGoal(chatId: number, g: Goal): Promise<boolean> {
 }
 
 /** The goal pinned above the cards: yours to pause, resume, mark done or remove, whatever the bot is doing. Waiting
- *  for your review, it says what the bot did and what only you can tell, with It's done / Not yet. */
-function GoalCard({ chatId, botName }: { chatId: number; botName: (id: number) => string }) {
+ *  for your review, it says what the bot did and what only you can tell, with It's done / Not yet. In a bot's own chat
+ *  (`botId`), only that bot's goal, as with the cards. */
+function GoalCard({ chatId, botId, botName }: { chatId: number; botId?: number; botName: (id: number) => string }) {
   const { goal: g, setGoal, load } = useGoal(chatId)
   const [showTimeline, setShowTimeline] = useState(false)
-  if (!g) return null
+  if (!g || (botId !== undefined && g.bot_id !== botId)) return null
   const status = (s: Goal['status']) => invoke<Goal>('goal_status', { chatId, status: s }).then(setGoal, e => tell(String(e)))
   const done = () => closeGoal(chatId, g).then(load, e => tell(`Couldn't mark it done: ${e}`))
   const remove = () => ask(`Remove the goal “${g.text}”? The follow-ups it booked go with it, and tasks it handed to other bots stop.`, 'Remove', true)
@@ -46,11 +47,13 @@ function GoalCard({ chatId, botName }: { chatId: number; botName: (id: number) =
       <summary>
         <Icon name="bolt" size={13} /><span className="pinned-title">{g.text}</span>
         <span className="mono hint" title={fullTime(g.updated_at)}>{shown[g.status]} · {botName(g.bot_id)} · {ago(g.updated_at)}</span>
+        <span className="pinned-acts">
         <button className="btn btn-ghost btn-sm" title="What was done for it, and what’s next" aria-label="The goal's timeline" aria-pressed={showTimeline} onClick={e => { e.preventDefault(); setShowTimeline(!showTimeline) }}><Icon name="clock" size={13} /></button>
         {on && <button className="btn btn-ghost btn-sm" title="Pause: its follow-ups wait, and tasks it handed over stop" aria-label="Pause the goal" onClick={e => { e.preventDefault(); void status('paused') }}><Icon name="pause" size={13} /></button>}
         {g.status === 'paused' && <button className="btn btn-ghost btn-sm" title="Go on (its budget starts over)" aria-label="Resume the goal" onClick={e => { e.preventDefault(); void status('active') }}><Icon name="play" size={13} /></button>}
         {g.status !== 'done' && g.status !== 'review' && <button className="btn btn-ghost btn-sm" title="It's done: its follow-ups are removed" aria-label="Mark the goal done" onClick={e => { e.preventDefault(); void done() }}><Icon name="check" size={13} /></button>}
         <button className="btn btn-ghost btn-danger btn-sm" title="Remove this goal" aria-label="Remove this goal" onClick={e => { e.preventDefault(); void remove() }}><Icon name="trash" size={13} /></button>
+        </span>
       </summary>
       {g.status === 'review' && <div className="goal-check">
         <p><b>Is it done?</b> {botName(g.bot_id)} did this, but {g.why || 'only you can say whether it’s done'}.</p>
@@ -79,14 +82,14 @@ export function PinnedCards({ chatId, botId, botName }: { chatId: number; botId?
     .then(ok => { if (ok) void invoke('card_delete', { chatId, id: k.id }).then(load, e => tell(`Couldn't remove it: ${e}`)) })
   return (
     <div className="pinned-cards">
-      <GoalCard chatId={chatId} botName={botName} />
+      <GoalCard chatId={chatId} botId={botId} botName={botName} />
       {shown.map(k => (
         <details key={k.id} className="pinned-card" open style={{ '--pig': pigment(k.bot_id) } as React.CSSProperties}>
           <summary>
             <Icon name="pin" size={13} /><span className="pinned-title">{k.title}</span>
             {/* A routine's card is a snapshot: say when it was true, not just when it was touched. */}
             <span className="mono hint" title={fullTime(k.updated_at)}>{k.by_you ? 'you' : botName(k.bot_id)} · {k.routine_id && !k.by_you ? `as of ${ago(k.updated_at)}` : ago(k.updated_at)}</span>
-            <button className="btn btn-ghost btn-danger btn-sm" title="Remove this card" aria-label="Remove this card" onClick={e => { e.preventDefault(); void remove(k) }}><Icon name="trash" size={13} /></button>
+            <span className="pinned-acts"><button className="btn btn-ghost btn-danger btn-sm" title="Remove this card" aria-label="Remove this card" onClick={e => { e.preventDefault(); void remove(k) }}><Icon name="trash" size={13} /></button></span>
           </summary>
           <Markdown text={k.body} onTick={tick(k)} />
           {k.changes.length > 0 && <div className="card-changes" title={`Compared with the version from ${fullTime(k.prev_at)}`}>

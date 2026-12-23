@@ -55,7 +55,7 @@ appears in Activity. The notice follows the routine’s delivery setting.
 A goal is one thing you want a bot to see through, over days if need be: "find a plumber who can come this week", "get
 the insurance refund paid". Ask the bot to keep at it and it sets the chat's goal (`goal_set`): the goal in your words,
 what has to be true for it to be done, and a progress line it keeps up to date (`goal_update`). A chat has one goal at a
-time. It's pinned at the top of the chat, and the chat's header shows it.
+time. It's pinned at the top of the chat (in a bot's own chat, only when that bot set it), and the chat's header shows it.
 
 While the goal is on, the follow-ups the bot books in that chat, and tasks it hands to another bot, belong to it
 (marked *For the goal* in the Routines tab). Routines you ask for stay yours, whatever happens to the goal. Its card has these
@@ -223,7 +223,7 @@ the bot's and the day's.
 Tokens read back from the AI's cache (Claude Code and Codex send the bot's instructions that way) count a tenth, as
 they're billed, so a cap isn't eaten by the same instructions read again; each routine shows what it uses on average
 on that scale, which is a good guide for its cap. An AI that doesn't report what it used (some local models) gets an
-estimate from the text, about four characters a token, shown with ≈ in Activity, so caps still apply to it. Where the AI reports them (Claude Code does), Limits also shows
+estimate from the text, about four characters a token, marked "about" in an opened run in Activity, so caps still apply to it. Where the AI reports them (Claude Code does), Limits also shows
 your plan's own windows: how much of the 5-hour and weekly windows is used, and when each resets.
 
 **Model for routines** (also in Limits) runs every routine on a lighter model of the same account, e.g. `haiku` on
@@ -274,7 +274,7 @@ If Mimir stops in the middle of a one-off (it was quit, crashed, or the computer
 again on its own, since it may have done part of it already (sent an email, say). Next time Mimir starts, it waits in
 Needs you as *interrupted*, with **Run again**.
 
-Activity shows where each result went: *sent to telegram*, *in the digest*, *on its card*, *only in the log*, *in the app*. When the
+A run opened in Activity shows where its result went: *sent to telegram*, *in the digest*, *on its card*, *only in the log*, *in the app*. When the
 messaging app didn't take it (tried twice), that's an item in Needs you, and the result is still in Activity.
 
 Every run starts a fresh conversation with the AI, so a routine that runs every 15 minutes doesn't grow its context
@@ -390,7 +390,7 @@ routine's "come through right away if" rule (above).
 
 ## Needs you
 
-Open **Inbox → Needs you** to see decisions, problems and suggestions. Live requests appear in order of
+Open **Inbox** to see decisions, problems and suggestions. Live requests appear in order of
 expiry before requests a routine left for later. The sections collect approvals, runs that didn't work (in plain words, with a
 fix button: "Couldn't reach the AI. Is it running?" → *Check the AI account*), bots that can't connect (a rejected
 token, an AI account that's signed out; the bot's chat says so too, with a way to its settings), approvals nobody
@@ -400,13 +400,14 @@ A suggestion appears when you've allowed the same plain ask five times in 30 day
 sets that tool (or that tool on that site) to Allow for every bot, after saying so; it still asks after outside
 content. **Keep asking** dismisses it. For one bot or one task instead, use *Allow for…* on its next card.
 
-**Following and Finished.** Two more tabs at the top of Inbox answer "what changed while I was away?" across every
-bot, without opening each chat (the sidebar counts decisions and problems separately):
+**Following.** The **Following** tab in Tasks answers "what changed while I was away?" across every bot, without
+opening each chat. It lists, one under the other:
 
-- **Following:** every goal still on, with its bot, who it's waiting on ("Waiting on you", "Ready for your review",
-  "Checks again tomorrow at 9:00"), the last thing done for it and when; and every quiet check and watch, with what
-  it found last time ("No change"), when it looks next, and Pause / Resume.
-- **Finished:** goals finished in the last two weeks, with what each was closed on.
+- **Goals:** every goal still on, with its bot, who it's waiting on ("Waiting on you", "Ready for your review",
+  "Checks again tomorrow at 9:00"), the last thing done for it and when.
+- **Watching:** every quiet check and watch, with what it found last time ("No change"), when it looks next, and
+  Pause / Resume.
+- **Finished lately:** goals finished in the last two weeks, with what each was closed on.
 
 **Timeline** on a goal (here, or the clock on its pinned card) lists what was done for it, oldest first: when it was
 set, each follow-up and handed-over task, each email sent or file saved (from the run log), each ask and your answer,

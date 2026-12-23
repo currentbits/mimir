@@ -1,4 +1,4 @@
-/* Tasks: your own list, inside its sheet. Scoped under .tasks; the app's tokens do colour, type and motion, so light
+/* Tasks: your own list, on its page. Scoped under .tasks; the app's tokens do colour, type and motion, so light
    and dark follow the system. Usable down to 320px: tabs scroll sideways, the detail replaces the list. */
 
 .tasks { container-type: inline-size; position: relative; min-width: 0; }
@@ -214,12 +214,15 @@
 .task-toggle small { color: var(--text-3); font-size: 12px; line-height: 1.4; }
 
 .task-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; display: grid; gap: 8px; }
+/* Its rows shrink with a narrow screen, however wide their fields would like to be. */
+.task-fieldset > *, .task-step { min-width: 0; }
 .task-fieldset > legend { display: flex; align-items: center; gap: 8px; padding: 0; margin-bottom: 8px; font-size: 12px; font-weight: 600; color: var(--text-2); }
 .task-legend-count { color: var(--text-3); font-weight: 500; font-variant-numeric: tabular-nums; }
 
 .task-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .task-step { display: flex; align-items: center; gap: 8px; padding: 2px 2px 2px 8px; border-radius: 8px; }
 .task-step:hover, .task-step:focus-within { background: var(--hover); }
+.task-step-check { display: grid; place-items: center; flex: none; }
 .task-step input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--live); }
 .task-step-text { flex: 1; min-width: 0; height: 32px; border: 0; background: none; color: var(--text); font-size: 13.5px; outline: none; }
 .task-step.done .task-step-text { color: var(--text-3); text-decoration: line-through; }

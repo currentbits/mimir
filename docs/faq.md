@@ -18,8 +18,8 @@ line, several bots with their own jobs, and an approval for every action that ma
 ## Cost and accounts
 
 **What does it cost?** Mimir is free and open source (AGPL-3.0). Bots on your Claude, ChatGPT or Grok plan cost
-nothing extra. With an API key (OpenRouter, OpenAI, xAI) you pay that service for what you use, and Activity shows
-what each reply cost. A model on your own computer is free.
+nothing extra. With an API key (OpenRouter, OpenAI, xAI) you pay that service for what you use, and a run opened in
+Activity shows what it cost. A model on your own computer is free.
 
 **Do I need an API key?** No. ChatGPT and Grok sign in from Mimir's settings. For Claude you sign in once to its
 official command-line app (`claude`) and Mimir uses that login.

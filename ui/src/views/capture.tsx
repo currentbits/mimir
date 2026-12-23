@@ -42,6 +42,9 @@ export function goalTask(g: Goal): TaskDraft {
   }
 }
 
+/** Save a draft as a task, cut to what a task holds. */
+export const saveDraft = (task: TaskDraft) => saveTask({ ...task, title: titleOf(task.title, 180), notes: Array.from(task.notes ?? '').slice(0, 10000).join(''), source: { ...task.source, label: titleOf(task.source.label, 150) } })
+
 /** The button. `chatId`: the chat the content is from; nothing shows for a chat that isn't yours.
  *  compact: an icon (beside a reply's copy button); `className` restyles it to sit with other icons. */
 export function SaveTask({ task, chatId, compact = false, className, disabled = false }: {
@@ -60,7 +63,7 @@ export function SaveTask({ task, chatId, compact = false, className, disabled = 
   )
   const save = () => {
     setBusy(true)
-    saveTask({ ...task, title: titleOf(task.title, 180), notes: Array.from(task.notes ?? '').slice(0, 10000).join(''), source: { ...task.source, label: titleOf(task.source.label, 150) } }).then(setSaved, e => tell(`Couldn't save it as a task: ${e}`)).finally(() => setBusy(false))
+    saveDraft(task).then(setSaved, e => tell(`Couldn't save it as a task: ${e}`)).finally(() => setBusy(false))
   }
   return (
     <button type="button" className={cls} disabled={busy || disabled} onClick={save} aria-label="Save as task"

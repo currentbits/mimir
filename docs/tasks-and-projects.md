@@ -7,12 +7,13 @@ It doesn't start a run or send the task to anyone.
 ## Capture a commitment
 
 Choose **Save as task** on a message, a meeting commitment, an email reply waiting for you in Inbox, a task
-memory, a reminder or a goal that needs you. On a chat reply, use the plus button beside its other actions.
+memory, a reminder or a goal that needs you. On a chat reply, use the plus button beside its other actions (on a phone,
+press and hold the message).
 Saving the same source again finds the task you already made. **Open task** takes you to its details.
 
 A task is a separate copy. Its source link helps you return to the original while it exists. For example, a message
 link opens the original conversation. Deleting the source doesn't delete a task you saved from it. Completing a task leaves
-the original reminder, email or meeting decision alone. Use **Following** to manage goals and watches.
+the original reminder, email or meeting decision alone. The **Following** tab lists the goals and watches your bots are on, and the goals they finished in the last two weeks.
 
 Incognito conversations and guest chats don't offer capture. Meeting capture is local to the computer that recorded
 the meeting. It stays off when the desktop app is connected to a remote server.

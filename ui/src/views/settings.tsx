@@ -116,7 +116,7 @@ export function SettingsView({ onComputer, find = '' }: { onComputer: () => void
   // The section you're reading, lit in the nav: the last one whose top has scrolled past the top of the view.
   const [on, setOn] = useState('general')
   useEffect(() => {
-    const scroller = ref.current?.closest('.sheet-scroll, .page')
+    const scroller = ref.current?.closest('.place-scroll, .page')
     if (!scroller) return
     const spy = () => {
       const top = scroller.getBoundingClientRect().top + 90

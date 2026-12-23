@@ -302,6 +302,12 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
             }
             _ => None,
         };
+        // What it was handed, for Activity's list.
+        if let Trigger::Delegated { task, .. } | Trigger::Reported { task, .. } = &trigger
+            && !ctx.incognito()
+        {
+            ctx.db.run_task(run, task)?;
+        }
         // What it spends counts toward the goal it works for (not a rehearsal's).
         if kind != "rehearsal" {
             ctx.db.goal_claim_run(run, ctx.chat_id, routine_id, parent)?;
