@@ -16,10 +16,10 @@ import { MeetingsView } from './views/meetings'
 import { MemoryView } from './views/memory'
 import { Onboarding } from './views/onboarding'
 import { itemKey, itemOf, type ItemRef } from './items'
-import { Palette, type PaletteItem } from './palette'
+import { FIND_KINDS, Palette, type FindGroup, type FindKind, type Hit, type PaletteCtx, type PaletteItem } from './palette'
 import { RoutinesView } from './views/routines'
 import { syncWebPush } from './views/web-push'
-import { SettingsView } from './views/settings'
+import { SETTING_WORDS, SettingsView } from './views/settings'
 import { SkillsView } from './views/skills'
 import { TasksView } from './views/tasks'
 import { TaskChats, type TaskSource } from './work'
@@ -391,7 +391,7 @@ function Main() {
     go('memory')
     setTimeout(() => document.querySelector<HTMLInputElement>('.place .search input')?.focus(), 50)
   }
-  // ⌘K: jump to a bot, a chat or a place.
+  // ⌘K: search anything of yours, or do something.
   const [palette, setPalette] = useState(false)
   // The macOS menu bar and the tray send their commands here (same actions as the shortcuts below).
   const command = useRef<(id: string) => void>(() => {})
@@ -602,13 +602,85 @@ function Main() {
     allPause ? { key: 'pause', label: 'Resume all bots', icon: <Icon name="play" size={15} />, run: () => setPause(null, false) }
       : { key: 'pause', label: 'Pause all bots…', icon: <Icon name="pause" size={15} />, run: () => setMenu({ x: window.innerWidth / 2 - 95, y: 140, id: null, pick: true }) },
   ]
+  // ⌘K's searches. Meetings are recorded by the desktop app, and in it they're this computer's even when it shows a
+  // server: asked here, the rest there. A browser has no Meetings to open them in.
+  const findAll = (query: string, kinds: FindKind[] = FIND_KINDS, limit?: number): Promise<FindGroup[]> => {
+    if (!inDesktop) kinds = kinds.filter(k => k !== 'meetings')
+    const ask = (k: FindKind[], local = false) => k.length ? (local ? localInvoke : invoke)<FindGroup[]>('find', { query, kinds: k, limit }) : Promise.resolve([])
+    if (!inDesktop || !remoteServer()) return ask(kinds)
+    return Promise.all([ask(kinds.filter(k => k !== 'meetings')), ask(kinds.filter(k => k === 'meetings'), true).catch(() => [])])
+      .then(([there, here]) => [...there, ...here].toSorted((a, b) => FIND_KINDS.indexOf(a.kind) - FIND_KINDS.indexOf(b.kind)))
+  }
+  // Opening a result lands on its spot: the message in its chat, the task, the memory's row, the item in the Library…
+  const openHit = (h: Hit) => {
+    const chat = h.chat_id ?? LOCAL
+    switch (h.kind) {
+      case 'message': taskSource({ kind: 'message', key: `${h.id}:${h.at}`, label: '', chat_id: chat, bot_id: h.bot_id }); break
+      case 'task': openTasks(h.id); break
+      case 'memory': openChat(chat, 'memory'); setMark(`.mem[data-entry="${h.id}"]`); break
+      case 'file': openLibrary({ kind: 'file', ws: h.ws ?? chat, path: h.path ?? '' }); break
+      case 'sent': openLibrary({ kind: 'sent', chat, name: h.path ?? '' }); break
+      case 'card': openLibrary({ kind: 'card', chat, id: h.id }); break
+      case 'meeting': go('meetings'); setFocus(String(h.id)); if (h.ts) setMark(`.tl[data-ts="${h.ts}"]`); break
+      case 'routine': openChat(chat, 'routines', h.id); break
+      case 'project': go('tasks'); setFocus(`project-${h.id}`); break
+    }
+  }
+  // A memory's row or a meeting's line to show once its page has drawn it: scrolled to and marked for a moment.
+  const [mark, setMark] = useState<string | null>(null)
+  useEffect(() => {
+    if (!mark) return
+    let tries = 0, fade = 0
+    const look = window.setInterval(() => {
+      const el = [...document.querySelectorAll<HTMLElement>(`.place ${mark}`)].at(-1)
+      if (!el && ++tries < 40) return
+      window.clearInterval(look)
+      setMark(null)
+      if (!el) return
+      // The page's own scroller only (scrollIntoView would shift the whole frame too).
+      const box = el.closest<HTMLElement>('.place-scroll')
+      const top = box ? box.scrollTop + el.getBoundingClientRect().top - box.getBoundingClientRect().top - (box.clientHeight - el.offsetHeight) / 2 : 0
+      box?.scrollTo({ top, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+      el.classList.add('found-here')
+      fade = window.setTimeout(() => { el.classList.add('fading'); window.setTimeout(() => el.classList.remove('found-here', 'fading'), 700) }, 2400)
+    }, 100)
+    return () => { window.clearInterval(look); window.clearTimeout(fade) }
+  }, [mark])
+  // "ask <bot> …": the words wait in that bot's message box, unless a draft is there already (kept, and said so).
+  const [prefill, setPrefill] = useState<{ text: string; done: () => void } | undefined>()
+  const askBot = (id: number, text: string) => {
+    const box = botChat && current === id && !incognito ? document.querySelector<HTMLTextAreaElement>('.chat-host textarea') : null
+    const draft = !!box?.value.trim()
+    talkTo(id)
+    if (!text) return
+    if (draft) void tell(`Your draft to ${botOf(id).name} is still there, so “${text}” wasn’t added. Send or clear the draft, then ask again.`)
+    else setPrefill({ text, done: () => setPrefill(undefined) })
+  }
+  const paletteCtx: PaletteCtx = {
+    bots: botList, paused: id => id === null ? !!allPause : !!ownPause(id), find: findAll, open: openHit,
+    where: h => {
+      const c = h.chat_id === undefined ? undefined : list.find(x => x.chat_id === h.chat_id)
+      return { bot: h.bot_id ? botOf(h.bot_id).name : undefined, chat: h.chat_id === undefined ? undefined : c ? chatName(c) : `Chat ${h.chat_id}` }
+    },
+    newTask: title => invoke<{ id: number }>('task_save', { task: { title } }).then(t => t.id),
+    undoTask: id => invoke('task_delete', { id }), openTask: id => openTasks(id),
+    newRoutine: () => openChat(LOCAL, 'routines'), newBot: () => openBot(0),
+    pause: id => setMenu({ x: window.innerWidth / 2 - 95, y: 140, id, pick: true }), resume: id => setPause(id, false),
+    run: h => {
+      const name = h.chat_id === undefined ? 'its chat' : paletteCtx.where(h).chat
+      void tell(`Running “${h.title}” now. The result comes to ${name}.`)
+      invoke<string>('run_routine', { chatId: h.chat_id ?? LOCAL, id: h.id })
+        .then(t => { if (t === 'Nothing needed your attention.') void tell(`“${h.title}”: nothing needed your attention.`) }, e => tell(String(e)))
+    },
+    ask: askBot, settings: SETTING_WORDS, openSettings,
+  }
   // A phone's More: everything that isn't in the tab bar.
   const more: { key: string; label: string; sub?: string; icon: ReactNode; run: () => void }[] = [
     { key: 'library', label: 'Library', sub: 'From all your bots', icon: <Icon name="file" size={16} />, run: () => openLibrary() },
     ...tools.map(t => ({ key: t.id, label: t.label, sub: `For ${chat.chat_id === LOCAL ? LOCAL_NAME : chatName(chat)}`, icon: <Icon name={t.icon} size={16} />, run: () => go(t.id) })),
     { key: 'bots', label: 'Bots', sub: `${botList.length} ${botList.length === 1 ? 'bot' : 'bots'}`, icon: <NavIcon name="bots" />, run: () => setPhoneList(true) },
     { key: 'new', label: 'New bot', icon: <Icon name="plus" size={16} />, run: () => openBot(0) },
-    { key: 'search', label: 'Find a bot, chat or place', icon: <Icon name="search" size={16} />, run: () => setPalette(true) },
+    { key: 'search', label: 'Search or do something', icon: <Icon name="search" size={16} />, run: () => setPalette(true) },
     ...(inDesktop ? [{ key: 'meetings', label: 'Meetings', sub: recording ? 'Transcribing…' : 'Transcribe a call', icon: <Icon name="mic" size={16} />, run: () => go('meetings') }] : []),
     ...(computer.data?.enabled ? [{ key: 'computer', label: 'Computer', sub: 'Watch or take over', icon: <Icon name="laptop" size={16} />, run: () => go('computer') }] : []),
     { key: 'settings', label: 'Settings', icon: <Icon name="settings" size={16} />, run: () => go('settings') },
@@ -633,7 +705,7 @@ function Main() {
           <div className="brand" data-tauri-drag-region><img src="/logo.png" alt="" />Mimir{remoteServer() && <span className="where" title={remoteServer()!.url}>server</span>}</div>
           <span className="rail-tools">
             {nav.canBack && <button type="button" className="rail-tool rail-back" onClick={nav.back} aria-label="Back" title={`Back  ${shortcut('[')}`}><NavIcon name="back" size={16} /></button>}
-            <button type="button" className="rail-tool" onClick={() => setPalette(true)} aria-label="Find a bot, chat or place" title={`Find a bot, chat or place  ${shortcut('K')}`}><Icon name="search" size={15} /></button>
+            <button type="button" className="rail-tool rail-find" onClick={() => setPalette(true)} aria-label="Search or do something" title={`Search or do something  ${shortcut('K')}`}><Icon name="search" size={15} /></button>
             <button type="button" className="rail-tool" onClick={() => openBot(0)} aria-label="New bot" title={`New bot  ${shortcut('N')}`}><Icon name="plus" size={16} /></button>
             <button type="button" className="rail-tool rail-fold" onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? 'Show the sidebar' : 'Fold the sidebar'} aria-expanded={!collapsed}
               title={`${collapsed ? 'Show the sidebar' : 'Fold the sidebar to icons'}  ${shortcut('\\')}`}><NavIcon name="sidebar" size={16} /></button>
@@ -692,6 +764,7 @@ function Main() {
 
         {surface === 'today' && (
           <div className={'page today-page' + (pageOpen ? ' covered' : '')} key="today" inert={pageOpen}>
+            <button type="button" className="phone-find" onClick={() => setPalette(true)} aria-label="Search or do something"><Icon name="search" size={19} /></button>
             {!bots.data && bots.error ? <p role="alert" className="error">{bots.error} <button className="btn btn-sm" onClick={bots.reload}>Retry</button></p>
               : !bots.data ? <LoadingRows label="Loading your bots" />
               : <TodayView openTasks={openTasks} active={!pageOpen} inbox={inbox.data} troubled={troubled} bots={botList} inboxError={inbox.error} retryInbox={inbox.reload} chatName={chatName} openBot={openBot} openChat={openChat} openInbox={openInbox} talkTo={talkTo} />}
@@ -706,7 +779,7 @@ function Main() {
               <div className="col fade-in"><MemoryView key={chat.chat_id} chatId={chat.chat_id} onChange={chats.reload} /></div>
             </div>
           ) : (
-            <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} message={jump?.tab === 'chat' ? jump : undefined} chat={chat} bots={botList} onTurn={chats.reload}
+            <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} message={jump?.tab === 'chat' ? jump : undefined} prefill={prefill} chat={chat} bots={botList} onTurn={chats.reload}
               incognito={incognito && chat.chat_id === LOCAL} setIncognito={setIncognito} openBot={openBot} openSettings={openSettings} top={top}
               botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} asks={asksHere} onDecided={inbox.reload} />
           )}
@@ -796,7 +869,7 @@ function Main() {
             ownPause(id) ? ['play', `Resume ${name}`, () => setPause(id, false)] : ['pause', `Pause ${name}…`, () => setMenu({ ...menu, pick: true })],
           ]} />
         })())}
-      {palette && <Palette items={paletteItems} onClose={() => setPalette(false)} />}
+      {palette && <Palette items={paletteItems} ctx={paletteCtx} onClose={() => setPalette(false)} />}
       {importing && <BotImport text={importing.text} duplicateOf={importing.duplicateOf} onClose={() => setImporting(null)} onAdded={id => { setImporting(null); bots.reload(); statuses.reload(); openBot(id) }} />}
     </div>
     </Paused.Provider>

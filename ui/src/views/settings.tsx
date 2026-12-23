@@ -17,7 +17,7 @@ type VaultEntry = { name: string; domains: string[]; bot?: number; totp?: boolea
 export type Rule = { tool: string; description: string; action: 'always' | 'allow' | 'ask' | 'deny'; default: string }
 
 /** Words a setting goes by besides its own text, so a search finds it ("token" → AI keys, "2fa"…). */
-const SETTING_WORDS: Record<string, string> = {
+export const SETTING_WORDS: Record<string, string> = {
   'AI keys': 'api key token openai openrouter xai grok anthropic model provider chatgpt sign in plan',
   'Email': 'mail imap smtp gmail icloud fastmail inbox app password send draft',
   'Calendar': 'caldav icloud fastmail nextcloud events schedule google outlook microsoft',

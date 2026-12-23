@@ -1,0 +1,52 @@
+/* ⌘K: search or do something. */
+.palette-backdrop { position: fixed; inset: 0; z-index: 90; display: flex; justify-content: center; align-items: flex-start; padding-top: 13vh; background: var(--scrim); animation: fade-only 160ms ease-out both; }
+.palette {
+  width: min(620px, calc(100vw - 32px)); overflow: hidden; border-radius: 16px; background: var(--surface); border: 0.5px solid var(--line-strong);
+  box-shadow: var(--shadow-lg); animation: summon 320ms var(--spring) both; transform-origin: top center;
+}
+.palette-bar { display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 14px 0 18px; border-bottom: 0.5px solid var(--line); color: var(--text-3); }
+.palette-bar input { flex: 1; min-width: 0; border: 0; background: none; outline: none; font-size: 15.5px; color: var(--text); }
+.palette-bar input::placeholder { color: var(--text-3); }
+.palette-busy { flex: none; font-size: 12px; color: var(--text-3); }
+.palette-close { display: none; }
+.palette-list { max-height: min(480px, 62vh); overflow: auto; padding: 4px 6px 6px; overscroll-behavior: contain; }
+.palette-group + .palette-group { margin-top: 4px; }
+.palette-head { padding: 9px 10px 3px; font-size: 11.5px; font-weight: 600; color: var(--text-3); }
+.palette-group.done .palette-head { color: var(--live); font-size: 13px; }
+.palette-item { width: 100%; display: flex; align-items: center; gap: 11px; padding: 6px 10px; border: 0; border-radius: 10px; background: none; color: var(--text); text-align: left; }
+.palette-item.on { background: var(--selected); }
+.palette-item.off { color: var(--text-3); cursor: default; }
+.pi-icon { width: 28px; height: 28px; flex: none; display: grid; place-items: center; color: var(--text-2); }
+.pi-text { flex: 1; min-width: 0; display: grid; }
+.pi-text b { font-size: 13px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-item.off .pi-text b { font-weight: 450; }
+.pi-text small { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette mark { background: none; color: inherit; font-weight: 700; text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 1.5px; text-underline-offset: 2px; }
+.palette-none { margin: 0; padding: 18px 12px; font-size: 13px; color: var(--text-3); }
+
+/* Where a found memory or meeting line opened: marked for a moment. */
+.found-here { outline: 2px solid var(--accent); outline-offset: -2px; transition: outline-color 600ms ease-out; }
+.found-here.fading { outline-color: transparent; }
+
+/* A phone: a page-like sheet above the keyboard, rows big enough to tap. */
+@media (max-width: 760px) {
+  .palette-backdrop { padding: 0; align-items: stretch; height: var(--vvh, 100dvh); bottom: auto; }
+  .palette { width: 100%; display: flex; flex-direction: column; border-radius: 0; border: 0; box-shadow: none; animation-name: fade-only; padding-top: env(safe-area-inset-top); }
+  .palette-bar { flex: none; height: 56px; padding: 0 6px 0 16px; }
+  .palette-esc { display: none; }
+  .palette-close { display: block; flex: none; min-width: 44px; height: 44px; padding: 0 10px; border: 0; background: none; color: var(--accent); font-size: 15px; }
+  .palette-list { flex: 1; max-height: none; padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .palette-item { min-height: 48px; }
+  .pi-text b { font-size: 15px; }
+  .pi-text small { font-size: 13px; }
+}
+@media (prefers-reduced-motion: reduce) { .found-here { transition: none; } }
+
+/* A phone's way in from Today (Chats has the sidebar's search button). */
+.phone-find { display: none; }
+@media (max-width: 760px) {
+  .today-page > .phone-find {
+    display: grid; place-items: center; position: absolute; z-index: 5; top: calc(env(safe-area-inset-top) + 10px); right: 12px;
+    width: 44px; height: 44px; padding: 0; border: 0; border-radius: 99px; background: var(--hover); color: var(--text-2);
+  }
+}

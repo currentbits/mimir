@@ -698,7 +698,7 @@ function MemoryCard({ r, versions, next, act, chatId, showKind, why }: { r: Entr
     : r.origin === 'bot' && !r.bot_id ? 'suggested by a bot, approved by you'
     : r.origin === 'bot' ? `learned by ${r.bot_id ? botOf(r.bot_id).name : 'a bot'}${r.source ? ` · “${r.source}”` : ''}` : r.source || 'no source'
   return (
-    <article className={'mem ' + r.status + (r.pinned ? ' pinned' : '')}>
+    <article className={'mem ' + r.status + (r.pinned ? ' pinned' : '')} data-entry={r.id}>
       {r.status !== 'active' && (
         <div className="mem-actions">
           <button className="btn btn-ghost btn-danger btn-sm" title="Delete it for good, with its earlier versions" onClick={() => {
