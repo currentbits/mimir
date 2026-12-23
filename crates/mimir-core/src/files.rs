@@ -722,16 +722,17 @@ pub fn marked(db: &crate::db::Db, ws: i64) -> Vec<(String, bool, i64, u64)> {
         st.query_map([ws], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|v| v.flatten().collect()).unwrap_or_default()
     };
     let mut out = vec![];
+    // Each folder's names, read once: macOS and Windows find a file under any spelling, so only the listing has its own.
+    let mut names: std::collections::HashMap<PathBuf, Vec<String>> = Default::default();
     for (key, tainted, at) in keys {
         // The mark's name is in lower case: the file as the disk has it, one folder at a time.
         let mut real = vec![];
         let mut dir = root.clone();
         for part in key.split('/') {
-            let hit = if dir.join(part).symlink_metadata().is_ok() {
-                Some(part.to_string())
-            } else {
-                std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).find(|n| n.to_lowercase() == part)
-            };
+            let here = names
+                .entry(dir.clone())
+                .or_insert_with(|| std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect());
+            let hit = here.iter().find(|n| *n == part).or_else(|| here.iter().find(|n| n.to_lowercase() == part)).cloned();
             let Some(hit) = hit else { break };
             dir.push(&hit);
             real.push(hit);
