@@ -240,16 +240,23 @@ impl Db {
     /// (0.995/day, floor 0.05; preferences don't decay), so an old exact match isn't cut by a fresh partial one.
     /// `bot`: leave out the memories other bots keep to themselves (0: all of them).
     pub fn search(&self, scope: &str, bot: i64, query: &str, limit: usize) -> Result<Vec<Entry>> {
-        self.ranked(scope, bot, query, limit, false)
+        self.ranked(scope, bot, query, limit, false, true)
+    }
+
+    /// `search` for the person looking in the app (the Memory page's search box): the same order, but looking isn't
+    /// recall, so nothing is counted (#298).
+    pub fn search_quiet(&self, scope: &str, bot: i64, query: &str, limit: usize) -> Result<Vec<Entry>> {
+        self.ranked(scope, bot, query, limit, false, false)
     }
 
     /// `search` for the automatic recall before each turn: confirmed memories only (so unconfirmed ones don't take
     /// its slots), and ended or background ones at half weight.
     pub fn recall(&self, scope: &str, bot: i64, query: &str, limit: usize) -> Result<Vec<Entry>> {
-        self.ranked(scope, bot, query, limit, true)
+        self.ranked(scope, bot, query, limit, true, true)
     }
 
-    fn ranked(&self, scope: &str, bot: i64, query: &str, limit: usize, turn: bool) -> Result<Vec<Entry>> {
+    /// `count`: a bot's search or recall, which counts as bringing the memory up (`access_count`, `last_recalled`).
+    fn ranked(&self, scope: &str, bot: i64, query: &str, limit: usize, turn: bool, count: bool) -> Result<Vec<Entry>> {
         let Some(q) = fts_query(query) else { return Ok(vec![]) };
         let c = self.c();
         let mut st = c.prepare(
@@ -278,7 +285,7 @@ impl Db {
         hits.retain(|h| h.0 >= top * 0.2);
         hits.sort_by(|a, b| b.1.total_cmp(&a.1));
         let out: Vec<Entry> = hits.into_iter().take(limit).map(|h| h.2).collect();
-        for e in &out {
+        for e in out.iter().filter(|_| count) {
             c.execute("UPDATE entries SET access_count = access_count + 1, last_recalled = ?2 WHERE id=?1", params![e.id, now()])?;
         }
         Ok(out)
