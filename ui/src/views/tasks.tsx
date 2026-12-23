@@ -7,8 +7,9 @@ import { fullTime } from '../format'
 import { LoadingRows, StateLabel } from '../foundation'
 import { useLoad } from '../shared'
 import { Avatar, Icon, ask, tell } from '../ui'
-import type { Bot, Chat } from '../types'
+import type { Bot, Chat, Tab } from '../types'
 import { listProjects, listTasks, saveTask, type Project, type Task, type TaskSource } from '../work'
+import { FollowingView } from './following'
 import { ProjectsView } from './projects'
 import './tasks.css'
 
@@ -16,12 +17,13 @@ type Props = {
   bots: Bot[]
   chats: Chat[]
   onSource: (s: TaskSource) => void
-  onFollowing: () => void
+  openChat: (chat: number, view: Tab) => void
   initialProject?: number
-  initial?: 'today' | 'projects' | number
+  /** 'finished': Following, at what bots finished lately. */
+  initial?: 'today' | 'projects' | 'following' | 'finished' | number
 }
 
-type View = 'all' | 'today' | 'upcoming' | 'waiting' | 'overdue' | 'completed' | 'projects'
+type View = 'all' | 'today' | 'upcoming' | 'waiting' | 'overdue' | 'completed' | 'projects' | 'following'
 const VIEWS: { id: View; label: string; icon: string }[] = [
   { id: 'all', label: 'All', icon: 'inbox' },
   { id: 'today', label: 'Today', icon: 'home' },
@@ -30,6 +32,8 @@ const VIEWS: { id: View; label: string; icon: string }[] = [
   { id: 'overdue', label: 'Overdue', icon: 'alert' },
   { id: 'completed', label: 'Completed', icon: 'check' },
   { id: 'projects', label: 'Projects', icon: 'archive' },
+  // What your bots are on (goals, watches) and finished lately: not your own list, but where you look for it.
+  { id: 'following', label: 'Following', icon: 'eye' },
 ]
 
 // ---------------- dates: due is a local calendar day, YYYY-MM-DD ----------------
@@ -131,9 +135,9 @@ function groupsFor(view: View, list: Task[], today: string): Group[] {
 type Open = { id: number } | { id: 'new'; project: number | null } | null
 type Toast = { text: string; undo?: () => void; key: number }
 
-export function TasksView({ bots, chats, onSource, onFollowing, initial, initialProject }: Props) {
+export function TasksView({ bots, chats, onSource, openChat, initial, initialProject }: Props) {
   const today = useToday()
-  const [view, setView] = useState<View>(initial === 'projects' ? 'projects' : initial === 'today' ? 'today' : 'all')
+  const [view, setView] = useState<View>(initial === 'projects' || initial === 'today' || initial === 'following' ? initial : initial === 'finished' ? 'following' : 'all')
   const [open, setOpen] = useState<Open>(typeof initial === 'number' ? { id: initial } : null)
   const [lastProject, setLastProject] = useState(initialProject)
   const [query, setQuery] = useState('')
@@ -231,7 +235,9 @@ export function TasksView({ bots, chats, onSource, onFollowing, initial, initial
     })
   }
 
-  const selectView = (v: View) => { setView(v); if (open) setOpen(null) }
+  // Opened at Following's finished goals: only the first time it shows.
+  const [atFinished, setAtFinished] = useState(initial === 'finished')
+  const selectView = (v: View) => { setView(v); setAtFinished(false); if (open) setOpen(null) }
   const onTabKey = (e: ReactKeyboardEvent, index: number) => {
     const n = VIEWS.length
     const next = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : e.key === 'ArrowRight' ? (index + 1) % n : e.key === 'ArrowLeft' ? (index + n - 1) % n : -1
@@ -270,7 +276,6 @@ export function TasksView({ bots, chats, onSource, onFollowing, initial, initial
     )
   ) : null
 
-  const showSplit = view !== 'projects'
 
   return (
     <div className={'tasks' + (open ? ' has-detail' : '')} data-testid="tasks" data-view={view}>
@@ -280,9 +285,6 @@ export function TasksView({ bots, chats, onSource, onFollowing, initial, initial
           <p className="lead">Your own list. A bot you assign a task to only keeps it with its work; ask in a project to hand something over.</p>
         </div>
         <div className="tasks-head-actions">
-          <button type="button" className="btn btn-ghost tasks-following" onClick={onFollowing} data-testid="tasks-following" title="What your bots are following">
-            <Icon name="eye" size={15} />Following
-          </button>
           <button type="button" className="btn btn-primary" onClick={() => newTask(null)} data-testid="tasks-new">
             <Icon name="plus" size={15} />New task
           </button>
@@ -302,7 +304,8 @@ export function TasksView({ bots, chats, onSource, onFollowing, initial, initial
       </div>
 
       <div id={ids.panel} role="tabpanel" aria-labelledby={`${ids.tabs}-${view}`} className="tasks-panel">
-        {view === 'projects' ? (
+        {view === 'following' ? open ? detail : <FollowingView openChat={openChat} at={atFinished ? 'finished' : undefined} />
+        : view === 'projects' ? (
           open ? detail : tasks ? (
             <ProjectsView initialProject={lastProject} bots={bots} chats={chats} projects={projects} tasks={tasks} reload={reload}
               openTask={id => { setLastProject(tasks.find(t => t.id === id)?.project_id ?? undefined); openTask(id) }} newTask={id => { setLastProject(id); newTask(id) }} onSource={onSource} />
@@ -330,7 +333,7 @@ export function TasksView({ bots, chats, onSource, onFollowing, initial, initial
                   </TaskGroup>
                 ))}
             </div>
-            {showSplit && detail}
+            {detail}
           </div>
         )}
       </div>
@@ -528,7 +531,7 @@ function EmptyView({ view, filteredOut, onNew }: { view: View; filteredOut: bool
     waiting: ['Not waiting on anyone', 'Mark a task as waiting when it’s in someone else’s hands.'],
     overdue: ['Nothing late', 'You’re on top of things.'],
     completed: ['Nothing done yet', 'What you finish, and every time a repeating task was done, shows here.'],
-    projects: ['', ''],
+    projects: ['', ''], following: ['', ''],
   }
   const [title, desc] = filteredOut ? ['No tasks match', 'Try another search, person or project.'] : text[view]
   return (

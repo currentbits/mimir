@@ -19,6 +19,12 @@ Right-click a bot or chat to pin it. Press **Ctrl+6** for Today, **Ctrl+0** for 
 a bot, chat or page. On a Mac use Command in place of Ctrl. On a phone, the bottom bar has Today, Chats,
 Inbox, Tasks and More. **[Tasks](tasks-and-projects.md)** collects commitments and projects. Select **Following** there to check goals and watches.
 
+Inbox, Tasks, Settings and the rest open as pages in place of the chat or Today, which stay as you left them: Back
+(or Escape, or **Ctrl+[**) returns there. On a phone, a page from More or a bot's page has a back arrow at its top left.
+The icons at the top right of a chat open its **Memory**, **Skills**, **Routines** and **Activity** beside it, so you
+can keep chatting; select the same icon, **×** or Escape to close it. In a narrow window or on a phone they open as a
+page instead.
+
 ## Bots
 
 You can run several bots. Each has its own **name**, **role** (persona and instructions), **AI account and model**,

@@ -12,7 +12,7 @@ Saving the same source again finds the task you already made. **Open task** take
 
 A task is a separate copy. Its source link helps you return to the original while it exists. For example, a message
 link opens the original conversation. Deleting the source doesn't delete a task you saved from it. Completing a task leaves
-the original reminder, email or meeting decision alone. Use **Following** to manage goals and watches.
+the original reminder, email or meeting decision alone. The **Following** tab lists the goals and watches your bots are on, and the goals they finished in the last two weeks.
 
 Incognito conversations and guest chats don't offer capture. Meeting capture is local to the computer that recorded
 the meeting. It stays off when the desktop app is connected to a remote server.

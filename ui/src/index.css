@@ -250,7 +250,7 @@ a.btn { text-decoration: none; }
 .switch:disabled { opacity: 0.5; }
 
 .segmented { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--hover); flex: none; }
-.sheet-nav .segmented { background: color-mix(in srgb, var(--text) 4.5%, transparent); }
+.place-nav .segmented, .side-panel-top .segmented { background: color-mix(in srgb, var(--text) 4.5%, transparent); }
 .segmented button {
   height: 28px; padding: 0 12px; border: 0; border-radius: 6px; background: none; display: inline-flex; align-items: center; gap: 6px;
   font-size: 13px; font-weight: 500; color: var(--text-2); transition: background-color 120ms ease, color 120ms ease;
@@ -1057,7 +1057,7 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 
 @media (prefers-reduced-motion: reduce) {
   :root { --rise: 0px; --pop: 1; }
-  .sheet, .palette { animation-name: fade-only !important; }
+  .side-panel, .palette { animation-name: fade-only !important; }
   .rail-glide { transition-duration: 1ms; }
   .quick.summon { animation-name: fade-in-only; }
   @keyframes fade-in-only { from { opacity: 0; } }
@@ -1254,7 +1254,6 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .goal-check { margin: 4px 0 8px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 13px; }
 .goal-check p { margin: 0; }
 .inbox .page-head { align-items: flex-end; gap: 12px; flex-wrap: wrap; }
-.inbox .page-head > .segmented { margin-left: auto; }
 .inbox-row-more { padding: 0 16px 12px 54px; }
 .follow-item + .follow-item { border-top: 0.5px solid var(--line); }
 .inbox-desc.waiting-you { color: var(--pending); }
@@ -1273,7 +1272,6 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
   /* Buttons go under the text on a phone, so neither squeezes the other. */
   .inbox-row { grid-template-columns: 26px 1fr; }
   .inbox-row .row-ctl { grid-column: 2; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 6px; }
-  .inbox .page-head > .segmented { margin-left: 0; }
 }
 .inbox-desc.evidence { margin: 4px 0 0; padding-left: 18px; }
 .goal-check ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); }
@@ -1405,31 +1403,22 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 @media (max-width: 560px) { .approval { grid-template-columns: auto minmax(0, 1fr); } .approval .choices { grid-column: 1 / -1; max-width: none; } }
 /* Needs you: every section after the first gets the usual gap above its heading. */
 .inbox > * + .section-title { margin-top: 32px !important; }
-/* ---------------- sheets: everything that isn't the chat opens over it ---------------- */
+/* ---------------- pages: everything that isn't Today or the chat takes the main area in their place ---------------- */
 
-.sheet-backdrop {
-  position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; padding: 22px 28px;
-  background: var(--scrim); animation: fade-only 200ms ease-out both;
-}
 @keyframes fade-only { from { opacity: 0; } }
-.sheet {
-  position: relative; width: min(860px, 100%); height: min(100%, 880px); display: flex; flex-direction: column; overflow: hidden; outline: none;
-  border-radius: 18px; background: var(--bg); border: 0.5px solid var(--line-strong); box-shadow: var(--shadow-lg);
-  animation: sheet-in 420ms var(--spring) both;
-}
-.sheet.wide { width: min(1060px, 100%); }
-@keyframes sheet-in { from { opacity: 0; transform: translateY(14px) scale(0.985); } }
-.sheet-scroll { flex: 1; min-height: 0; overflow: auto; }
-.sheet .col, .sheet .col.wide { max-width: none; padding: 30px 44px 56px; }
-.sheet .page-head { padding-right: 40px; }
-.sheet-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: -8px 0 22px; padding-right: 36px; }
-.sheet-nav .hint { margin: 0; overflow-wrap: anywhere; }
-.sheet-nav ~ .page-head { padding-right: 0; }
-.sheet-close {
-  position: absolute; top: 14px; right: 14px; z-index: 3; width: 30px; height: 30px; display: grid; place-items: center; padding: 0;
-  border: 0; border-radius: 99px; background: var(--hover); color: var(--text-2); transition: background-color 120ms ease, color 120ms ease;
-}
-.sheet-close:hover { background: var(--selected); color: var(--text); }
+.place { flex: 1; min-height: 0; display: flex; flex-direction: column; outline: none; animation: fade-only 180ms ease-out both; }
+/* The macOS app's title bar: a strip that drags the window (elsewhere the window has its own). */
+.place-bar { display: none; }
+:root[data-shell="mac"] .place-bar { display: block; height: 28px; flex: none; }
+.place-scroll { flex: 1; min-height: 0; overflow: auto; }
+/* A readable column; Tasks, Settings and Computer get more room. */
+.place .col { max-width: 860px; padding: 30px 44px 56px; }
+.place.wide .col { max-width: 1060px; }
+:root[data-shell="mac"] .place .col { padding-top: 6px; }
+.place-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: -8px 0 22px; }
+.place-nav .hint { margin: 0; overflow-wrap: anywhere; }
+/* The heading a page or the side panel opens on holds focus for a screen reader; no ring for that. */
+.place h1[tabindex="-1"]:focus, .side-panel h1[tabindex="-1"]:focus { outline: none; }
 
 /* Settings: a nav of its parts at the left, the groups at the right. */
 .settings-layout { display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: 32px; align-items: start; }
@@ -1443,20 +1432,16 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .settings-nav button .icon { color: var(--text-3); }
 .settings-nav button.on .icon { color: var(--text); }
 .set-cat { scroll-margin-top: 20px; }
-/* A page's save bar reaches the sheet's edges. */
-.sheet .savebar { margin: 0 -44px -56px; padding: 12px 44px; background: color-mix(in srgb, var(--bg) 94%, transparent); }
+/* A page's save bar reaches the column's edges. */
+.place .savebar { margin: 0 -44px -56px; padding: 12px 44px; background: color-mix(in srgb, var(--bg) 94%, transparent); }
 
 @media (max-width: 760px) {
-  /* Phone: a sheet is the whole screen. */
-  .sheet-backdrop { padding: 0; }
-  .sheet, .sheet.wide { width: 100%; height: 100%; border-radius: 0; border: 0; }
-  .sheet-close { top: max(10px, env(safe-area-inset-top)); }
-  .sheet-nav { margin-bottom: 16px; }
-  .sheet-nav ~ .page-head { flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
-  .sheet-nav ~ .page-head .head-action { margin-left: 0; }
-  .sheet .col, .sheet .col.wide { padding: max(18px, env(safe-area-inset-top)) 18px 40px; }
-  .sheet .savebar { margin: 0 -18px -40px; padding: 12px 18px; }
-  .settings-layout { grid-template-columns: 1fr; gap: 12px; }
+  .place-nav { margin-bottom: 16px; }
+  .place-nav ~ .page-head { flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+  .place-nav ~ .page-head .head-action { margin-left: 0; }
+  .place .col { padding: max(18px, env(safe-area-inset-top)) 18px 40px; }
+  .place .savebar { margin: 0 -18px -40px; padding: 12px 18px; }
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .settings-nav { position: static; display: flex; overflow-x: auto; scrollbar-width: none; }
   .settings-nav button { flex: none; }
 }
@@ -1480,7 +1465,7 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .palette-none { margin: 0; padding: 18px 12px; font-size: 13px; color: var(--text-3); }
 
 @media (max-width: 480px) {
-  .sheet-nav .segmented { width: 100%; }
-  .sheet-nav .segmented button { flex: 1; justify-content: center; padding: 0 2px; font-size: 12px; }
-  .sheet-nav .segmented .icon { display: none; }
+  .place-nav .segmented { width: 100%; }
+  .place-nav .segmented button { flex: 1; justify-content: center; padding: 0 2px; font-size: 12px; }
+  .place-nav .segmented .icon { display: none; }
 }

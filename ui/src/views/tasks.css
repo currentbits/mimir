@@ -1,4 +1,4 @@
-/* Tasks: your own list, inside its sheet. Scoped under .tasks; the app's tokens do colour, type and motion, so light
+/* Tasks: your own list, on its page. Scoped under .tasks; the app's tokens do colour, type and motion, so light
    and dark follow the system. Usable down to 320px: tabs scroll sideways, the detail replaces the list. */
 
 .tasks { container-type: inline-size; position: relative; min-width: 0; }
