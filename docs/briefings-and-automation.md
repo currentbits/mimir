@@ -9,21 +9,24 @@ can use your AI account.
 
 ## Personalize Today
 
-Choose **Morning**, **Evening** or **Week** to change the time frame. Morning highlights decisions, deadlines
-and recent changes. Evening adds completed work and tomorrow’s schedule. Week groups results and problems
-by bot. Dates follow the device where you open Today.
+Today is your briefing: in the morning it looks back to your last visit, and late in the day it adds one
+**Tomorrow** row that opens to show what’s planned. Choose **This week** at the top for the week’s recap:
+results and problems by bot, decisions, and work recorded in Tasks. Dates follow the device where you open Today.
 
-Use **Useful** to move a category up or **Less like this** to see fewer items. **Always include** keeps the
-section even on quiet days. **Never include** hides it from briefings. You can undo a change or restore a
-hidden category. Hiding a category leaves your Inbox and tasks intact.
+Each section’s **⋯** menu holds its links and your say on each kind of thing in it. **Useful** or **Always** put
+those rows first, and **Always** keeps the kind in view on a quiet day. **Less** shows only the newest one.
+**Hide** takes them off Today and This week. **Customize** at the top lists every kind at once, with the hidden
+ones to bring back and **Reset all to normal**. You can undo each change. **Needs you** always shows, and hiding
+something leaves your Inbox and tasks intact.
 
 To receive a scheduled message, set up a [routine](routines.md) or a [daily digest](routines.md#when-routines-speak).
 
 ## Review opportunities
 
-Opportunity detection starts off. Choose **Opportunities → Set up** on Today. Pick the kinds of connections
-to check, how often you want a new batch and how many suggestions to see at once. Daily and weekly batches
-can shrink as you resolve items. New suggestions wait for the next batch.
+Opportunity detection starts off. Choose **Customize → Opportunities → Set up** on Today. Pick the kinds of
+connections to check, how often you want a new batch and how many suggestions to see at once. Daily and weekly
+batches can shrink as you resolve items. New suggestions wait for the next batch. They appear as a short group in
+Today’s list; select one for its evidence, **Review** or **Not now**.
 
 For example, a proposal due Friday might depend on a quote due Monday of the following week. You can
 inspect the dates and open the prerequisite to review it. Mimir leaves your deadlines and schedules alone.
@@ -36,7 +39,7 @@ and instructions for a bot. Review the trigger, information the bot needs and wh
 You can edit the draft or cancel it. Templates cover meeting preparation, bills, price or stock changes,
 a weekly review, follow-ups and GitHub events. They create a single routine with instructions for the bot.
 The bot can only use sources it already has access to. The weekly review uses chat and memory. For a
-summary of work recorded in Tasks, choose **Week** on Today.
+summary of work recorded in Tasks, choose **This week** on Today.
 
 Templates start as quiet checks. Review the instructions and permission implications before changing
 that setting. **Add routine** activates the schedule. A [rehearsal](routines.md#rehearse-before-it-runs-for-real)

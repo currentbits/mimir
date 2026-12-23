@@ -1,12 +1,15 @@
-/* Today: the landing page. Everything is scoped under .today; the app's own tokens (colour, type, shadows, motion)
-   do the rest, so light and dark follow the system as everywhere else. */
+/* Today: the landing page, one calm list in one column at every width. Everything is scoped under .today; the app's
+   own tokens (colour, type, shadows, motion) do the rest, so light and dark follow the system as everywhere else. */
 
 .today {
-  --today-gap: clamp(20px, 4vw, 32px);
-  max-width: 1040px; margin: 0 auto;
-  padding: clamp(20px, 5vw, 48px) clamp(14px, 4vw, 40px) 64px;
+  --today-gap: clamp(22px, 4vw, 30px);
+  /* Every control's height: a finger's width on a phone or touch screen. */
+  --tap: 36px;
+  max-width: 680px; margin: 0 auto;
+  padding: clamp(20px, 5vw, 44px) clamp(14px, 4vw, 32px) 48px;
   container-type: inline-size;
 }
+@media (pointer: coarse), (max-width: 600px) { .today { --tap: 44px; } }
 
 /* ---------------- greeting ---------------- */
 
@@ -16,91 +19,76 @@
   font: 500 12px/1.3 var(--sans); letter-spacing: 0.06em; text-transform: uppercase;
 }
 .today-hello {
-  margin: 0; font: 600 clamp(28px, 6vw, 38px)/1.08 var(--serif); letter-spacing: -0.022em; text-wrap: balance;
+  margin: 0; font: 600 clamp(28px, 6vw, 36px)/1.08 var(--serif); letter-spacing: -0.022em; text-wrap: balance;
 }
-.today-summary { margin: 10px 0 0; max-width: 560px; color: var(--text-2); font-size: 15px; line-height: 1.5; text-wrap: pretty; }
+.today-summary { margin: 8px 0 0; color: var(--text-2); font-size: 15px; line-height: 1.5; text-wrap: pretty; }
 
-.today-talk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px; }
+/* The bots: one row that scrolls sideways within itself when they don't fit. */
+.today-talk {
+  display: flex; align-items: center; gap: 8px; margin: 14px calc(-1 * clamp(14px, 4vw, 32px)) 0;
+  padding: 2px clamp(14px, 4vw, 32px); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity;
+}
+.today-talk::-webkit-scrollbar { display: none; }
 .today-talk-btn {
-  display: inline-flex; align-items: center; gap: 8px; min-height: 36px; max-width: 100%;
-  padding: 0 14px 0 6px; border: 1px solid var(--line-strong); border-radius: 99px;
-  background: var(--surface); color: var(--text); font-size: 13.5px; font-weight: 500;
+  flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: var(--tap); scroll-snap-align: start;
+  padding: 0 14px 0 7px; border: 1px solid var(--line-strong); border-radius: 99px;
+  background: var(--surface); color: var(--text); font-size: 13.5px; font-weight: 500; white-space: nowrap;
   transition: background-color 140ms ease, border-color 140ms ease, transform 300ms var(--spring-soft);
 }
-.today-talk-btn > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .today-talk-btn:hover { background: color-mix(in srgb, var(--surface) 92%, var(--text)); }
 .today-talk-btn:active { transform: scale(0.97); }
 .today-talk-btn.first { background: var(--accent-fill); border-color: transparent; color: #fff; }
 .today-talk-btn.first:hover { background: color-mix(in srgb, var(--accent-fill) 88%, #000); }
-.today-talk-more { color: var(--text-3); font-size: 12.5px; }
 
-/* ---------------- at a glance ---------------- */
-
-.today-stats {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px;
-  margin-bottom: var(--today-gap); border-radius: 14px; overflow: hidden;
-  background: var(--line); box-shadow: var(--shadow-sm);
+/* Today / This week, and Customize. */
+.today-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
+.today-tools .segmented button { height: var(--tap); padding: 0 14px; }
+.today-customize {
+  display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); padding: 0 12px;
+  border: 0; border-radius: 8px; background: none; color: var(--text-2); font-size: 13.5px; font-weight: 500;
 }
-.today-stat {
-  display: grid; gap: 2px; justify-items: start; padding: 14px 16px; border: 0; text-align: left;
-  background: var(--surface); color: var(--text); transition: background-color 140ms ease;
-}
-.today-stat:hover { background: color-mix(in srgb, var(--surface) 95%, var(--text)); }
-.today-stat:focus-visible { outline-offset: -3px; border-radius: 0; }
-.today-stat-value { font: 600 26px/1.1 var(--serif); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
-.today-stat-label { color: var(--text-3); font-size: 12.5px; font-weight: 500; }
-.today-stat.tone-waiting .today-stat-value { color: var(--status-waiting); }
-.today-stat[aria-busy="true"] .today-stat-value { color: var(--text-3); }
-
-/* ---------------- layout: one column, then two ---------------- */
-
-.today-grid { display: flex; flex-direction: column; gap: var(--today-gap); }
-/* Narrow: the columns melt away so the sections can go in order of importance. */
-.today-col { display: contents; }
-.today-col.primary > .attention { order: 1; }
-.today-running { order: 2; min-width: 0; }
-.today-col.side > .upcoming { order: 3; }
-.today-col.primary > .since { order: 4; }
-
-@container (min-width: 820px) {
-  .today-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); align-items: start; }
-  .today-col { display: flex; flex-direction: column; gap: var(--today-gap); min-width: 0; }
-  .today-stats { margin-bottom: calc(var(--today-gap) + 4px); }
-}
+.today-customize:hover, .today-customize.on { background: var(--hover); color: var(--text); }
 
 /* ---------------- sections ---------------- */
 
-.today-section { min-width: 0; }
-.today-section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0 0 10px; }
-.today-section-head h2 { margin: 0; font: 600 19px/1.2 var(--serif); letter-spacing: -0.01em; text-wrap: balance; }
-.today-anchor { outline: none; }
-.today-anchor:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
-.today-count {
-  min-width: 20px; height: 20px; padding: 0 6px; display: inline-grid; place-items: center; align-self: center;
-  border-radius: 99px; background: var(--selected); color: var(--text-2);
-  font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums;
-}
-.attention .today-count { background: var(--pending-soft); color: var(--status-waiting); }
-.today-note { color: var(--text-3); font-size: 12.5px; }
-.today-section-action { margin-left: auto; }
+.today-section { min-width: 0; margin-bottom: var(--today-gap); }
+.today-section-head { position: relative; display: flex; align-items: center; gap: 4px 8px; margin: 0 0 6px; min-height: var(--tap); }
+.today-section-head h2 { margin: 0; font: 600 19px/1.2 var(--serif); letter-spacing: -0.01em; outline: none; }
+.today-section-head h2:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+.today-note { color: var(--text-3); font-size: 12.5px; min-width: 0; }
 
-.today-link {
-  display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px; margin: -2px -4px;
-  border: 0; border-radius: 6px; background: none; color: var(--accent); font-size: 12.5px; font-weight: 500;
+.today-menu-btn {
+  margin-left: auto; width: var(--tap); height: var(--tap); flex: none; display: grid; place-items: center;
+  border: 0; border-radius: 10px; background: none; color: var(--text-2);
 }
-.today-link:hover { background: var(--accent-soft); }
+.today-menu-btn .icon { stroke-width: 2.6; }
+.today-menu-btn:hover, .today-menu-btn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+/* The ⋯ menu: a card under the section's title, over what follows. */
+.today-menu {
+  position: absolute; z-index: 5; top: calc(100% + 2px); right: 0; width: min(360px, 100%);
+  display: grid; gap: 2px; padding: 6px; border-radius: 12px; border: 0.5px solid var(--line);
+  background: var(--surface); box-shadow: var(--shadow-lg, var(--shadow-sm));
+}
+@media (prefers-reduced-motion: no-preference) { .today-menu { --rise: 4px; animation: rise 200ms var(--spring) both; } }
+.today-menu-link {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: var(--tap); padding: 0 10px;
+  border: 0; border-radius: 8px; background: none; color: var(--text); font-size: 14px; text-align: left;
+}
+.today-menu-link:hover { background: var(--hover); }
+.today-menu-link .icon { color: var(--text-3); }
 
-/* ---------------- items: each one a single press ---------------- */
+/* ---------------- rows: each one a single press ---------------- */
 
 .today-list {
   list-style: none; margin: 0; padding: 0;
   background: var(--surface); border-radius: 12px; box-shadow: var(--shadow-sm); overflow: hidden;
 }
 .today-list > li + li { border-top: 0.5px solid var(--line); }
+.today-list + .today-list, .today-list + .opp, .opp + .today-tomorrow, .today-list + .today-tomorrow { margin-top: 10px; }
 
 .today-item {
-  position: relative; width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px;
-  padding: 12px 14px 12px 16px; border: 0; background: none; color: inherit; text-align: left;
+  position: relative; width: 100%; min-height: 56px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px;
+  padding: 10px 14px 10px 16px; border: 0; background: none; color: inherit; text-align: left;
   transition: background-color 140ms ease;
 }
 .today-item:hover { background: var(--hover); }
@@ -120,6 +108,7 @@
 }
 .tone-blocked .today-glyph { background: var(--danger-soft); color: var(--danger); }
 .tone-waiting .today-glyph { background: var(--pending-soft); color: var(--status-waiting); }
+.today-glyph.done { background: var(--live-soft); color: var(--live); }
 
 .today-item-main { display: grid; gap: 2px; min-width: 0; }
 .today-item-title {
@@ -132,22 +121,28 @@
 }
 .today-item-go {
   display: inline-flex; align-items: center; gap: 2px; color: var(--text-2); font-size: 12.5px; font-weight: 500; white-space: nowrap;
-  transition: color 140ms ease, transform 240ms var(--spring-soft);
+  transition: color 140ms ease;
 }
 .today-item:hover .today-item-go, .today-item:focus-visible .today-item-go { color: var(--accent); }
-.today-item:hover .today-item-go .icon { transform: translateX(2px); transition: transform 240ms var(--spring-soft); }
-.today-item-state { justify-self: end; }
+.today-item-go .icon { transition: transform 220ms var(--spring-soft); }
+.today-item-go .icon.up { transform: rotate(180deg); }
 
-/* Coming up: the time leads. */
-.today-item.plan { grid-template-columns: 72px minmax(0, 1fr); align-items: start; }
-.today-when { display: grid; gap: 1px; padding-top: 1px; }
+/* Later today: the time leads. */
+.today-item.plan { grid-template-columns: 64px minmax(0, 1fr); }
+.today-when { display: grid; gap: 1px; }
 .today-when time { white-space: nowrap; font: 600 15px/1.2 var(--serif); font-variant-numeric: tabular-nums; color: var(--text); }
 .today-when small { color: var(--text-3); font-size: 11.5px; line-height: 1.3; white-space: nowrap; }
+.today-when-sm { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-/* ---------------- more, calm, empty, failed ---------------- */
+/* Tomorrow: one row, opening to what's planned. */
+.today-tomorrow { background: var(--surface); border-radius: 12px; box-shadow: var(--shadow-sm); overflow: hidden; }
+.today-list.nested { border-radius: 0; box-shadow: none; border-top: 0.5px solid var(--line); background: color-mix(in srgb, var(--surface) 96%, var(--text)); }
+.today-list.nested .today-item-lead { width: auto; min-width: 52px; justify-items: start; }
+
+/* ---------------- more, quiet, failed ---------------- */
 
 .today-reveal {
-  display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; padding: 6px 10px; margin-left: -10px;
+  display: inline-flex; align-items: center; gap: 4px; min-height: var(--tap); margin-top: 4px; padding: 0 10px; margin-left: -10px;
   border: 0; border-radius: 8px; background: none; color: var(--text-2); font-size: 13px; font-weight: 500;
 }
 .today-reveal:hover { background: var(--hover); color: var(--text); }
@@ -155,22 +150,16 @@
 .today-reveal .icon.up { transform: rotate(180deg); }
 
 .today-more-note { margin: 8px 2px 0; color: var(--text-3); font-size: 12.5px; }
+.today-list .today-more-note { margin: 0; padding: 10px 16px; }
 
-.today-calm {
-  display: flex; align-items: flex-start; gap: 12px; padding: 16px;
-  border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-sm);
+.today-quiet-line {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 var(--today-gap); color: var(--text-2); font-size: 14px; line-height: 1.5;
 }
-.today-calm-icon { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 99px; background: var(--live-soft); color: var(--live); }
-.today-calm strong { display: block; font: 600 15px/1.3 var(--serif); }
-.today-calm p { margin: 3px 0 0; color: var(--text-2); font-size: 13px; line-height: 1.5; text-wrap: pretty; }
-
-.today-empty {
-  margin: 0; padding: 14px 16px; border-radius: 12px; border: 1px dashed var(--line-strong);
-  color: var(--text-2); font-size: 13px; line-height: 1.5; text-wrap: pretty;
-}
+.today-section .today-quiet-line { margin: 8px 2px 0; }
+.today-quiet-line .icon { color: var(--live); flex: none; }
 
 .today-quiet {
-  width: 100%; display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 10px 14px;
+  width: 100%; min-height: var(--tap); display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 8px 14px;
   border: 0; border-radius: 10px; background: var(--hover); color: var(--text-2); font-size: 13px; text-align: left;
   transition: background-color 140ms ease;
 }
@@ -179,10 +168,11 @@
 .today-quiet:hover { background: var(--selected); }
 
 .today-failed {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px; margin-bottom: 10px;
   border-radius: 12px; background: var(--danger-soft); color: var(--text); font-size: 13px;
 }
 .today-failed > span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.today-failed .btn { min-height: var(--tap); }
 
 /* ---------------- no bots yet ---------------- */
 
@@ -196,31 +186,25 @@
 
 /* ---------------- small screens ---------------- */
 
-@container (max-width: 560px) {
-  .today-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .today-stat { padding: 12px 14px; }
-  .today-stat-value { font-size: 22px; }
+@container (max-width: 520px) {
   /* The action word goes; the whole row still opens it, and the chevron says so. */
-  .today-item { grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; padding: 12px 12px 12px 14px; }
+  .today-item { gap: 10px; padding: 10px 12px 10px 14px; }
   .today-item-go { font-size: 0; gap: 0; }
   .today-item-go .icon { width: 15px; height: 15px; }
-  .today-item.result { grid-template-columns: auto minmax(0, 1fr); }
-  .today-item.result .today-item-state { grid-column: 2; justify-self: start; margin-top: -2px; }
-  .today-item.plan { grid-template-columns: 64px minmax(0, 1fr); }
+  .today-item.plan { grid-template-columns: 58px minmax(0, 1fr); }
   .today-when time { font-size: 14px; }
-  .today-section-action { margin-left: 0; flex-basis: 100%; }
+}
+
+@media (forced-colors: active) {
+  .today-list, .today-tomorrow, .today-menu { border: 1px solid CanvasText; }
 }
 
 /* ---------------- motion ---------------- */
 
 @media (prefers-reduced-motion: no-preference) {
-  .today-head > *, .today-stats, .today-grid > .today-col > *, .today-col.side > .today-running {
-    --rise: 6px; animation: rise 520ms var(--spring) both;
-  }
+  .today-head > *, .today > .today-section, .today-week > .today-section { --rise: 6px; animation: rise 520ms var(--spring) both; }
   .today-head > :nth-child(2) { animation-delay: 40ms; }
-  .today-head > :nth-child(3) { animation-delay: 80ms; }
-  .today-head > :nth-child(4) { animation-delay: 110ms; }
-  .today-stats { animation-delay: 140ms; }
-  .today-grid > .today-col > * { animation-delay: 180ms; }
-  .today-grid > .today-col > * + * { animation-delay: 230ms; }
+  .today-head > :nth-child(n+3) { animation-delay: 80ms; }
+  .today > .today-section { animation-delay: 140ms; }
+  .today > .today-section + .today-section { animation-delay: 190ms; }
 }
