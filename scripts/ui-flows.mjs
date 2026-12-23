@@ -388,6 +388,84 @@ await p.locator('.rail-chat').first().click()
 check('the shared chat still shows it', await until(() => goal.isVisible()))
 sql(`DELETE FROM goals WHERE chat_id=${ada0}`)
 
+// Asking for a change to part of a pinned card: select one item, say what to change, and only that item changes
+// (the fake bot keeps its first line with " (shorter)"); Undo puts it back. Then the same by keyboard alone.
+{
+  const body = '- [ ] passport\n- [ ] charger\n- [ ] socks'
+  sql(`INSERT INTO cards(bot_id, chat_id, title, body, updated_at) VALUES (${ada1}, ${ada0}, 'Packing', '${body.replace(/\n/g, "' || char(10) || '")}', strftime('%s','now'))`)
+  const cardId = sql(`SELECT id FROM cards WHERE title='Packing'`)
+  const cardBody = () => sql(`SELECT body FROM cards WHERE id=${cardId}`)
+  await bot('Search').click(); await p.waitForTimeout(300); await bot('Ada').click()
+  const card = p.locator('.pinned-card', { hasText: 'Packing' })
+  await card.waitFor()
+  // A selection of part of one item, as a mouse or a finger makes it.
+  const selectIn = (pg, text) => pg.evaluate(t => {
+    const li = [...document.querySelectorAll('.pinned-card li')].find(e => e.textContent.includes(t))
+    const node = [...li.querySelectorAll('*'), li].flatMap(e => [...e.childNodes]).find(n => n.nodeType === 3 && n.textContent.includes(t))
+    const r = document.createRange(); r.setStart(node, node.textContent.indexOf(t)); r.setEnd(node, node.textContent.indexOf(t) + 3)
+    getSelection().removeAllRanges(); getSelection().addRange(r)
+    const b = r.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right }
+  }, text)
+  await card.scrollIntoViewIfNeeded()
+  await selectIn(p, 'charger')
+  const ask = card.locator('.cm-float')
+  check('selecting part of a card offers Ask for a change', await until(() => ask.isVisible(), 3000))
+  // Both measured at once (the chat may scroll in between).
+  const [at, sel] = await ask.evaluate(e => [e.getBoundingClientRect().toJSON(), getSelection().getRangeAt(0).getBoundingClientRect().toJSON()])
+  check('the button is under the selection, not over it', at.top >= sel.bottom, JSON.stringify([at, sel]))
+  await ask.click()
+  const box = card.getByRole('group', { name: 'Ask for a change' })
+  check('the box quotes the whole item that will change, marked', await box.locator('.cm-quote').innerText() === '- [ ] charger'
+    && await card.locator('li[data-cm="picked"]').innerText() === 'charger', await box.locator('.cm-quote').innerText())
+  check('the field has focus, and says which bot', await box.getByLabel('What should change?').evaluate(e => e === document.activeElement)
+    && await box.getByRole('button', { name: 'Ask Ada' }).isVisible())
+  await p.keyboard.type('make it SHORTER')
+  await p.keyboard.press('Enter')
+  check('only that part changes', await until(() => cardBody() === body.replace('- [ ] charger', '- [ ] charger (shorter)')), cardBody())
+  check('the new version shows with the part marked, and Undo', await until(async () => (await card.locator('li[data-cm="changed"]').count()) === 1)
+    && await card.getByRole('button', { name: 'Undo' }).isVisible())
+  check('the request reads naturally in the chat', await until(async () => (await main()).includes('About the card “Packing”: “- [ ] charger”')))
+  await card.getByRole('button', { name: 'Undo' }).click()
+  check('Undo brings back the card as it was', await until(() => cardBody() === body), cardBody())
+  await card.getByRole('button', { name: 'Done' }).click()
+  // Its checklist still ticks.
+  await card.locator('li', { hasText: 'socks' }).locator('input[type=checkbox]').click()
+  check('the card still ticks', await until(() => cardBody().includes('- [x] socks')))
+  // Keyboard only: no selection; pick the part from the list, Escape returns focus, Enter sends.
+  await card.locator('.cm-open').focus()
+  await p.keyboard.press('Enter')
+  check('Escape closes the box and gives focus back', await box.isVisible() && (await p.keyboard.press('Escape'), await until(async () => !(await box.isVisible()) && await card.locator('.cm-open').evaluate(e => e === document.activeElement), 2000)))
+  await p.keyboard.press('Enter')
+  await p.keyboard.press('Shift+Tab')
+  check('the part can be picked from a list', await box.getByLabel('Which part').evaluate(e => e === document.activeElement))
+  for (let i = 0; i < 2; i++) await p.keyboard.press('ArrowDown')
+  check('the picked part is quoted', await box.locator('.cm-quote').innerText() === '- [ ] passport')
+  await box.getByLabel('What should change?').focus()
+  await p.keyboard.type('SHORTER')
+  await p.keyboard.press('Enter')
+  check('by keyboard, only that part changes', await until(() => cardBody() === '- [ ] passport (shorter)\n- [ ] charger\n- [x] socks'), cardBody())
+  await until(() => card.getByRole('button', { name: 'Done' }).isVisible())
+  await card.getByRole('button', { name: 'Done' }).click()
+  // On a phone: the button is a finger's size, below the selection (clear of the system's menu above it), on screen.
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  const ph = await ctx.newPage()
+  ph.on('pageerror', e => errs.push('phone comment: ' + e.message))
+  await ph.addInitScript(() => { localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1') })
+  await ph.goto(`${SERVER}/#bot-${ada1}`)
+  await ph.locator('.pinned-card', { hasText: 'Packing' }).waitFor()
+  await ph.locator('.pinned-card', { hasText: 'Packing' }).scrollIntoViewIfNeeded()
+  await selectIn(ph, 'charger')
+  const pask = ph.locator('.pinned-card .cm-float')
+  await until(() => pask.isVisible(), 3000)
+  const [pb, psel] = await pask.evaluate(e => [e.getBoundingClientRect().toJSON(), getSelection().getRangeAt(0).getBoundingClientRect().toJSON()])
+  check('on a phone the button is 44 px, below the selection and on screen', pb.height >= 44 && pb.top >= psel.bottom + 20 && pb.left >= 0 && pb.right <= 390, JSON.stringify([pb, psel]))
+  await pask.click()
+  check('on a phone the box fits', await ph.locator('.cm-box').evaluate(e => e.scrollWidth <= e.clientWidth && document.documentElement.scrollWidth <= innerWidth))
+  await ph.screenshot({ path: '/tmp/ss/comment-phone.png' })
+  await ctx.close()
+  sql(`DELETE FROM cards WHERE id=${cardId}`)
+}
+
 // On a phone (touch, no hover) the icons beside messages are hidden; a long press on a message opens its menu, a
 // press that moves (a scroll) doesn't, and Save as task leaves Open task in reach.
 {
@@ -543,6 +621,28 @@ const forgetBtn = p.getByRole('button', { name: /^Forget Dentist$/ }).first()
 check('Forget button there', (await forgetBtn.count()) > 0)
 if (await forgetBtn.count()) { await forgetBtn.click(); await p.waitForTimeout(400); if (await p.locator('.ask-box').count()) await p.locator('.ask-box button.btn-primary, .ask-box button.btn-danger-solid').click(); await p.waitForTimeout(800) }
 check('forgotten memory leaves the list', await until(async () => (await p.getByRole('button', { name: /^Forget Dentist$/ }).count()) === 0, 5000))
+
+// Asking for a change to part of a file (Memory → Files): the file's bot changes only that part; Undo puts it back.
+await say('write a FILE')
+await until(async () => (await main()).includes('DONE file_write'))
+{
+  const files = p.getByRole('region', { name: 'Files' })
+  check('the file is listed', await until(() => files.isVisible(), 20000))
+  await files.getByRole('button', { name: 'open' }).first().click()
+  const li = files.locator('.md li', { hasText: 'passport' })
+  await li.waitFor()
+  await li.evaluate(e => { const n = e.firstChild; const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 4); getSelection().removeAllRanges(); getSelection().addRange(r) })
+  const ask = files.locator('.cm-float')
+  check('selecting part of a file offers Ask for a change', await until(() => ask.isVisible(), 3000))
+  await ask.click()
+  await files.getByLabel('What should change?').fill('make it SHORTER')
+  await files.getByRole('button', { name: 'Ask Ada' }).click()
+  const text = () => api('file', { chat_id: 0, path: 'notes/trip.md' })
+  check('only that part of the file changes', await until(async () => await text() === '- passport (shorter)\n'), await text())
+  check('the open file shows the new version, marked', await until(async () => (await files.locator('li[data-cm="changed"]').innerText().catch(() => '')) === 'passport (shorter)'))
+  await files.getByRole('button', { name: 'Undo' }).click()
+  check('Undo brings back the file', await until(async () => await text() === '- passport\n'))
+}
 
 // Skills: add one from the library
 // The library loads in seconds on a busy CI runner: wait for it rather than a fixed time.

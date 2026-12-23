@@ -9,6 +9,7 @@ import { useLoad, HOUSEHOLD, Bots } from '../shared'
 import type { Bot, Kind, Skill } from '../types'
 import { dueOf, SaveTask } from './capture'
 import { AboutYou } from './about-you'
+import { Commentable } from './comment'
 import './memory.css'
 
 export type EntryRow = {
@@ -591,7 +592,7 @@ function Files({ chatId }: { chatId: number }) {
             <button className="btn btn-ghost btn-danger btn-sm icon-btn" title="Delete" aria-label={`Delete ${f.path}`} onClick={() => remove(f.path)}><Icon name="trash" size={14} /></button>
           </div>
           <div className="mem-title"><Icon name="file" size={13} /> {f.path}</div>
-          {open?.path === f.path && <div className="skill-steps selectable">{f.path.endsWith('.md') ? <Markdown text={open.text} /> : <pre className="file-text">{open.text}</pre>}</div>}
+          {open?.path === f.path && <div className="skill-steps selectable"><Commentable item={{ kind: 'file', ws: chatId, path: f.path }} text={open.text} onChanged={() => void invoke<string>('file', { chatId, path: f.path }).then(text => setOpen({ path: f.path, text }))}>{f.path.endsWith('.md') ? <Markdown text={open.text} /> : <pre className="file-text">{open.text}</pre>}</Commentable></div>}
           <div className="mem-meta">
             <button type="button" className="linkish" aria-expanded={open?.path === f.path} onClick={() => show(f.path)}>{open?.path === f.path ? 'hide' : 'open'}</button>
             <span>{f.size < 1024 ? `${f.size} bytes` : `${Math.round(f.size / 1024)} KB`}</span>

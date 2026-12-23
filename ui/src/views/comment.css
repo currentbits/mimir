@@ -1,0 +1,53 @@
+/* Asking for a change to part of a file or card (comment.tsx). */
+.cm { position: relative; }
+.cm-content { min-width: 0; }
+/* A comparison table is wrapped (for its source lines): its margins as if it weren't. */
+.md > [data-lines]:first-child > .cmp { margin-top: 0; }
+.md > [data-lines]:last-child > .cmp { margin-bottom: 0; }
+
+/* The part you picked, the one being worked on, and the one that just changed. */
+.cm [data-cm] { border-radius: 4px; box-shadow: 0 0 0 3px var(--accent-soft); background: var(--accent-soft); }
+.cm li[data-cm], .cm tr[data-cm] { box-shadow: none; }
+.cm [data-cm="changed"] { background: var(--live-soft); box-shadow: 0 0 0 3px var(--live-soft); }
+.cm pre[data-cm] { box-shadow: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .cm [data-cm="working"] { animation: cm-pulse 1.6s ease-in-out infinite; }
+  .cm [data-cm="changed"] { animation: cm-fade 4s ease-out forwards; }
+}
+@keyframes cm-pulse { 50% { background: transparent; box-shadow: 0 0 0 3px transparent; } }
+@keyframes cm-fade { 70% { background: var(--live-soft); } 100% { background: transparent; box-shadow: 0 0 0 3px transparent; } }
+
+/* Under a selection, never over it. */
+.cm-float { position: absolute; z-index: 5; box-shadow: var(--shadow-md); background: var(--surface); white-space: nowrap; }
+
+/* Without selecting: a quiet link under the content. */
+.cm-open { display: block; margin: 4px 0 0 auto; background: none; border: 0; padding: 2px 0; font: inherit; font-size: 12.5px; color: var(--text-3); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.cm-open:hover { color: var(--text); }
+.cm-open:focus-visible, .cm-link:focus-visible, .cm-x:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+
+.cm-box { display: grid; gap: 8px; margin-top: 8px; padding: 10px; border: 0.5px solid var(--line-strong); border-radius: 9px; background: var(--bg); }
+.cm-box .error { margin: 0; }
+.cm-quote { margin: 0; padding: 2px 0 2px 10px; border-left: 2px solid var(--accent); color: var(--text-2); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 7.5em; overflow-y: auto; }
+.cm-which { display: grid; gap: 4px; font-size: 13px; color: var(--text-2); }
+.cm-which .input { width: 100%; min-width: 0; }
+.cm-box > .input { width: 100%; min-width: 0; }
+.cm-acts { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: center; }
+.cm-bot { width: auto; max-width: 100%; margin-right: auto; }
+
+.cm-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 6px; padding: 5px 8px; border-radius: 7px; background: var(--accent-soft); font-size: 13px; color: var(--text-2); }
+.cm-note.cm-changed { background: var(--live-soft); }
+.cm-note.cm-failed { background: var(--danger-soft); }
+.cm-note.cm-unchanged, .cm-note.cm-undone { background: var(--hover); }
+.cm-link { background: none; border: 0; padding: 0; font: inherit; font-weight: 500; color: var(--text); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.cm-x { margin-left: auto; background: none; border: 0; padding: 0 4px; font: inherit; font-size: 16px; line-height: 1; color: var(--text-3); cursor: pointer; }
+.cm-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+@media (prefers-reduced-motion: no-preference) { .cm-dot { animation: cm-pulse 1.2s ease-in-out infinite; } }
+
+/* Phones and touch screens: 44 px to a finger. */
+@media (max-width: 760px), (pointer: coarse) {
+  .cm-float, .cm-box .btn, .cm-box .input, .cm-box select { height: 44px; min-height: 44px; font-size: 16px; }
+  .cm-open { min-height: 44px; padding: 0 4px; font-size: 14px; }
+  .cm-link { padding-block: 13px; margin-block: -13px; position: relative; z-index: 1; }
+  .cm-x { min-width: 44px; min-height: 44px; margin-block: -10px; }
+}
