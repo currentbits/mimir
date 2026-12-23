@@ -11,9 +11,11 @@ import { BotImport, BotPage } from './views/bot'
 import { Paused, pausedText, ChatView, Menu, pauseChoices } from './views/chat'
 import { ComputerView } from './views/computer'
 import { inboxCounts, AnnounceApprovals, ApprovalBar, InboxView, SignInForm } from './views/inbox'
+import { LibraryView } from './views/library'
 import { MeetingsView } from './views/meetings'
 import { MemoryView } from './views/memory'
 import { Onboarding } from './views/onboarding'
+import { itemKey, itemOf, type ItemRef } from './items'
 import { Palette, type PaletteItem } from './palette'
 import { RoutinesView } from './views/routines'
 import { syncWebPush } from './views/web-push'
@@ -26,7 +28,7 @@ import { NavIcon, RailResizer, RAIL_DEFAULT } from './shell'
 import { useBackStack, useStored } from './navigation'
 import './navigation.css'
 
-type View = Tab | 'tasks' | 'today' | 'settings' | 'bot' | 'inbox' | 'computer' | 'meetings' | 'more'
+type View = Tab | 'tasks' | 'today' | 'settings' | 'bot' | 'inbox' | 'computer' | 'meetings' | 'library' | 'more'
 /** The chat's own tools, which open beside it. */
 type Tool = Exclude<Tab, 'chat'>
 
@@ -103,7 +105,7 @@ const TABS: { id: Tab; label: string; icon: string; hint: string }[] = [
   { id: 'routines', label: 'Routines', icon: 'clock', hint: `Routines  ${shortcut('4')}` }, { id: 'activity', label: 'Activity', icon: 'activity', hint: `Activity  ${shortcut('5')}` },
 ]
 
-/** A link into the app: #today, #inbox, #tasks, #projects, #following (in Tasks), #approval-<id> and #run-<id> (that
+/** A link into the app: #today, #inbox, #tasks, #library, #projects, #following (in Tasks), #approval-<id> and #run-<id> (that
  *  card in the inbox), #computer, #signin (the sign-in form), #bot-<id> (that bot's chat). */
 type Link = { view: View; focus?: string } | { signin: true } | { bot: number } | null
 const linkOf = (h: string): Link => {
@@ -111,6 +113,7 @@ const linkOf = (h: string): Link => {
   if (h === '#today') return { view: 'today' }
   if (h === '#inbox') return { view: 'inbox' }
   if (h === '#tasks') return { view: 'tasks' }
+  if (h === '#library') return { view: 'library' }
   if (h === '#projects') return { view: 'tasks', focus: 'projects' }
   if (h === '#following') return { view: 'tasks', focus: 'following' }
   const card = /^#(approval|run)-(\d+)$/.exec(h)
@@ -128,7 +131,7 @@ type Spot = {
 }
 const spotKey = (s: Spot) => JSON.stringify([
   s.view, s.base, s.chatId, s.viaBot ? s.chatBot : null, s.viaBot, s.view === 'bot' ? s.botId : 0,
-  s.view === 'inbox' || s.view === 'tasks' || s.view === 'meetings' ? s.focus ?? '' : '', s.phoneList, s.pageChatId, s.panel, s.jump?.ref,
+  s.view === 'inbox' || s.view === 'tasks' || s.view === 'meetings' || s.view === 'library' ? s.focus ?? '' : '', s.phoneList, s.pageChatId, s.panel, s.jump?.ref,
 ])
 
 type Pins = { bots: number[]; chats: number[] }
@@ -165,7 +168,7 @@ function Main() {
   // sign-in form: #signin. A task a bot did in its own chat for another bot links to that bot's chat: #bot-<id>.
   // Anything else opens on Today.
   const [view, setView] = useState<View>(() => { const l = linkOf(location.hash); return l && 'view' in l ? l.view : l && 'bot' in l ? 'chat' : 'today' })
-  // A task, project list, Following (or its finished goals), meeting, or the inbox card to show ('approval-<id>', 'run-<id>').
+  // A task, project list, Following (or its finished goals), meeting, Library item (itemKey), or the inbox card to show ('approval-<id>', 'run-<id>').
   const [focus, setFocus] = useState<string | undefined>(() => { const l = linkOf(location.hash); return l && 'view' in l ? l.focus : undefined })
   // Each explicit "open the inbox" starts it afresh, even on the same card.
   const [inboxN, setInboxN] = useState(0)
@@ -193,6 +196,7 @@ function Main() {
     if (v === 'today' || v === 'chat') setBase(v)
   }
   const openTasks = (target?: number | 'projects' | 'following' | 'finished') => { go('tasks'); setFocus(target?.toString()) }
+  const openLibrary = (item?: ItemRef) => { go('library'); setFocus(item && itemKey(item)) }
   // Following and Finished are in Tasks: older links and buttons that ask the inbox for them land there.
   const openInbox = (f?: string) => {
     if (f === 'following' || f === 'finished') return openTasks(f)
@@ -490,7 +494,7 @@ function Main() {
   const otherChats = list.filter(c => !pins.chats.includes(c.chat_id))
 
   const inboxOn = view === 'inbox'
-  const PAGES: Partial<Record<View, string>> = { settings: 'Settings', tasks: 'Tasks', inbox: 'Inbox', computer: 'Computer', meetings: 'Meetings', memory: 'Memory', skills: 'Skills', routines: 'Routines', activity: 'Activity', more: 'More' }
+  const PAGES: Partial<Record<View, string>> = { settings: 'Settings', tasks: 'Tasks', inbox: 'Inbox', library: 'Library', computer: 'Computer', meetings: 'Meetings', memory: 'Memory', skills: 'Skills', routines: 'Routines', activity: 'Activity', more: 'More' }
   const pageLabel = view === 'bot' ? (botId === 0 ? 'New bot' : botOf(botId).name) : PAGES[view]
   const talking = botOf(current)
   const tools = TABS.filter((t): t is typeof t & { id: Tool } => t.id !== 'chat')
@@ -523,6 +527,7 @@ function Main() {
         {failures > 0 && <span className="badge danger failures" key={`f${failures}`} title={`${failures} not working`}><Icon name="alert" size={11} />{failures}</span>}
       </span> },
     { id: 'tasks', label: 'Tasks', icon: <NavIcon name="tasks" />, on: view === 'tasks', run: () => openTasks() },
+    { id: 'library', label: 'Library', icon: <Icon name="file" size={16} />, on: view === 'library', run: () => openLibrary() },
     ...tools.map(t => ({ id: t.id, label: t.label, icon: <Icon name={t.icon} size={16} />, on: view === t.id, run: () => go(t.id), hint: shortcut(String(TABS.indexOf(t) + 1)) })),
   ]
   // Over the chat, floating: who you're talking to (their page, on a click) and the chat's sections.
@@ -585,6 +590,7 @@ function Main() {
     { key: 'inbox', label: 'Inbox', sub: needs ? `${needs} waiting for you` : 'All clear', icon: <Icon name="inbox" size={15} />, hint: shortcut('0'), run: () => openInbox() },
     { key: 'projects', label: 'Projects', sub: 'Shared work and team handoffs', icon: <NavIcon name="tasks" size={15} />, run: () => openTasks('projects') },
     { key: 'tasks', label: 'Tasks', sub: 'To-dos, projects and deadlines', icon: <NavIcon name="tasks" size={15} />, run: () => openTasks() },
+    { key: 'library', label: 'Library', sub: 'Files, cards and replies you kept', icon: <Icon name="file" size={15} />, run: () => openLibrary() },
     ...tools.map(t => ({ key: t.id, label: t.label, icon: <Icon name={t.icon} size={15} />,
       sub: t.id === 'routines' ? 'Workflow templates and suggestions' : t.id === 'activity' ? 'Run history and explanations' : undefined,
       hint: shortcut(String(TABS.indexOf(t) + 1)), run: () => go(t.id) })),
@@ -598,6 +604,7 @@ function Main() {
   ]
   // A phone's More: everything that isn't in the tab bar.
   const more: { key: string; label: string; sub?: string; icon: ReactNode; run: () => void }[] = [
+    { key: 'library', label: 'Library', sub: 'From all your bots', icon: <Icon name="file" size={16} />, run: () => openLibrary() },
     ...tools.map(t => ({ key: t.id, label: t.label, sub: `For ${chat.chat_id === LOCAL ? LOCAL_NAME : chatName(chat)}`, icon: <Icon name={t.icon} size={16} />, run: () => go(t.id) })),
     { key: 'bots', label: 'Bots', sub: `${botList.length} ${botList.length === 1 ? 'bot' : 'bots'}`, icon: <NavIcon name="bots" />, run: () => setPhoneList(true) },
     { key: 'new', label: 'New bot', icon: <Icon name="plus" size={16} />, run: () => openBot(0) },
@@ -725,6 +732,7 @@ function Main() {
             {view === 'meetings' && <MeetingsView initialMeeting={Number(focus) || undefined} bots={botList} onSent={talkTo} />}
             {view === 'tasks' && <TasksView key={focus ?? 'all'} bots={botList} chats={list} onSource={taskSource} openChat={openChat} initialProject={focus?.startsWith('project-') ? Number(focus.slice(8)) : undefined}
               initial={focus?.startsWith('project') ? 'projects' : focus === 'following' || focus === 'finished' ? focus : Number(focus) || undefined} />}
+            {view === 'library' && <LibraryView key={focus ?? 'all'} initial={itemOf(focus)} openChat={openChat} chatName={id => chatName(list.find(c => c.chat_id === id) ?? { chat_id: id, title: '', memories: 0, channel: 'local' })} />}
             {view === 'inbox' && <InboxView key={inboxN} focus={focus} loadError={inbox.error} data={inbox.data} troubled={troubled} reload={inbox.reload} chats={list} chatName={chatName} openBot={openBot} openChat={openChat} openSettings={() => go('settings')} />}
             {view === 'more' && (
               <div className="more-page">
