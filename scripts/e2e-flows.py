@@ -362,6 +362,9 @@ one = api("find", {"query": "okapi", "kinds": ["memories"], "limit": 1})
 check("find: one kind, a limit", [g["kind"] for g in one] == ["memories"] and len(one[0]["hits"]) == 1)
 odd = ['"', "OR", "NEAR(", "*", "%", "a", "🎉", "x" * 1000, "'; DROP TABLE messages; --"]
 check("find: any text is only words (no error)", all(isinstance(api("find", {"query": t}), list) for t in odd))
+# Gone again: left there, it would be recalled into later messages of the flows that follow on this server.
+api("forget", {"chatId": 0, "id": okapi})
+check("find: a forgotten memory isn't found", not any(g["kind"] == "memories" for g in api("find", {"query": "okapi"})))
 
 print("ALL PASS" if ok_all else "SOME FAILED")
 raise SystemExit(0 if ok_all else 1)
