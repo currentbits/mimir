@@ -643,33 +643,39 @@ export function ChatView({ chat, message, bots, onTurn, incognito = false, setIn
   // Opened from its button (a keyboard, a screen reader), focus goes back there; a long press leaves it alone (focusing
   // the composer would bring up the keyboard).
   const closeMenu = (from = msgMenu?.from) => { from?.focus(); setMsgMenu(null) }
-  const press = (m: Message, text: string, task: TaskDraft | null) => selecting === m.id ? {} : {
-    onPointerDown: (e: React.PointerEvent) => {
-      // A mouse has the icons; links, buttons and ticks inside a message keep their own press.
-      if (e.pointerType === 'mouse' || (e.target as Element).closest('a, button, input, select, textarea, summary, label')) return
-      const { clientX: x, clientY: y } = e
-      clearTimeout(pressing.current?.t)
-      const t = window.setTimeout(() => {
-        if (!pressing.current || pressing.current.moved) return
-        pressing.current = null
-        // The finger is still down: the click its lift may make mustn't land on the menu that just opened under it.
-        const stop = (ev: Event) => { ev.preventDefault(); ev.stopPropagation() }
-        const off = () => { window.removeEventListener('click', stop, true); window.removeEventListener('pointerdown', off, true) }
-        window.addEventListener('click', stop, true)
-        window.addEventListener('pointerdown', off, true)
-        window.addEventListener('pointerup', () => setTimeout(off, 120), { capture: true, once: true })
-        openMenu(x, y, m, text, task)
-      }, 500)
-      pressing.current = { x, y, t, moved: false }
-    },
-    onPointerMove: (e: React.PointerEvent) => {
+  const press = (m: Message, text: string, task: TaskDraft | null) => {
+    // Held still long enough (our timer, or Android's own long press, whichever is first): the menu opens.
+    const held = () => {
       const p = pressing.current
-      if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10) { p.moved = true; clearTimeout(p.t) }
-    },
-    onPointerUp: () => { clearTimeout(pressing.current?.t); pressing.current = null },
-    onPointerCancel: () => { clearTimeout(pressing.current?.t); pressing.current = null },
-    // Android's own long-press menu (and text selection) would open too: the message's menu stands in for it.
-    onContextMenu: (e: React.MouseEvent) => { if (pressing.current || msgMenu) e.preventDefault() },
+      if (!p || p.moved) return false
+      clearTimeout(p.t)
+      pressing.current = null
+      // The finger is still down: the click its lift may make mustn't land on the menu that just opened under it.
+      const stop = (ev: Event) => { ev.preventDefault(); ev.stopPropagation() }
+      const off = () => { window.removeEventListener('click', stop, true); window.removeEventListener('pointerdown', off, true) }
+      window.addEventListener('click', stop, true)
+      window.addEventListener('pointerdown', off, true)
+      window.addEventListener('pointerup', () => setTimeout(off, 120), { capture: true, once: true })
+      openMenu(p.x, p.y, m, text, task)
+      return true
+    }
+    const drop = () => { clearTimeout(pressing.current?.t); pressing.current = null }
+    return selecting === m.id ? {} : {
+      onPointerDown: (e: React.PointerEvent) => {
+        // A mouse has the icons; links, buttons and ticks inside a message keep their own press.
+        if (e.pointerType === 'mouse' || (e.target as Element).closest('a, button, input, select, textarea, summary, label')) return
+        drop()
+        pressing.current = { x: e.clientX, y: e.clientY, t: window.setTimeout(held, 500), moved: false }
+      },
+      onPointerMove: (e: React.PointerEvent) => {
+        const p = pressing.current
+        if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10) { p.moved = true; clearTimeout(p.t) }
+      },
+      onPointerUp: drop,
+      onPointerCancel: drop,
+      // Android's own long-press menu (and text selection) would open too: the message's menu stands in for it.
+      onContextMenu: (e: React.MouseEvent) => { if (held() || msgMenu) e.preventDefault() },
+    }
   }
   const selectText = (id: number) => {
     setSelecting(id)
