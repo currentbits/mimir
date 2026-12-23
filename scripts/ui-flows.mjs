@@ -30,7 +30,7 @@ const leavePage = async () => { await p.keyboard.press('Escape'); await p.locato
 const say = async text => { const box = p.locator('textarea').first(); await box.fill(text); await box.press('Enter') }
 const until = async (fn, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await p.waitForTimeout(300) } return false }
 const db = `${process.env.MIMIR_HOME || '/tmp/flow-home'}/mimir.db`
-const sql = q => execFileSync('sqlite3', [db, q]).toString().trim()
+const sql = q => execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, q]).toString().trim()
 // Real boxes: the approval cards in the open chat's thread, how many messages (or the composer) any of them overlaps,
 // and whether each comes after the last message.
 const cardBoxes = (pg = p) => pg.evaluate(() => {
@@ -388,6 +388,85 @@ await p.locator('.rail-chat').first().click()
 check('the shared chat still shows it', await until(() => goal.isVisible()))
 sql(`DELETE FROM goals WHERE chat_id=${ada0}`)
 
+// Asking for a change to part of a pinned card: select one item, say what to change, and only that item changes
+// (the fake bot keeps its first line with " (shorter)"); Undo puts it back. Then the same by keyboard alone.
+{
+  const body = '- [ ] passport\n- [ ] charger\n- [ ] socks'
+  sql(`INSERT INTO cards(bot_id, chat_id, title, body, updated_at) VALUES (${ada1}, ${ada0}, 'Packing', '${body.replace(/\n/g, "' || char(10) || '")}', strftime('%s','now'))`)
+  const cardId = sql(`SELECT id FROM cards WHERE title='Packing'`)
+  const cardBody = () => sql(`SELECT body FROM cards WHERE id=${cardId}`)
+  await bot('Search').click(); await p.waitForTimeout(300); await bot('Ada').click()
+  const card = p.locator('.pinned-card', { hasText: 'Packing' })
+  await card.waitFor()
+  // A selection of part of one item, as a mouse or a finger makes it.
+  const selectIn = (pg, text) => pg.evaluate(t => {
+    const li = [...document.querySelectorAll('.pinned-card li')].find(e => e.textContent.includes(t))
+    const node = [...li.querySelectorAll('*'), li].flatMap(e => [...e.childNodes]).find(n => n.nodeType === 3 && n.textContent.includes(t))
+    const r = document.createRange(); r.setStart(node, node.textContent.indexOf(t)); r.setEnd(node, node.textContent.indexOf(t) + 3)
+    getSelection().removeAllRanges(); getSelection().addRange(r)
+    const b = r.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right }
+  }, text)
+  await card.scrollIntoViewIfNeeded()
+  await selectIn(p, 'charger')
+  const ask = card.locator('.cm-float')
+  check('selecting part of a card offers Ask for a change', await until(() => ask.isVisible(), 3000))
+  // Both measured at once (the chat may scroll in between).
+  const [at, sel] = await ask.evaluate(e => [e.getBoundingClientRect().toJSON(), getSelection().getRangeAt(0).getBoundingClientRect().toJSON()])
+  check('the button is under the selection, not over it', at.top >= sel.bottom, JSON.stringify([at, sel]))
+  await ask.click()
+  const box = card.getByRole('group', { name: 'Ask for a change' })
+  check('the box quotes the whole item that will change, marked', await box.locator('.cm-quote').innerText() === '- [ ] charger'
+    && await card.locator('li[data-cm="picked"]').innerText() === 'charger', await box.locator('.cm-quote').innerText())
+  check('the field has focus, and says which bot', await box.getByLabel('What should change?').evaluate(e => e === document.activeElement)
+    && await box.getByRole('button', { name: 'Ask Ada' }).isVisible())
+  await p.keyboard.type('make it SHORTER')
+  await p.keyboard.press('Enter')
+  check('only that part changes', await until(() => cardBody() === body.replace('- [ ] charger', '- [ ] charger (shorter)')), cardBody())
+  check('the new version shows with the part marked, and Undo', await until(async () => (await card.locator('li[data-cm="changed"]').count()) === 1)
+    && await card.getByRole('button', { name: 'Undo' }).isVisible())
+  check('the request reads naturally in the chat', await until(async () => (await main()).includes('About the card “Packing”: “- [ ] charger”')))
+  await card.getByRole('button', { name: 'Undo' }).click()
+  check('Undo brings back the card as it was', await until(() => cardBody() === body), cardBody())
+  await card.getByRole('button', { name: 'Done' }).click()
+  // Its checklist still ticks.
+  await card.locator('li', { hasText: 'socks' }).locator('input[type=checkbox]').click()
+  check('the card still ticks', await until(() => cardBody().includes('- [x] socks')))
+  // Keyboard only: no selection; pick the part from the list, Escape returns focus, Enter sends.
+  await card.locator('.cm-open').focus()
+  await p.keyboard.press('Enter')
+  check('Escape closes the box and gives focus back', await box.isVisible() && (await p.keyboard.press('Escape'), await until(async () => !(await box.isVisible()) && await card.locator('.cm-open').evaluate(e => e === document.activeElement), 2000)))
+  await p.keyboard.press('Enter')
+  await p.keyboard.press('Shift+Tab')
+  check('the part can be picked from a list', await box.getByLabel('Which part').evaluate(e => e === document.activeElement))
+  check('it starts on all of it', await box.locator('.cm-quote').innerText() === body.replace('- [ ] socks', '- [x] socks'))
+  await p.keyboard.press('ArrowDown')
+  check('the picked part is quoted', await box.locator('.cm-quote').innerText() === '- [ ] passport')
+  await box.getByLabel('What should change?').focus()
+  await p.keyboard.type('SHORTER')
+  await p.keyboard.press('Enter')
+  check('by keyboard, only that part changes', await until(() => cardBody() === '- [ ] passport (shorter)\n- [ ] charger\n- [x] socks'), cardBody())
+  await until(() => card.getByRole('button', { name: 'Done' }).isVisible())
+  await card.getByRole('button', { name: 'Done' }).click()
+  // On a phone: the button is a finger's size, below the selection (clear of the system's menu above it), on screen.
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  const ph = await ctx.newPage()
+  ph.on('pageerror', e => errs.push('phone comment: ' + e.message))
+  await ph.addInitScript(() => { localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1') })
+  await ph.goto(`${SERVER}/#bot-${ada1}`)
+  await ph.locator('.pinned-card', { hasText: 'Packing' }).waitFor()
+  await ph.locator('.pinned-card', { hasText: 'Packing' }).scrollIntoViewIfNeeded()
+  await selectIn(ph, 'charger')
+  const pask = ph.locator('.pinned-card .cm-float')
+  await until(() => pask.isVisible(), 3000)
+  const [pb, psel] = await pask.evaluate(e => [e.getBoundingClientRect().toJSON(), getSelection().getRangeAt(0).getBoundingClientRect().toJSON()])
+  check('on a phone the button is 44 px, below the selection and on screen', pb.height >= 44 && pb.top >= psel.bottom + 20 && pb.left >= 0 && pb.right <= 390, JSON.stringify([pb, psel]))
+  await pask.click()
+  check('on a phone the box fits', await ph.locator('.cm-box').evaluate(e => e.scrollWidth <= e.clientWidth && document.documentElement.scrollWidth <= innerWidth))
+  await ph.screenshot({ path: '/tmp/ss/comment-phone.png' })
+  await ctx.close()
+  sql(`DELETE FROM cards WHERE id=${cardId}`)
+}
+
 // On a phone (touch, no hover) the icons beside messages are hidden; a long press on a message opens its menu, a
 // press that moves (a scroll) doesn't, and Save as task leaves Open task in reach.
 {
@@ -462,6 +541,15 @@ await bot('Ada').click()
   check('bringing it back changes the file', await until(async () => !(await body.innerText()).includes('Tickets')) && !fs.readFileSync(file, 'utf8').includes('Tickets'))
   await p.getByTestId('library-undo').click()
   check('and Undo puts it back', await until(async () => (await body.innerText()).includes('Tickets')) && fs.readFileSync(file, 'utf8').includes('Tickets'))
+  // Part of an open file can be asked about here too: only that line changes, its version is kept, and Undo works.
+  await item.locator('.cm-open').click()
+  await item.getByLabel('Which part').selectOption({ label: 'Passport' })
+  const fileBot = item.getByLabel('Which bot'); if (await fileBot.count()) await fileBot.selectOption({ label: 'Ada' })
+  await item.getByLabel('What should change?').fill('SHORTER'); await p.keyboard.press('Enter')
+  check('part of a file changes from the Library, and nothing else', await until(() => fs.readFileSync(file, 'utf8') === '# Lisbon\n- Passport (shorter)\n- Tickets\n', 15000), fs.readFileSync(file, 'utf8'))
+  await item.locator('.cm-note').getByRole('button', { name: 'Undo' }).click()
+  check('Undo there puts the file back', await until(() => fs.readFileSync(file, 'utf8') === '# Lisbon\n- Passport\n- Tickets\n'))
+  await item.locator('.cm-note').getByRole('button', { name: 'Done' }).click()
   // Another item from the list opens in place (the page isn't loaded again), and Back goes to the one before.
   await lib.evaluate(el => { el.dataset.same = '1' })
   await row('Packing').click()
@@ -622,6 +710,33 @@ check('Forget button there', (await forgetBtn.count()) > 0)
 if (await forgetBtn.count()) { await forgetBtn.click(); await p.waitForTimeout(400); if (await p.locator('.ask-box').count()) await p.locator('.ask-box button.btn-primary, .ask-box button.btn-danger-solid').click(); await p.waitForTimeout(800) }
 check('forgotten memory leaves the list', await until(async () => (await p.getByRole('button', { name: /^Forget Dentist$/ }).count()) === 0, 5000))
 
+// Asking for a change to part of a file (in the Library, from Memory's line): the file's bot changes only that part; Undo puts it back.
+await say('write a FILE')
+check('the bot wrote the file', await until(async () => (await api('files', { chat_id: 0 })).some(f => f.path === 'notes/trip.md')))
+{
+  const files = p.getByTestId('library')
+  check('Memory says where its files are', await until(() => p.getByTestId('memory-files-library').isVisible(), 20000))
+  await p.getByTestId('memory-files-library').click()
+  check('the file is listed', await until(() => files.locator('.lib-row', { hasText: 'trip.md' }).isVisible(), 20000))
+  await files.locator('.lib-row', { hasText: 'trip.md' }).click()
+  const li = files.locator('.md li', { hasText: 'passport' })
+  await li.waitFor()
+  await li.evaluate(e => { const n = e.firstChild; const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 4); getSelection().removeAllRanges(); getSelection().addRange(r) })
+  const ask = files.locator('.cm-float')
+  check('selecting part of a file offers Ask for a change', await until(() => ask.isVisible(), 3000))
+  await ask.click()
+  await files.getByLabel('What should change?').fill('make it SHORTER')
+  const who = files.getByLabel('Which bot'); if (await who.count()) await who.selectOption({ label: 'Ada' })
+  await files.getByRole('button', { name: 'Ask Ada' }).click()
+  const text = () => api('file', { chat_id: 0, path: 'notes/trip.md' })
+  check('only that part of the file changes', await until(async () => await text() === '- passport (shorter)\n'), await text())
+  check('the open file shows the new version, marked', await until(async () => (await files.locator('li[data-cm="changed"]').innerText().catch(() => '')) === 'passport (shorter)'))
+  await files.getByRole('button', { name: 'Undo' }).click()
+  check('Undo brings back the file', await until(async () => await text() === '- passport\n'))
+  // Back to Memory, where the chat's other tools are.
+  await p.goBack(); await p.goBack()
+}
+
 // Skills: add one from the library
 // The library loads in seconds on a busy CI runner: wait for it rather than a fixed time.
 await tab('Skills').click()
@@ -699,7 +814,7 @@ for (const t of ['Memory', 'Skills', 'Routines', 'Activity', 'Chat']) {
 // so each exchange shifts which reply sits where. Three more exchanges: no page errors, the window still there.
 const seed = `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250),
   c AS (SELECT chat_id, bot_id FROM messages WHERE content LIKE '%hello Ada%' LIMIT 1)`
-execFileSync('sqlite3', [db, `${seed} INSERT INTO tool_calls(run_id, chat_id, tool, summary, decision, ok, result, ts)
+execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, `${seed} INSERT INTO tool_calls(run_id, chat_id, tool, summary, decision, ok, result, ts)
   SELECT 900000 + i, c.chat_id, CASE i % 4 WHEN 0 THEN 'memory_store' ELSE 'memory_search' END, 'Remember "Seed ' || i || '": x', 'allow', 1, 'stored #1', 0 FROM n, c WHERE i % 2 = 0;
 ${seed} INSERT INTO messages(chat_id, bot_id, role, content, ts, run_id)
   SELECT c.chat_id, c.bot_id, CASE i % 2 WHEN 1 THEN 'user' ELSE 'assistant' END, 'seed ' || i, strftime('%s', 'now'), CASE i % 2 WHEN 0 THEN 900000 + i END FROM n, c;`])
@@ -712,7 +827,7 @@ check('a 250-message chat takes 3 more exchanges', (await shown()).includes('OK:
 // Make the same routine visible to the suggestion, Activity and budget views. Keep its next run
 // well outside this test and give it a known history without spending any provider calls.
 const review = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Check the delivery window', cron: `0 ${(new Date().getHours() + 2) % 24} * * *` })
-execFileSync('sqlite3', [db, `INSERT INTO runs (chat_id, bot_id, trigger, routine_id, provider, status, error, started_at, ended_at, tokens_in)
+execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, `INSERT INTO runs (chat_id, bot_id, trigger, routine_id, provider, status, error, started_at, ended_at, tokens_in)
   SELECT 0, 1, 'routine', ${review.id}, 'fake', 'error', 'Delivery calendar unavailable', max(unixepoch() - n, unixepoch('now', 'localtime', 'start of day', 'utc')), unixepoch(), 400
   FROM (SELECT 300 AS n UNION ALL SELECT 200 UNION ALL SELECT 100)`])
 await p.keyboard.press('Control+k')
@@ -735,7 +850,7 @@ const failedExplanation = p.locator(`[data-testid="run-explanation"][data-run="$
 check('a failed run explains the problem and offers a next step', await failedExplanation.getAttribute('data-kind') === 'failed' && await failedExplanation.getByTestId('run-explanation-next').isVisible())
 check('a routine run is titled with its prompt', await p.locator(`.runrow[data-run="${failedRun.id}"] .run-t b`).innerText() === 'Check the delivery window')
 // Housekeeping (a tidy-up that failed, a chat title) waits behind one toggle that says a run of it failed.
-execFileSync('sqlite3', [db, `INSERT INTO runs (chat_id, bot_id, trigger, provider, status, error, started_at, ended_at) VALUES
+execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, `INSERT INTO runs (chat_id, bot_id, trigger, provider, status, error, started_at, ended_at) VALUES
   (0, 1, 'tidy', 'fake', 'error', 'timed out', unixepoch() - 50, unixepoch() - 40), (0, 1, 'catch_up', 'fake', 'ok', NULL, unixepoch() - 30, unixepoch() - 29)`])
 const chores = byTest('activity-housekeeping'), tidyRow = p.locator('.runrow', { hasText: 'Memory tidy-up' })
 check('housekeeping is hidden behind one toggle that says a run of it failed', await until(async () => /^Show housekeeping \(\d+\)\s*· \d+ failed$/.test(await chores.innerText()) && !await tidyRow.count()))
@@ -745,7 +860,7 @@ await chores.click()
 await leavePage()
 
 // The permission preview checks every recipient without sending and updates when a rule is removed.
-execFileSync('sqlite3', [db, `INSERT INTO settings(key,value) VALUES ('email_accounts','[{"user":"test@example.com","host":"127.0.0.1","port":9,"oauth":"gone"}]')`])
+execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, `INSERT INTO settings(key,value) VALUES ('email_accounts','[{"user":"test@example.com","host":"127.0.0.1","port":9,"oauth":"gone"}]')`])
 await api('target_rules', { rules: [{ kind: 'email', pattern: '!acme.com', action: 'deny' }] })
 await p.getByRole('button', { name: 'Settings', exact: true }).click()
 const settingsSearch = p.getByLabel('Search settings')
@@ -799,7 +914,7 @@ const preview = p.locator('.preview-out')
 check('preview catches the second recipient', await until(async () => (await preview.textContent({ timeout: 500 }).catch(() => ''))?.includes('outside acme.com') && await p.locator('.preview-deny').count() === 1))
 await p.locator('.row').filter({ hasText: 'Emails to anyone outside acme.com' }).getByRole('button', { name: 'Remove', exact: true }).click()
 check('removing a rule refreshes the same preview', await until(async () => await p.locator('.preview-ask').count() === 1))
-execFileSync('sqlite3', [db, "DELETE FROM settings WHERE key='email_accounts'"])
+execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, "DELETE FROM settings WHERE key='email_accounts'"])
 await leavePage()
 await api('delete_routine', { chat_id: 0, id: review.id })
 

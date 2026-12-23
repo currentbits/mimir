@@ -81,6 +81,9 @@ web page stays marked as outside content when a bot reads it again. Like memory,
 chat can't read your private chat's files. (A guest's chat, or a chat API token's, keeps its files under its own
 **Memory → Files**, not in your Library.)
 
+To change part of an open file, select it and **Ask for a change**: only that part changes
+([Changing part of a file or card](bots-and-chats.md#changing-part-of-a-file-or-card)).
+
 **Where the files are.** They're plain files on disk, not in the database (SQLite keeps only which ones count as
 outside content):
 

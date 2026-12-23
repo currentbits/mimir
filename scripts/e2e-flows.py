@@ -153,6 +153,53 @@ cards = api("cards", {"chatId": 0})
 check("card_write: the card is pinned in the chat", [k["title"] for k in cards] == ["Shopping"], (r, cards))
 k = api("card_tick", {"chatId": 0, "id": cards[0]["id"], "line": 1, "text": "- [ ] eggs"})
 check("card_tick: written back as your edit", k["by_you"] and "- [x] eggs" in k["body"], k)
+
+# Asking for a change to part of a card or file: only that part changes, whatever the bot writes; Undo puts it back.
+def fingerprint(t):
+    h = 0x811c9dc5
+    for b in t.encode():
+        h = ((h ^ b) * 0x01000193) & 0xffffffff
+    return f"{len(t.encode())}-{h:08x}"
+
+
+def comment(item, body, part, words, bot=None):
+    start = len(body[:body.index(part)].encode())
+    s = api("comment", {"item": item, "botId": bot, "start": start, "text": part, "version": fingerprint(body), "words": words})
+    for _ in range(120):
+        if s["state"] not in ("working", "asking"):
+            return s
+        time.sleep(0.5)
+        s = api("comment_status", {"id": s["id"]})
+    return s
+
+
+card = {"kind": "card", "chat": 0, "id": k["id"]}
+before = k["body"]
+s = comment(card, before, "- [ ] oat milk", "rewrite EVERYTHING")
+after = api("cards", {"chatId": 0})[0]["body"]
+check("comment: a bot rewriting the whole card writes nothing", s["state"] == "unchanged" and after == before, (s, after))
+check("comment: the bot was told why", any("outside the part" in c for (c,) in q("SELECT content FROM messages WHERE role='assistant' ORDER BY id DESC LIMIT 1")))
+said = q("SELECT content FROM messages WHERE role='user' ORDER BY id DESC LIMIT 1")[0][0]
+check("comment: the request is in the chat, quoting the part", said.startswith("<about_part>") and "- [ ] oat milk" in said and said.endswith("rewrite EVERYTHING"), said)
+check("comment: what was asked is their words alone", q("SELECT asked FROM runs WHERE id=?", s["run_id"]) == [("rewrite EVERYTHING",)], q("SELECT asked FROM runs WHERE id=?", s["run_id"]))
+s = comment(card, before, "- [ ] oat milk", "make it SHORTER")
+after = api("cards", {"chatId": 0})[0]["body"]
+check("comment: only the part changed, the tick kept", s["state"] == "changed" and after == before.replace("- [ ] oat milk", "- [ ] oat milk (shorter)") and s["lines"] == [0, 0], (s, after))
+try:
+    api("comment", {"item": card, "start": 0, "text": "- [ ] oat milk", "version": fingerprint(before), "words": "again"})
+    stale = "accepted"
+except urllib.error.HTTPError as e:
+    stale = e.read().decode()
+check("comment: a selection from before the change is refused", "It changed; look again" in stale, stale)
+u = api("comment_undo", {"id": s["id"]})
+check("comment: undo brings back the card as it was", u["state"] == "undone" and api("cards", {"chatId": 0})[0]["body"] == before)
+trip = api("file", {"chatId": 0, "path": "notes/trip.md"})
+f = {"kind": "file", "ws": 0, "path": "notes/trip.md"}
+check("comment: the file's bots are offered", {"Ada", "Search"} <= {b["name"] for b in api("comment_bots", {"item": f})}, api("comment_bots", {"item": f}))
+s = comment(f, trip, trip.strip(), "SHORTER please", bot=1)
+check("comment: a file's part changes", s["state"] == "changed" and api("file", {"chatId": 0, "path": "notes/trip.md"}) == trip.replace("- passport", "- passport (shorter)"), s)
+api("comment_undo", {"id": s["id"]})
+check("comment: and is undone", api("file", {"chatId": 0, "path": "notes/trip.md"}) == trip)
 rt = api("add_routine", {"chatId": 0, "botId": 1, "cron": "0 9 * * *", "prompt": "list bills due"})
 api("set_delivery", {"chatId": 0, "id": rt["id"], "delivery": "card"})
 before = len(api("messages", {"chatId": 0, "botId": 1}))

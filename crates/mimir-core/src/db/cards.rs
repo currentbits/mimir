@@ -54,7 +54,7 @@ pub(super) fn migrate_library(c: &Connection) -> Result<()> {
 }
 
 /// A card's title and body, trimmed, or why not: never HTML (the app shows text, checklists, tables and links).
-fn card_check<'a>(title: &'a str, body: &'a str) -> Result<(&'a str, &'a str)> {
+pub(crate) fn card_check<'a>(title: &'a str, body: &'a str) -> Result<(&'a str, &'a str)> {
     let (title, body) = (title.trim(), body.trim());
     if title.is_empty() || title.chars().count() > 80 {
         bail!("a card needs a title of up to 80 characters");
@@ -99,7 +99,7 @@ fn ticked(line: &str) -> bool {
 
 /// The bot's new body, with the items you ticked ticked again (it may have written them out fresh, unticked).
 /// Returns the body and the ticks still on it (an item the bot took out is forgotten).
-fn keep_ticks(body: &str, ticks: &[String]) -> (String, Vec<String>) {
+pub(crate) fn keep_ticks(body: &str, ticks: &[String]) -> (String, Vec<String>) {
     let mut kept = vec![];
     let lines: Vec<String> = body
         .lines()
@@ -190,7 +190,7 @@ pub fn card_changes(prev: &str, body: &str) -> Vec<String> {
 }
 
 /// Keep a card's text as its newest earlier version, and only the last CARD_VERSIONS.
-fn keep_card_version(c: &Connection, id: i64, body: &str, tainted: bool, at: i64) -> Result<i64> {
+pub(crate) fn keep_card_version(c: &Connection, id: i64, body: &str, tainted: bool, at: i64) -> Result<i64> {
     c.execute("INSERT INTO card_versions(card_id, body, tainted, at) VALUES (?1,?2,?3,?4)", params![id, body, tainted, at])?;
     let v = c.last_insert_rowid();
     c.execute(

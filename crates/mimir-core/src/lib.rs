@@ -98,6 +98,7 @@ pub mod usage_stats;
 pub mod vault;
 pub mod watch;
 pub mod caldav;
+pub mod comment;
 pub mod calendar;
 pub mod calendar_cloud;
 pub mod email;
@@ -314,6 +315,10 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
             ctx.db.goal_claim_run(run, ctx.chat_id, routine_id, parent)?;
         }
         let mut ctx = ctx.clone().with_run(Some(run));
+        // A comment on part of a file or card: from now on its rule holds for this run (comment.rs).
+        if let Some(c) = ctx.comment {
+            comment::bind(&ctx.db, c, run)?;
+        }
         // Replies to a person stream into a live draft the UI can show as it's written.
         // Not guest mode's: its reply goes elsewhere, and what you write in your private chat meanwhile mustn't steer it.
         ctx.stream = matches!(trigger, Trigger::Message(_)) && !ctx.db.is_guest_mode(ctx.conv);
@@ -577,11 +582,11 @@ fn replying(whose: &str, text: &str, quoted: &str) -> String {
     format!("<replying_to_{whose}_message>{q}</replying_to_{whose}_message>\n{text}")
 }
 
-/// What the person wrote, without the message they replied to.
+/// What the person wrote, without the message they replied to or the part of a file or card they commented on.
 pub(crate) fn own_part(text: &str) -> &str {
-    ["your", "their"]
+    ["replying_to_your_message", "replying_to_their_message", "about_part"]
         .iter()
-        .find_map(|w| text.strip_prefix(&format!("<replying_to_{w}_message>"))?.split_once(&format!("</replying_to_{w}_message>\n")).map(|(_, rest)| rest))
+        .find_map(|t| text.strip_prefix(&format!("<{t}>"))?.split_once(&format!("</{t}>\n")).map(|(_, rest)| rest))
         .unwrap_or(text)
 }
 

@@ -157,6 +157,9 @@ function Said({ text }: { text: string }) {
   // A reply to one of the bot's messages (Telegram's swipe-to-reply): the quote above what they wrote.
   const re = text.match(/^<replying_to_your_message>([\s\S]*?)<\/replying_to_your_message>\n/)
   if (re) return <><span className="msg-quote">{re[1]}</span><Said text={text.slice(re[0].length)} /></>
+  // A comment on part of a file or card (comment.rs): what it's about, the part, then what you asked.
+  const about = text.match(/^<about_part>\n\[About this part of (.+?), which the person selected[^\n]*\n(?:<document name="[^"\n]*">\n)?([\s\S]*?)\n(?:<\/document>\n)?\[Change only this part[^\n]*\n<\/about_part>\n/)
+  if (about) return <><span className="msg-quote">About {about[1]}: “{about[2].length > 300 ? about[2].slice(0, 300) + '…' : about[2]}”</span>{text.slice(about[0].length)}</>
   const doc = text.match(/^([\s\S]*?)\n\n\[Attached: (.+?)(?:\. Its text follows|, a scanned document:)/)
   if (!doc) return <>{text}</>
   return <>{doc[1] !== '(I sent you a file.)' && <>{doc[1]}<br /></>}<span className="msg-file"><Icon name="file" size={13} />{doc[2]}</span></>

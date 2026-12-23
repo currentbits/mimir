@@ -335,6 +335,10 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
         }
         return crate::ext::call(ctx, name, args).await;
     }
+    // A comment's run changes the item it's about only within the selected part.
+    if let Some(done) = crate::comment::exec(ctx, name, args)? {
+        return Ok(done);
+    }
     let scope = ctx.scope();
     Ok(match name {
         "memory_store" => {

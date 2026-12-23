@@ -9,6 +9,7 @@ import { Markdown } from '../markdown'
 import { useLoad } from '../shared'
 import { ask, Empty, Icon, tell } from '../ui'
 import { diffLines, folded, said } from '../diff.core'
+import { Commentable } from './comment'
 import './library.css'
 
 type Section = 'file' | 'card' | 'kept' | 'sent'
@@ -62,7 +63,7 @@ export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, o
   /** Open an item (its itemKey) or go back to the list (undefined): the app keeps it for Back. */
   onFocus: (key?: string) => void
 }) {
-  const shelf = useLoad(() => invoke<{ items: ShelfItem[]; can_open: boolean }>('shelf'), [], 30000)
+  const shelf = useLoad(() => invoke<{ items: ShelfItem[]; can_open: boolean }>('shelf'), [], 10000)
   const [filter, setFilter] = useState<Filter>('all')
   const [bot, setBot] = useState('')
   const [query, setQuery] = useState('')
@@ -192,9 +193,10 @@ function Viewer({ item, from, canOpen, onClose, onChanged, onGone, openChat }: {
   }
   const where = item.item.kind === 'file' ? item.item.ws : null
 
-  // The item's text, rendered in this one place.
+  // The item's text, rendered in this one place: a file or card (not one that was only sent) can be asked about in part.
+  const text = o?.text == null ? null : isMarkdown(item) ? <Markdown text={o.text} onTick={card ? tick : undefined} /> : <pre className="lib-text">{o.text}</pre>
   const rendered = !o ? null
-    : o.text != null ? (isMarkdown(item) ? <Markdown text={o.text} onTick={card ? tick : undefined} /> : <pre className="lib-text">{o.text}</pre>)
+    : o.text != null ? (item.item.kind === 'sent' ? text : <Commentable item={item.item} text={o.text} onChanged={() => { void load.reload(); onChanged() }}>{text}</Commentable>)
     : IMAGE.test(item.name) ? <img className="lib-image" src={`data:image/${imageType(item.name)};base64,${o.data}`} alt={base(item.name)} />
     : <p className="hint">This file can’t be shown here. <button type="button" className="linkish" onClick={() => download(o)}>Download it</button> to open it.</p>
 

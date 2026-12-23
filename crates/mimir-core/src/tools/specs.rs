@@ -159,11 +159,13 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
         (
             "file_write",
             "Write a text file in this chat's workspace: mode create (new file), replace (the old version is kept) or \
-             append. For things too long for a memory: running notes, a to-do list, a draft, research findings.",
+             append. For things too long for a memory: running notes, a to-do list, a draft, research findings. Mode part \
+             only when the person selected part of this file and asked for a change: content is then the new text of that \
+             part alone, and the rest stays as it is.",
             json!({"type":"object","properties":{
                 "path":{"type":"string","description":"relative, like notes/trip.md"},
                 "content":{"type":"string"},
-                "mode":{"type":"string","enum":["create","replace","append"]}
+                "mode":{"type":"string","enum":["create","replace","append","part"]}
             },"required":["path","content","mode"]}),
         ),
         (
@@ -295,7 +297,7 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
              again. Markdown only: text, checklists (- [ ] item / - [x] item), tables and links; never HTML. Up to 6,000 \
              characters. For a tracker, keep each row's first cell (or \"- label: value\" label) the same from one version to \
              the next: the app shows what changed by it.",
-            json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"reset_ticks":{"type":"boolean","description":"only when the person asked to clear their ticks"}},"required":["title","body"]}),
+            json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"reset_ticks":{"type":"boolean","description":"only when the person asked to clear their ticks"},"part":{"type":"boolean","description":"only when the person selected part of this card and asked for a change: body is then the new text of that part alone, and the rest stays as it is"}},"required":["title","body"]}),
         ),
         (
             "routine_update",

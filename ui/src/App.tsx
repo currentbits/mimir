@@ -106,8 +106,8 @@ const TABS: { id: Tab; label: string; icon: string; hint: string }[] = [
 ]
 
 /** A link into the app: #today, #inbox, #tasks, #library, #projects, #following (in Tasks), #approval-<id> and #run-<id> (that
- *  card in the inbox), #computer, #signin (the sign-in form), #bot-<id> (that bot's chat). */
-type Link = { view: View; focus?: string } | { signin: true } | { bot: number } | null
+ *  card in the inbox), #computer, #signin (the sign-in form), #bot-<id> (that bot's chat), #chat-<id> (a chat). */
+type Link = { view: View; focus?: string } | { signin: true } | { bot: number } | { chat: number } | null
 const linkOf = (h: string): Link => {
   if (h === '#computer') return { view: 'computer' }
   if (h === '#today') return { view: 'today' }
@@ -120,7 +120,8 @@ const linkOf = (h: string): Link => {
   if (card) return { view: 'inbox', focus: `${card[1]}-${card[2]}` }
   if (h === '#signin') return { signin: true }
   const bot = /^#bot-(\d+)$/.exec(h)
-  return bot ? { bot: Number(bot[1]) } : null
+  const chat = /^#chat-(-?\d+)$/.exec(h)
+  return bot ? { bot: Number(bot[1]) } : chat ? { chat: Number(chat[1]) } : null
 }
 
 /** Where you are, for Back: what's open, which chat, who you talk to there, and the tool open beside it. */
@@ -279,6 +280,7 @@ function Main() {
       if (!l) return
       if ('signin' in l) setSignIn(true)
       else if ('bot' in l) { setChatBot(l.bot); setChatId(LOCAL); setIncognito(false); setViaBot(true); go('chat') }
+      else if ('chat' in l) openChat(l.chat, 'chat')
       else if (l.view === 'inbox') openInbox(l.focus)
       else if (l.view === 'tasks') openTasks(l.focus === 'projects' || l.focus === 'following' ? l.focus : undefined)
       else go(l.view)
