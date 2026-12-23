@@ -60,12 +60,56 @@
 /* Today: a page of its own in the main area, like the chat. Today lays out what's inside. */
 .today-page { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 
-/* The chat under Today and the sheets: kept, not shown. */
+/* The chat under Today and the pages, and Today under the pages: kept as they were (draft, scroll), not shown. */
 .chat-host { display: contents; }
 .chat-host.covered {
   display: flex; flex-direction: column; position: absolute; inset: 0;
   visibility: hidden; pointer-events: none; overflow: hidden;
 }
+.today-page.covered { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+
+/* The chat's tools beside it: the chat makes room, nothing covers it. Approvals stay over the chat's middle. */
+.main.has-panel { flex-direction: row; --panel-w: 440px; }
+.main.has-panel > .chat-host > .page { min-width: 0; }
+.main.has-panel > .approvals { left: calc((100% - var(--panel-w)) / 2); width: min(620px, calc(100% - var(--panel-w) - 32px)); }
+.side-panel {
+  width: var(--panel-w, 440px); flex: none; min-height: 0; display: flex; flex-direction: column; outline: none;
+  border-left: 1px solid var(--line); background: var(--bg); container: panel / inline-size;
+  animation: panel-in 320ms var(--spring) both;
+}
+@keyframes panel-in { from { opacity: 0; transform: translateX(14px); } }
+.side-panel-top { height: 58px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 16px; }
+.side-panel-top .segmented { flex: 1; min-width: 0; }
+.side-panel-top .segmented button { flex: 1; justify-content: center; padding: 0 4px; }
+.side-panel-close {
+  width: 32px; height: 32px; flex: none; display: grid; place-items: center; padding: 0;
+  border: 0; border-radius: 99px; background: var(--hover); color: var(--text-2); transition: background-color 120ms ease, color 120ms ease;
+}
+.side-panel-close:hover { background: var(--selected); color: var(--text); }
+.side-panel-scroll { flex: 1; min-height: 0; overflow: auto; }
+.side-panel .col { max-width: none; padding: 8px 22px 40px; }
+.side-panel .savebar { margin: 0 -22px -40px; padding: 12px 22px; }
+.side-panel .page-head { flex-wrap: wrap; gap: 10px 16px; margin-bottom: 20px; }
+.side-panel .page-head .display { font-size: 22px; }
+.side-panel .page-head .head-action { margin-left: 0; }
+/* No room for both (the window was narrowed with it open): it takes the chat's place until closed. */
+.main.panel-over .side-panel { width: auto; flex: 1; border-left: 0; }
+.main.panel-over .side-panel .col { max-width: 760px; margin: 0 auto; }
+
+/* At the panel's width the four tools lay out as on a phone: a run is its title, its tokens and the arrow. */
+@container panel (max-width: 560px) {
+  .side-panel-top .segmented .icon { display: none; }
+  .runrow { grid-template-columns: 16px minmax(0, 1fr) auto 14px; gap: 10px; }
+  .runhead, .runrow > .run-bot, .runrow > .num:nth-child(5), .runrow > .num:nth-child(6) { display: none; }
+  .side-panel code { white-space: normal; overflow-wrap: anywhere; }
+  .routine { grid-template-columns: 26px 1fr; }
+  .routine-actions { grid-column: 2; margin: 4px 0 0 -2px; }
+  .presets, .stats, .tool-grid { grid-template-columns: 1fr; }
+  .tool-grid .row:nth-child(odd) { border-right: 0; }
+}
+
+/* A page's back button: on a phone, for pages the tab bar doesn't have. */
+.place-back { display: none; }
 
 /* A phone's More. */
 .more-list { display: grid; gap: 2px; }
@@ -75,6 +119,20 @@
 
 @media (max-width: 760px) {
   .app.shell, .app.shell.rail-collapsed { grid-template-columns: 1fr; }
+  /* A page from More, or a bot's page: back at the top left, under the status bar. */
+  .place-bar:has(.place-back) { display: flex; align-items: center; height: auto; padding: env(safe-area-inset-top) 8px 0; }
+  .place-back {
+    display: grid; place-items: center; width: 44px; height: 44px; flex: none; padding: 0; border: 0; border-radius: 99px;
+    background: none; color: var(--text-2); transform: scaleX(-1);
+  }
+  .place-back:active { background: var(--hover); }
+  .place-bar:has(.place-back) + .place-scroll .col { padding-top: 10px; }
+  /* Frame controls a thumb can hit: 44 px. */
+  .rail-top .rail-tool { width: 44px; height: 44px; }
+  .chat-top .phone-back, .chat-top .chat-tool { width: 44px; height: 44px; }
+  .chat-top .chat-pill { height: 44px; }
+  .place-nav .segmented button, .side-panel-top .segmented button { min-height: 44px; }
+  .side-panel-close { width: 44px; height: 44px; }
   /* The tab bar has the places; the Chats screen is bots and chats. */
   .app.shell .rail-nav, .app.shell .rail-resize, .app.shell .rail-fold, .app.shell .rail-foot .settings-item { display: none; }
   /* Folding is for the desktop: on a phone the sidebar is a full screen. */

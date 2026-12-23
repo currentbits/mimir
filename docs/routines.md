@@ -390,7 +390,7 @@ routine's "come through right away if" rule (above).
 
 ## Needs you
 
-Open **Inbox → Needs you** to see decisions, problems and suggestions. Live requests appear in order of
+Open **Inbox** to see decisions, problems and suggestions. Live requests appear in order of
 expiry before requests a routine left for later. The sections collect approvals, runs that didn't work (in plain words, with a
 fix button: "Couldn't reach the AI. Is it running?" → *Check the AI account*), bots that can't connect (a rejected
 token, an AI account that's signed out; the bot's chat says so too, with a way to its settings), approvals nobody
@@ -400,13 +400,14 @@ A suggestion appears when you've allowed the same plain ask five times in 30 day
 sets that tool (or that tool on that site) to Allow for every bot, after saying so; it still asks after outside
 content. **Keep asking** dismisses it. For one bot or one task instead, use *Allow for…* on its next card.
 
-**Following and Finished.** Two more tabs at the top of Inbox answer "what changed while I was away?" across every
-bot, without opening each chat (the sidebar counts decisions and problems separately):
+**Following.** The **Following** tab in Tasks answers "what changed while I was away?" across every bot, without
+opening each chat. It lists, one under the other:
 
-- **Following:** every goal still on, with its bot, who it's waiting on ("Waiting on you", "Ready for your review",
-  "Checks again tomorrow at 9:00"), the last thing done for it and when; and every quiet check and watch, with what
-  it found last time ("No change"), when it looks next, and Pause / Resume.
-- **Finished:** goals finished in the last two weeks, with what each was closed on.
+- **Goals:** every goal still on, with its bot, who it's waiting on ("Waiting on you", "Ready for your review",
+  "Checks again tomorrow at 9:00"), the last thing done for it and when.
+- **Watching:** every quiet check and watch, with what it found last time ("No change"), when it looks next, and
+  Pause / Resume.
+- **Finished lately:** goals finished in the last two weeks, with what each was closed on.
 
 **Timeline** on a goal (here, or the clock on its pinned card) lists what was done for it, oldest first: when it was
 set, each follow-up and handed-over task, each email sent or file saved (from the run log), each ask and your answer,

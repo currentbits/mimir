@@ -156,49 +156,90 @@ export function Group({ title, note, children, action }: { title?: ReactNode; no
   )
 }
 
-/** An empty state: an icon by name, or anything else (a bot's face) in its place. */
-/** A view over the chat (Settings, Memory, a bot's page…): the chat dims behind it; Escape, × or a click beside it closes it. */
-/** `nav`: tabs between related sheets (the chat's sections), above the title; `page` resets the scroll when it changes. */
-export function Sheet({ label, onClose, wide, lead, nav, page, children }: {
-  label: string; onClose: () => void; wide?: boolean; lead?: ReactNode; nav?: ReactNode; page?: string; children: ReactNode
-}) {
-  const panel = useRef<HTMLElement>(null)
-  const [opener] = useState(() => document.activeElement)
+/** Escape leaves a page or closes the side panel, unless a dialog or menu on top takes it, or a box with text in it
+ *  clears first. `skip`: a place that keeps Escape for itself (the chat's search box). */
+function useEscape(onClose: () => void, skip?: string) {
   const close = useRef(onClose)
   close.current = onClose
   useEffect(() => {
-    // Focus moves in, unless something inside asked for it (Settings' search box).
-    if (!panel.current?.contains(document.activeElement)) panel.current?.focus({ preventScroll: true })
     const key = (e: KeyboardEvent) => {
-      // A dialog or menu on top takes its own Escape; a box with text in it clears first.
-      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.ask-backdrop, .ctx-menu, .palette')) return
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.ask-backdrop, .confirm-box, .ctx-menu, .palette')) return
       const t = e.target
       if ((t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) && t.value) return
+      if (skip && t instanceof Element && t.closest(skip)) return
       close.current()
     }
     window.addEventListener('keydown', key)
-    return () => {
-      window.removeEventListener('keydown', key)
-      if (document.activeElement === document.body && opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+    return () => window.removeEventListener('keydown', key)
+  }, [skip])
+}
+
+/** Focus goes to the heading of what just opened (or the box itself), unless something inside asked for it (Settings'
+ *  search box); when it closes with focus lost, back to what opened it. */
+function useFocusIn(box: React.RefObject<HTMLElement | null>) {
+  const [opener] = useState(() => document.activeElement)
+  useEffect(() => {
+    const el = box.current
+    if (el && !el.contains(document.activeElement)) {
+      const h = el.querySelector<HTMLElement>('h1')
+      if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }) } else el.focus({ preventScroll: true })
     }
-  }, [opener])
+    return () => {
+      const gone = document.activeElement === document.body || !document.activeElement?.isConnected
+      if (gone && opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+    }
+  }, [box, opener])
+}
+
+/** A page in the main area (Settings, Tasks, a bot's page…) in place of the chat or Today, which stay as they were,
+ *  hidden. Escape leaves it for where you were. `onBack`: a back button at the top left on a phone, for pages the tab
+ *  bar doesn't have. `nav`: tabs between related pages (the chat's sections); `page` resets the scroll when it changes.
+ *  The strip at its top is the window's title bar in the macOS app: it drags the window. */
+export function Page({ label, onClose, onBack, wide, lead, nav, page, children }: {
+  label: string; onClose: () => void; onBack?: () => void; wide?: boolean; lead?: ReactNode; nav?: ReactNode; page?: string; children: ReactNode
+}) {
+  const box = useRef<HTMLElement>(null)
+  useEscape(onClose)
+  useFocusIn(box)
   useLayoutEffect(() => {
-    const scroll = panel.current?.querySelector('.sheet-scroll')
+    const scroll = box.current?.querySelector('.place-scroll')
     if (scroll) scroll.scrollTop = 0
   }, [page])
   return (
-    <div className="sheet-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <section ref={panel} tabIndex={-1} className={'sheet' + (wide ? ' wide' : '')} role="dialog" aria-label={label}>
-        <button type="button" className="sheet-close" onClick={onClose} aria-label={`Close ${label}`} title="Close  esc"><Icon name="x" size={15} /></button>
-        <div className="sheet-scroll"><div className="col">
-          {nav && <div className="sheet-nav">{nav}{lead && <span className="hint">{lead}</span>}</div>}
-          {children}
-        </div></div>
-      </section>
-    </div>
+    <section ref={box} tabIndex={-1} className={'place' + (wide ? ' wide' : '')} aria-label={label}>
+      <div className="place-bar" data-tauri-drag-region>
+        {onBack && <button type="button" className="place-back" onClick={onBack} aria-label="Back"><Icon name="chevron" size={20} /></button>}
+      </div>
+      <div className="place-scroll"><div className="col">
+        {nav && <div className="place-nav">{nav}{lead && <span className="hint">{lead}</span>}</div>}
+        {children}
+      </div></div>
+    </section>
   )
 }
 
+/** The chat's own tools (Memory, Skills…) beside it: their tabs, a close button, then the view. The chat stays usable
+ *  next to it; Escape (unless it's for the chat's search box) or × closes it. */
+export function SidePanel({ label, nav, page, onClose, children }: { label: string; nav: ReactNode; page?: string; onClose: () => void; children: ReactNode }) {
+  const box = useRef<HTMLElement>(null)
+  useEscape(onClose, '.chat-search')
+  useFocusIn(box)
+  useLayoutEffect(() => {
+    const scroll = box.current?.querySelector('.side-panel-scroll')
+    if (scroll) scroll.scrollTop = 0
+  }, [page])
+  return (
+    <aside ref={box} tabIndex={-1} className="side-panel" aria-label={label}>
+      <div className="side-panel-top" data-tauri-drag-region>
+        {nav}
+        <button type="button" className="side-panel-close" onClick={onClose} aria-label={`Close ${label}`} title="Close  esc"><Icon name="x" size={15} /></button>
+      </div>
+      <div className="side-panel-scroll"><div className="col">{children}</div></div>
+    </aside>
+  )
+}
+
+/** An empty state: an icon by name, or anything else (a bot's face) in its place. */
 export function Empty({ icon, title, children, actions }: { icon: string | ReactNode; title: ReactNode; children?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="empty">

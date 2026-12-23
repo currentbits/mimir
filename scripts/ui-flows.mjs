@@ -22,10 +22,11 @@ let failed = 0
 const check = (name, ok, detail = '') => { if (!ok) failed++; console.log((ok ? 'PASS ' : 'FAIL ') + name + (!ok && detail ? `  [${detail}]` : '')) }
 const main = () => p.locator('.main').innerText()
 const bot = name => p.locator('.rail-item', { hasText: name }).filter({ hasNot: p.locator('text=Built-in chat') }).first()
-// The chat's sections open as sheets over it from the icons at its top right (or, with one open, its tabs); back to the
-// chat is the sheet's ×.
-const tab = name => name === 'Chat' ? p.locator('.sheet-close')
-  : p.locator(`.sheet [role=tab]:text-is("${name}"), .main:not(:has(.sheet)) .chat-tool[aria-label="${name}"]`)
+// The chat's sections open beside it from the icons at its top right (or, with one open, its tabs); back to the chat
+// is the panel's ×. Opened from elsewhere they're a page in the chat's place, which Escape leaves.
+const tab = name => name === 'Chat' ? p.locator('.side-panel-close')
+  : p.locator(`.side-panel [role=tab]:text-is("${name}"), .place [role=tab]:text-is("${name}"), .main:not(:has(.place, .side-panel)) .chat-tool[aria-label="${name}"]`)
+const leavePage = async () => { await p.keyboard.press('Escape'); await p.locator('.place').waitFor({ state: 'hidden' }) }
 const say = async text => { const box = p.locator('textarea').first(); await box.fill(text); await box.press('Enter') }
 const until = async (fn, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await p.waitForTimeout(300) } return false }
 
@@ -161,12 +162,13 @@ check('private memory is excluded by default', await byTest('project-shared-obje
 check('the team view fits a narrow phone', await byTest('projects').evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth))
 await byTest('project-ask-send').click()
 check('the project keeps its member’s answer', await until(() => byTest('project-conversation').getByText('OK: Suggest a comparison').isVisible()))
-await byTest('tasks-following').click()
-const selectedTab = () => p.locator('.sheet [role=tab][aria-selected=true]')
-check('Tasks still opens Following', await until(async () => await selectedTab().textContent() === 'Following'))
-await selectedTab().press('ArrowRight')
-check('arrow keys select and focus the next tab', await p.locator('.sheet [role=tab][aria-selected=true]:focus').innerText() === 'Finished')
-check('the phone navigation follows the Inbox tab', await p.locator('.tab-inbox').getAttribute('aria-current') === 'page')
+await byTest('tasks-tab-following').click()
+const selectedTab = () => p.locator('.place [role=tab][aria-selected=true]')
+check('Tasks opens Following', await until(async () => await selectedTab().textContent() === 'Following'))
+check('Following shows in Tasks', await until(() => byTest('tasks').getByTestId('following').isVisible()))
+await selectedTab().press('ArrowLeft')
+check('arrow keys select and focus the next tab', (await p.locator('.place [role=tab][aria-selected=true]:focus').innerText()).startsWith('Projects'))
+check('the phone navigation follows the Tasks tab', await p.locator('.tab-tasks').getAttribute('aria-current') === 'page')
 await p.locator('.tab-more').click()
 check('More gives phone users settings', await p.locator('.more-list').getByText('Settings', { exact: true }).isVisible())
 await p.locator('.tab-today').click()
@@ -200,17 +202,27 @@ check('a result opens the matching Activity detail', await until(() => p.locator
 const explanation = p.locator(`[data-testid="run-explanation"][data-run="${recapId}"]`)
 check('Activity explains the reply and its trigger', await explanation.getAttribute('data-kind') === 'success' && await explanation.getByTestId('run-explanation-why').isVisible())
 await p.keyboard.press('Escape')
-await p.locator('.sheet').waitFor({ state: 'hidden' })
+await p.locator('.place').waitFor({ state: 'hidden' })
 await p.keyboard.press('Control+1')
 check('opening a result from Today preserves a bot chat draft', await p.locator('.composer textarea').inputValue() === 'Still writing')
 await p.locator('.composer textarea').fill('')
 await p.evaluate(() => { location.hash = '#tasks' })
-await p.getByRole('dialog', { name: 'Tasks' }).waitFor()
+const tasksPage = p.getByRole('region', { name: 'Tasks' })
+await tasksPage.waitFor()
+// A page takes the chat's place: not a dialog, nothing laid over it, the chat underneath kept but out of reach.
+check('a page is not a dialog and nothing covers it', await p.locator('[role=dialog], [aria-modal]').count() === 0 && await tasksPage.evaluate(el => {
+  const r = el.getBoundingClientRect()
+  return [[0.5, 0.5], [0.1, 0.9], [0.9, 0.1]].every(([x, y]) => el.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)))
+}) && await p.locator('.chat-host[inert]').count() === 1)
 await p.goBack()
 check('Back from a deep link returns to the composer', await until(() => p.locator('.composer textarea').isVisible()))
 await p.locator('.nav-today').click()
 await p.goBack()
 check('Back still works after a deep link', await until(() => p.locator('.composer textarea').isVisible()))
+await p.evaluate(() => { location.hash = '#following' })
+check('#following opens Tasks at Following', await until(async () => await p.getByRole('region', { name: 'Tasks' }).locator('[role=tab][aria-selected=true]').textContent().catch(() => '') === 'Following')
+  && await p.locator('.nav-tasks').getAttribute('aria-current') === 'page')
+await p.goBack()
 await bot('Search').click(); await p.waitForTimeout(800)
 check("Search's thread doesn't show Ada's", !(await main()).includes('OK: hello Ada'))
 await say('check the title')
@@ -259,6 +271,14 @@ await say('set a ROUTINE')
 await until(async () => (await main()).includes('DONE routine_create'))
 await tab('Routines').click(); await p.waitForTimeout(1000)
 check('routine listed', await until(async () => (await p.locator('.routine').count()) === 1))
+// The chat's tools open beside it: the chat makes room and stays usable.
+const sideBySide = await p.evaluate(() => {
+  const panel = document.querySelector('.side-panel')?.getBoundingClientRect(), chat = document.querySelector('.composer')?.getBoundingClientRect()
+  return !!panel && !!chat && chat.right <= panel.left && !document.querySelector('.chat-host[inert]')
+})
+check('the panel sits beside the chat without covering it', sideBySide)
+await say('beside the panel')
+check('the composer still works with the panel open', await until(async () => (await main()).includes('OK: beside the panel')))
 const sw = p.locator('.routine [role=switch], .routine input[type=checkbox]').first()
 await sw.click(); await p.waitForTimeout(800)
 check('pause shows Paused', (await p.locator('.routine').innerText()).includes('Paused'))
@@ -323,10 +343,10 @@ await api('delete_routine', { chat_id: reminder.chat_id, id: reminder.id })
 await p.getByRole('button', { name: 'New routine' }).click()
 await form.locator('textarea').fill('Prepare for external meetings')
 await chooseWhen('calendar')
-check('one Routines heading', await p.locator('.sheet h1').count() === 1)
+check('one Routines heading', await p.locator('.side-panel h1').count() === 1)
 await p.setViewportSize({ width: 320, height: 800 })
-await p.locator('.sheet-scroll').evaluate(el => { el.scrollTop = 0 })
-const closeBox = await p.locator('.sheet-close').boundingBox()
+await p.locator('.side-panel-scroll').evaluate(el => { el.scrollTop = 0 })
+const closeBox = await p.locator('.side-panel-close').boundingBox()
 const activityBox = await tab('Activity').boundingBox()
 check('phone tabs clear the close button', activityBox.x + activityBox.width <= closeBox.x)
 check('calendar controls fit on a phone', await form.evaluate(el => el.scrollWidth <= el.clientWidth))
@@ -342,7 +362,8 @@ await form.getByRole('button', { name: 'Cancel' }).click()
 await api('delete_routine', { chat_id: meeting.chat_id, id: meeting.id })
 
 // Memory: remember by chat, then forget and erase from the Memory tab
-await tab('Chat').click(); await p.waitForTimeout(500)
+await p.goBack()
+check('Back closes the panel', await until(async () => await p.locator('.side-panel').count() === 0 && await p.locator('.composer textarea').isVisible()))
 await say('REMEMBER my dentist')
 await until(async () => (await main()).includes('DONE memory_store'))
 await tab('Memory').click(); await p.waitForTimeout(1000)
@@ -374,6 +395,7 @@ check('skill added', await until(async () => (await main()).match(/Morning brief
 // Activity has the runs
 await tab('Activity').click(); await p.waitForTimeout(1200)
 check('activity lists runs', await until(async () => (await p.locator('.run').count()) > 3))
+await tab('Chat').click()
 
 // Delete the new bot from its page
 await p.locator('.rail-item', { hasText: 'Scout' }).first().click({ button: 'right' }); await p.waitForTimeout(300)
@@ -411,14 +433,14 @@ await bot('Ada').click(); await p.waitForTimeout(500)
 
 // Bot settings: Ada's page, then Search's: Search's own name and role
 await settings('Ada')
-const nameOf = () => p.locator('.sheet input').first().inputValue()
+const nameOf = () => p.locator('.place input').first().inputValue()
 check("Ada's page shows Ada", (await nameOf()) === 'Ada', await nameOf())
 await settings('Search')
 check("Search's page shows Search", (await nameOf()) === 'Search', await nameOf())
-check("Search's page shows its role", (await main()).includes('SEO research') || (await p.locator('.sheet textarea').first().inputValue()).includes('SEO research'))
+check("Search's page shows its role", (await main()).includes('SEO research') || (await p.locator('.place textarea').first().inputValue()).includes('SEO research'))
 // Rename from the page
-await p.locator('.sheet input').first().fill('Searcher')
-const save = p.locator('.sheet').getByRole('button', { name: /^Save/ }).first()
+await p.locator('.place input').first().fill('Searcher')
+const save = p.locator('.place').getByRole('button', { name: /^Save/ }).first()
 check('bot page has a Save button', (await save.count()) > 0)
 if (await save.count()) { await save.click(); await p.waitForTimeout(1200) }
 check('rename shows in the sidebar', await until(async () => (await p.locator('.rail-item', { hasText: 'Searcher' }).count()) > 0))
@@ -474,7 +496,7 @@ const failedRun = (await api('runs', { chat_id: 0 })).find(r => r.routine_id ===
 await p.locator(`.runrow[data-run="${failedRun.id}"]`).click()
 const failedExplanation = p.locator(`[data-testid="run-explanation"][data-run="${failedRun.id}"]`)
 check('a failed run explains the problem and offers a next step', await failedExplanation.getAttribute('data-kind') === 'failed' && await failedExplanation.getByTestId('run-explanation-next').isVisible())
-await tab('Chat').click()
+await leavePage()
 
 // The permission preview checks every recipient without sending and updates when a rule is removed.
 execFileSync('sqlite3', [db, `INSERT INTO settings(key,value) VALUES ('email_accounts','[{"user":"test@example.com","host":"127.0.0.1","port":9,"oauth":"gone"}]')`])
@@ -532,7 +554,7 @@ check('preview catches the second recipient', await until(async () => (await pre
 await p.locator('.row').filter({ hasText: 'Emails to anyone outside acme.com' }).getByRole('button', { name: 'Remove', exact: true }).click()
 check('removing a rule refreshes the same preview', await until(async () => await p.locator('.preview-ask').count() === 1))
 execFileSync('sqlite3', [db, "DELETE FROM settings WHERE key='email_accounts'"])
-await p.locator('.sheet-close').click()
+await leavePage()
 await api('delete_routine', { chat_id: 0, id: review.id })
 
 // Answering several cards at once (#364): Allow covers only plain asks, each listed whole with the action before any
@@ -559,6 +581,8 @@ const decision = await askOnToday.getAttribute('data-key')
 await askOnToday.click()
 check('Today focuses exactly the approval it showed', await until(() => p.locator(`#inbox-${decision}:focus`).isVisible()))
 check('the Inbox has a decision count', await p.locator('.inbox-item .decisions').isVisible())
+check('Inbox is only Needs you, without tabs', await p.getByRole('region', { name: 'Inbox' }).locator('[role=tablist]').count() === 0
+  && await p.getByRole('region', { name: 'Inbox' }).locator('h1').innerText() === 'Needs you')
 await p.locator('.inbox-item').click()
 // Inbox can poll between the separate seed inserts. "Allow 2…" appears before all five other cards arrive.
 await p.locator(`#inbox-approval-${cards.guarded}`).waitFor()

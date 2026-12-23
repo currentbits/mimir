@@ -3,10 +3,9 @@ import { createPortal } from 'react-dom'
 import { invoke } from '../api'
 import { ago, ahead, fullTime, IDLE } from '../format'
 import { Markdown, openLink } from '../markdown'
-import { ask, tell, Avatar, Empty, Icon, Row, Segmented } from '../ui'
+import { ask, tell, Avatar, Empty, Icon, Row } from '../ui'
 import { RUN_TITLE } from './activity'
 import { closeGoal } from './cards'
-import { FollowingView } from './following'
 import { goalTask, ownChat, SaveTask, titleOf } from './capture'
 import { toolLabel } from './settings'
 import { Bots, INCOGNITO } from '../shared'
@@ -439,7 +438,6 @@ export function failure(error: string | null, status?: Run['status'], delivered?
 }
 
 type TierId = 'decide' | 'problems' | 'later'
-type InboxTab = 'needs' | 'following' | 'finished'
 
 /** A count with what it counts said to a screen reader, not only the number. */
 function Count({ n, of }: { n: number; of: [string, string] }) {
@@ -470,11 +468,8 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 const capital = (s: string) => s ? s[0].toUpperCase() + s.slice(1) : s
 const reduceMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
-/** Which tab a deep link opens, and the item in Needs you it points at (approval-<id>, run-<id>), if any. */
-function parseFocus(f?: string): { tab: InboxTab; item: string | null } {
-  if (f === 'following' || f === 'finished') return { tab: f, item: null }
-  return { tab: 'needs', item: f && /^(approval|run|mail)-\d+$/.test(f) ? f : null }
-}
+/** The item in Needs you a deep link points at (approval-<id>, run-<id>, mail-<id>), if any. */
+const itemOf = (f?: string) => f && /^(approval|run|mail)-\d+$/.test(f) ? f : null
 
 /** How long a deep-linked item may take to arrive (the inbox polls) before it's said to be gone. */
 const FIND_FOR_MS = 5000
@@ -489,20 +484,18 @@ function staleWords(item: string, expired: boolean): string {
 }
 
 /** Needs you, ordered by what's most urgent: decisions (approvals, goals, replies), then what stopped working, then
- *  suggestions that can wait. `focus` opens a tab (needs, following, finished) or scrolls to and focuses one
- *  item: approval-<id> or run-<id> (a failed run). A new value opens it again. */
-export function InboxView({ data, troubled, reload, chats, chatName, openBot, openChat, openSettings, focus, onTab, loadError }: {
+ *  suggestions that can wait. `focus` scrolls to and focuses one item: approval-<id> or run-<id> (a failed run). A new
+ *  value opens it again. What bots are working on is in Tasks → Following. */
+export function InboxView({ data, troubled, reload, chats, chatName, openBot, openChat, openSettings, focus, loadError }: {
   data: Inbox | null; troubled: { id: number; text: string }[]; reload: () => unknown; chats: Chat[]; chatName: (c: Chat) => string; openBot: (id: number) => void; openChat: (chat: number, view: Tab) => void; openSettings: () => void
-  focus?: string; onTab: (tab: InboxTab) => void; loadError: string | null
+  focus?: string; loadError: string | null
 }) {
   const botOf = useContext(Bots)
   const { err, leaving, decide } = useDecide(reload)
   const gone = useLeave()
   const where = (id: number) => { const c = chats.find(x => x.chat_id === id); return id === INCOGNITO ? 'Incognito chat' : c ? chatName(c) : `chat ${id}` }
   const dismiss = (kind: 'run' | 'approval' | 'mail', id: number) => gone.leave(id, () => invoke('inbox_dismiss', { kind, id }).then(reload, e => { reload(); return tell(`Couldn't dismiss it: ${e}`) }))
-  // Needs you is what's waiting on you (the sidebar counts only that); Following and Finished are what every bot is
-  // on, and what it finished, for coming back after a while.
-  const { tab, item } = parseFocus(focus)
+  const item = itemOf(focus)
   const [target, setTarget] = useState<string | null>(null)
   const [stale, setStale] = useState<string | null>(null)
   // Recheck the DOM on each inbox refresh, but never move focus back after the item was found.
@@ -541,17 +534,11 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
 
   const counts = inboxCounts(data, troubled.length)
   const total = counts.decide + counts.problems + counts.later
-  const lead = { needs: 'Decisions first, then anything that stopped working, then suggestions that can wait.', following: 'Every goal and watch your bots are on: who is waiting, what changed, what happens next.', finished: 'What your bots finished in the last two weeks, and what it was closed on.' }[tab]
   const head = (
-    <div className="page-head"><div><h1 className="display">{tab === 'needs' ? 'Needs you' : tab === 'following' ? 'Following' : 'Finished'}</h1>
-      <p className="lead">{lead}</p></div>
-      <Segmented size="sm" label="Show" value={tab} onChange={t => { if (t !== tab) { onTab(t); setStale(null) } }} options={[
-        { id: 'needs', label: total ? <>Needs you <span className="inbox-seg-count" aria-hidden="true">{total}</span><span className="inbox-sr">, {total} waiting</span></> : 'Needs you' },
-        { id: 'following', label: 'Following' }, { id: 'finished', label: 'Finished' },
-      ]} />
+    <div className="page-head"><div><h1 className="display">Needs you</h1>
+      <p className="lead">Decisions first, then anything that stopped working, then suggestions that can wait.</p></div>
     </div>
   )
-  if (tab !== 'needs') return <div className="inbox">{head}<FollowingView tab={tab} openChat={openChat} /></div>
   if (!data && loadError) return <div className="inbox">{head}<p role="alert" className="error">{loadError} <button className="btn btn-sm" onClick={reload}>Retry</button></p></div>
   if (!data) return <div className="inbox">{head}<LoadingRows label="Loading what needs you" /></div>
   const notice = stale && (
@@ -563,7 +550,7 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
   )
   if (!total) return (
     <div className="inbox">{head}{notice}
-      <Empty icon="check" title="All clear">Nothing needs you right now. Approvals, runs that didn't work, bots that can't connect, memory suggestions and memories to confirm show up here. What your bots are working on is under Following.</Empty>
+      <Empty icon="check" title="All clear">Nothing needs you right now. Approvals, runs that didn't work, bots that can't connect, memory suggestions and memories to confirm show up here.</Empty>
     </div>
   )
 

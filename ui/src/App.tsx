@@ -2,7 +2,7 @@ import { Component, type ReactNode, useEffect, useLayoutEffect, useRef, useState
 import { inDesktop, invoke, localInvoke, probe, remoteServer, saveDownload, setWebToken, shortcut, webToken } from './api'
 import { moodOf, type Mood } from './face'
 import { ahead, setLooks } from './format'
-import { ask, AskHost, tell, Avatar, Icon, Segmented, Sheet } from './ui'
+import { ask, AskHost, tell, Avatar, Icon, Page, Segmented, SidePanel } from './ui'
 import { CHANNEL, useLoad, LOCAL, HOUSEHOLD, Bots, online, presenceOf } from './shared'
 import type { Tab, Status, Busy, Bot, Chat, Inbox, ComputerStatus, Pause } from './types'
 import { LoadingRows } from './foundation'
@@ -27,6 +27,12 @@ import { useBackStack, useStored } from './navigation'
 import './navigation.css'
 
 type View = Tab | 'tasks' | 'today' | 'settings' | 'bot' | 'inbox' | 'computer' | 'meetings' | 'more'
+/** The chat's own tools, which open beside it. */
+type Tool = Exclude<Tab, 'chat'>
+
+/** The main area's width below which the chat's tools open as a page instead of beside the chat: the chat keeps 460 px
+ *  (the desktop app's first window, 1180 px wide, has room). */
+const PANEL_ROOM = 900
 
 /** The built-in chat: on this computer, or the web chat of a self-hosted server. */
 const LOCAL_NAME = inDesktop && !remoteServer() ? 'This computer' : 'Web chat'
@@ -97,8 +103,8 @@ const TABS: { id: Tab; label: string; icon: string; hint: string }[] = [
   { id: 'routines', label: 'Routines', icon: 'clock', hint: `Routines  ${shortcut('4')}` }, { id: 'activity', label: 'Activity', icon: 'activity', hint: `Activity  ${shortcut('5')}` },
 ]
 
-/** A link into the app: #today, #inbox, #tasks, #projects, #following, #approval-<id> and #run-<id> (that card in the
- *  inbox), #computer, #signin (the sign-in form), #bot-<id> (that bot's chat). */
+/** A link into the app: #today, #inbox, #tasks, #projects, #following (in Tasks), #approval-<id> and #run-<id> (that
+ *  card in the inbox), #computer, #signin (the sign-in form), #bot-<id> (that bot's chat). */
 type Link = { view: View; focus?: string } | { signin: true } | { bot: number } | null
 const linkOf = (h: string): Link => {
   if (h === '#computer') return { view: 'computer' }
@@ -106,7 +112,7 @@ const linkOf = (h: string): Link => {
   if (h === '#inbox') return { view: 'inbox' }
   if (h === '#tasks') return { view: 'tasks' }
   if (h === '#projects') return { view: 'tasks', focus: 'projects' }
-  if (h === '#following') return { view: 'inbox', focus: 'following' }
+  if (h === '#following') return { view: 'tasks', focus: 'following' }
   const card = /^#(approval|run)-(\d+)$/.exec(h)
   if (card) return { view: 'inbox', focus: `${card[1]}-${card[2]}` }
   if (h === '#signin') return { signin: true }
@@ -114,15 +120,15 @@ const linkOf = (h: string): Link => {
   return bot ? { bot: Number(bot[1]) } : null
 }
 
-/** Where you are, for Back: what's open, which chat, who you talk to there. */
+/** Where you are, for Back: what's open, which chat, who you talk to there, and the tool open beside it. */
 type Jump = { tab: Tab; ref: number; n: number; ts?: number }
 type Spot = {
   view: View; base: 'chat' | 'today'; chatId: number; chatBot: number | null; viaBot: boolean; botId: number
-  focus?: string; phoneList: boolean; sheetChatId?: number; jump: Jump | null
+  focus?: string; phoneList: boolean; pageChatId?: number; panel: Tool | null; jump: Jump | null
 }
 const spotKey = (s: Spot) => JSON.stringify([
   s.view, s.base, s.chatId, s.viaBot ? s.chatBot : null, s.viaBot, s.view === 'bot' ? s.botId : 0,
-  s.view === 'inbox' || s.view === 'tasks' || s.view === 'meetings' ? s.focus ?? '' : '', s.phoneList, s.sheetChatId, s.jump?.ref,
+  s.view === 'inbox' || s.view === 'tasks' || s.view === 'meetings' ? s.focus ?? '' : '', s.phoneList, s.pageChatId, s.panel, s.jump?.ref,
 ])
 
 type Pins = { bots: number[]; chats: number[] }
@@ -159,15 +165,17 @@ function Main() {
   // sign-in form: #signin. A task a bot did in its own chat for another bot links to that bot's chat: #bot-<id>.
   // Anything else opens on Today.
   const [view, setView] = useState<View>(() => { const l = linkOf(location.hash); return l && 'view' in l ? l.view : l && 'bot' in l ? 'chat' : 'today' })
-  // A task, project list, meeting, or what the inbox opens on: a card ('approval-<id>', 'run-<id>') or a tab ('needs', 'following', 'finished').
+  // A task, project list, Following (or its finished goals), meeting, or the inbox card to show ('approval-<id>', 'run-<id>').
   const [focus, setFocus] = useState<string | undefined>(() => { const l = linkOf(location.hash); return l && 'view' in l ? l.focus : undefined })
   // Each explicit "open the inbox" starts it afresh, even on the same card.
   const [inboxN, setInboxN] = useState(0)
   // A run or routine to show when a section opens (from Today or the inbox), once.
   const [jump, setJump] = useState<Jump | null>(null)
   // Opening a different chat’s run or routine must leave the current conversation and its draft intact.
-  const [sheetChatId, setSheetChatId] = useState<number>()
-  // The page under the sheets: Today or the chat. A sheet closes back to it.
+  const [pageChatId, setPageChatId] = useState<number>()
+  // The chat's tool open beside it (Memory, Skills…); it stays with the chat as you switch bot or chat.
+  const [panel, setPanel] = useState<Tool | null>(null)
+  // The page under the others: Today or the chat. A page closes back to it.
   const [base, setBase] = useState<'today' | 'chat'>(() => view === 'chat' ? 'chat' : 'today')
   const surface = view === 'today' || view === 'chat' ? view : base
   const [signIn, setSignIn] = useState(false)
@@ -176,17 +184,21 @@ function Main() {
   // A bot's right-click menu, a chat's, or pause choices (for one bot, or all of them: id null).
   const [menu, setMenu] = useState<{ x: number; y: number; id: number | null; pick?: boolean; chat?: number } | null>(null)
 
-  const go = (v: View, sheetId?: number) => {
+  const go = (v: View, pageId?: number) => {
     setPhoneList(false)
     setView(v)
     setFocus(undefined)
     setJump(null)
-    setSheetChatId(sheetId)
+    setPageChatId(pageId)
     if (v === 'today' || v === 'chat') setBase(v)
   }
-  const openInbox = (f?: string) => { go('inbox'); setFocus(f); setInboxN(n => n + 1) }
+  const openTasks = (target?: number | 'projects' | 'following' | 'finished') => { go('tasks'); setFocus(target?.toString()) }
+  // Following and Finished are in Tasks: older links and buttons that ask the inbox for them land there.
+  const openInbox = (f?: string) => {
+    if (f === 'following' || f === 'finished') return openTasks(f)
+    go('inbox'); setFocus(f); setInboxN(n => n + 1)
+  }
 
-  const openTasks = (target?: number | 'projects') => { go('tasks'); setFocus(target?.toString()) }
   const taskSource = (source: TaskSource) => {
     const chat = source.chat_id ?? LOCAL
     switch (source.kind) {
@@ -206,12 +218,12 @@ function Main() {
       case 'email': openInbox('mail-' + source.key); break
       case 'memory': openChat(chat, 'memory'); break
       case 'routine': openChat(chat, 'routines', Number(source.key)); break
-      case 'goal': openInbox('following'); break
+      case 'goal': openTasks('following'); break
     }
   }
 
   // Back: the browser's, a phone's back gesture, a mouse's back button, ⌘[, or the sidebar's arrow.
-  const spot: Spot = { view, base, chatId, chatBot, viaBot, botId, focus, phoneList, sheetChatId, jump }
+  const spot: Spot = { view, base, chatId, chatBot, viaBot, botId, focus, phoneList, pageChatId, panel, jump }
   const nav = useBackStack(spot, spotKey, s => {
     setView(s.view)
     setBase(s.base)
@@ -221,17 +233,40 @@ function Main() {
     setBotId(s.botId)
     setFocus(s.focus)
     setPhoneList(s.phoneList)
-    setSheetChatId(s.sheetChatId)
+    setPageChatId(s.pageChatId)
+    setPanel(s.panel)
     if (s.view === 'inbox') setInboxN(n => n + 1)
     setJump(s.jump)
     setMenu(null)
-  }, (prev, next) => prev.view === 'bot' && next.view === 'bot' && prev.botId === 0)
-  // A sheet closes back to the page it opened over: as Back when that's the step before, so Back doesn't reopen it.
-  const closeSheet = () => {
+  // A new bot's page becoming that bot's, and moving between the side panel's tabs, refine where you are: one Back
+  // closes the panel.
+  }, (prev, next) => (prev.view === 'bot' && next.view === 'bot' && prev.botId === 0)
+    || (!!prev.panel && !!next.panel && spotKey({ ...prev, panel: next.panel }) === spotKey(next)))
+  // A page closes back to the one it opened from: as Back when that's the step before, so Back doesn't reopen it.
+  const closePage = () => {
     const p = nav.previous()
-    if (p && spotKey(p) === spotKey({ ...spot, view: base, phoneList: false, sheetChatId: undefined, jump: null })) nav.back()
+    if (p && spotKey(p) === spotKey({ ...spot, view: base, phoneList: false, pageChatId: undefined, jump: null })) nav.back()
     else go(base)
   }
+  // A phone's back button on a page the tab bar doesn't have (from More, a bot's page): where you came from.
+  const pageBack = () => nav.canBack ? nav.back() : go(base)
+  const closePanel = () => {
+    const p = nav.previous()
+    if (p && spotKey(p) === spotKey({ ...spot, panel: null })) nav.back()
+    else setPanel(null)
+  }
+  // Whether the main area has room for the chat and a tool beside it (not on a phone, nor in a narrow window).
+  const mainRef = useRef<HTMLElement>(null)
+  const [narrow, setNarrow] = useState(false)
+  useLayoutEffect(() => {
+    const el = mainRef.current
+    if (!el) return
+    const measure = () => setNarrow(el.clientWidth < PANEL_ROOM)
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
 
   useEffect(() => {
     const follow = () => {
@@ -240,7 +275,7 @@ function Main() {
       if ('signin' in l) setSignIn(true)
       else if ('bot' in l) { setChatBot(l.bot); setChatId(LOCAL); setIncognito(false); setViaBot(true); go('chat') }
       else if (l.view === 'inbox') openInbox(l.focus)
-      else if (l.view === 'tasks') openTasks(l.focus === 'projects' ? 'projects' : undefined)
+      else if (l.view === 'tasks') openTasks(l.focus === 'projects' || l.focus === 'following' ? l.focus : undefined)
       else go(l.view)
       nav.mark(location.pathname + location.search)
     }
@@ -332,24 +367,25 @@ function Main() {
     return u.length ? (u.includes(0) ? 0 : Math.max(...u)) : undefined
   }
   const setPause = (botId: number | null, on: boolean, until = 0) => { setMenu(null); invoke('pause', { botId, on, until }).then(pauses.reload, e => tell(String(e))) }
-  const sheetOpen = view !== 'today' && view !== 'chat'
+  const pageOpen = view !== 'today' && view !== 'chat'
   const phoneTab = phoneList || view === 'chat' ? 'chats' : view === 'today' ? 'today' : view === 'tasks' ? 'tasks' : view === 'inbox' ? 'inbox' : 'more'
   // A bot pointing at a setting ("Settings → Email") opens Settings searched for it.
   const [find, setFind] = useState('')
   useEffect(() => { if (view !== 'settings') setFind('') }, [view])
   const openSettings = (q: string) => { setFind(q); go('settings') }
 
-  // ⌘F: on the Settings page it searches settings; anywhere else, memory.
+  // ⌘F: on the Settings page it searches settings; in a chat, the chat; anywhere else, memory.
   const findIt = () => {
-    // What's in front: Settings' own search box, or the chat's (it opens from its button) when no sheet covers it;
-    // anything else, Memory's.
-    const sheet = !!document.querySelector('.sheet')
-    const box = document.querySelector<HTMLInputElement>(sheet ? '.sheet .settings-search input' : '.chat-host:not([hidden]) .chat-search input')
+    // What's in front: a page (Settings' own search box), the side panel's search when you're in it, or the chat's (it
+    // opens from its button) when the chat shows; anything else, Memory's.
+    const page = !!document.querySelector('.place')
+    const inPanel = document.activeElement?.closest('.side-panel')?.querySelector<HTMLInputElement>('.search input')
+    const box = inPanel ?? document.querySelector<HTMLInputElement>(page ? '.place .settings-search input' : '.chat-host:not([inert]) .chat-search input')
     if (box) { box.focus(); box.select(); return }
-    const open = !sheet && document.querySelector<HTMLButtonElement>('.chat-host:not([hidden]) .chat-search-toggle')
+    const open = !page && document.querySelector<HTMLButtonElement>('.chat-host:not([inert]) .chat-search-toggle')
     if (open) { open.click(); return }
     go('memory')
-    setTimeout(() => document.querySelector<HTMLInputElement>('.sheet .search input')?.focus(), 50)
+    setTimeout(() => document.querySelector<HTMLInputElement>('.place .search input')?.focus(), 50)
   }
   // ⌘K: jump to a bot, a chat or a place.
   const [palette, setPalette] = useState(false)
@@ -396,7 +432,7 @@ function Main() {
   const ch = CHANNEL[chat.chat_id === LOCAL ? 'local' : chat.channel] ?? CHANNEL.local
 
   const current = chatBot ?? botList[0]?.id ?? 1
-  // A bot's row is lit while you chat with it, or while its page is open over the chat (or over Today).
+  // A bot's row is lit while you chat with it, or while its page is open.
   const botOn = (id: number) => view === 'bot' ? botId === id : surface === 'chat' && botChat && current === id
   // A row's menu: right-click, the menu key or Shift+F10 (from the keyboard there's no pointer: it opens by the row).
   const rowMenu = (open: (at: { x: number; y: number }) => void) => ({
@@ -454,14 +490,25 @@ function Main() {
   const otherChats = list.filter(c => !pins.chats.includes(c.chat_id))
 
   const inboxOn = view === 'inbox'
-  const SHEETS: Partial<Record<View, string>> = { settings: 'Settings', tasks: 'Tasks', inbox: 'Inbox', computer: 'Computer', meetings: 'Meetings', memory: 'Memory', skills: 'Skills', routines: 'Routines', activity: 'Activity', more: 'More' }
-  const sheetLabel = view === 'bot' ? (botId === 0 ? 'New bot' : botOf(botId).name) : SHEETS[view]
+  const PAGES: Partial<Record<View, string>> = { settings: 'Settings', tasks: 'Tasks', inbox: 'Inbox', computer: 'Computer', meetings: 'Meetings', memory: 'Memory', skills: 'Skills', routines: 'Routines', activity: 'Activity', more: 'More' }
+  const pageLabel = view === 'bot' ? (botId === 0 ? 'New bot' : botOf(botId).name) : PAGES[view]
   const talking = botOf(current)
-  const tools = TABS.filter(t => t.id !== 'chat')
+  const tools = TABS.filter((t): t is typeof t & { id: Tool } => t.id !== 'chat')
   const section = tools.some(t => t.id === view)
-  const sectionId = sheetChatId ?? chat.chat_id
+  const sectionId = pageChatId ?? chat.chat_id
   const sectionChat = list.find(c => c.chat_id === sectionId)
   const sectionName = sectionChat ? chatName(sectionChat) : `Chat ${sectionId}`
+  // The chat's tool beside it: in a chat you can type in (the household is memories only). Too narrow for both, it
+  // takes the chat's place until closed.
+  const panelShown = view === 'chat' && !!panel && !household
+  const chatHidden = surface !== 'chat' || pageOpen || (panelShown && narrow)
+  // One of the chat's tools, for a chat: beside it, or as a page (with the run or routine to show, if any).
+  const sectionOf = (v: Tool, id: number, j?: Jump | null) => <>
+    {v === 'memory' && <MemoryView key={id} chatId={id} onChange={chats.reload} />}
+    {v === 'skills' && <SkillsView key={id} chatId={id} />}
+    {v === 'routines' && <RoutinesView key={`routines-${id}-${j?.tab === 'routines' ? j.n : 0}`} chatId={id} bots={botList} initialRoutine={j?.tab === 'routines' ? j.ref : undefined} />}
+    {v === 'activity' && <ActivityView key={`activity-${id}-${j?.tab === 'activity' ? j.n : 0}`} chatId={id} initialRun={j?.tab === 'activity' ? j.ref : undefined} />}
+  </>
   const inboxLabel = ['Inbox', decisions && `${decisions} waiting for you`, failures && `${failures} problems`, later && `${later} suggestions`].filter(Boolean).join(', ')
   // The places at the top of the sidebar (a tab bar on a phone).
   const places: { id: string; label: string; icon: ReactNode; on: boolean; run: () => void; hint?: string; aria?: string; extra?: ReactNode; cls?: string }[] = [
@@ -512,9 +559,10 @@ function Main() {
             <Icon name="home" size={13} /> {chat.family ? 'Family group' : 'Make family group'}
           </button>
         )}
+        {/* Beside the chat when there's room for both; as a page otherwise (a phone, a narrow window). */}
         {tools.map(t => (
-          <button key={t.id} type="button" className={'chat-tool' + (view === t.id ? ' on' : '')} aria-label={t.label} aria-pressed={view === t.id} title={t.hint}
-            onClick={() => view === t.id ? closeSheet() : go(t.id)}><Icon name={t.icon} size={16} /></button>
+          <button key={t.id} type="button" className={'chat-tool' + (panel === t.id ? ' on' : '')} aria-label={t.label} aria-pressed={panel === t.id} title={t.hint}
+            onClick={() => panel === t.id ? closePanel() : narrow ? go(t.id) : setPanel(t.id)}><Icon name={t.icon} size={16} /></button>
         ))}
       </div>
     </>
@@ -556,8 +604,8 @@ function Main() {
   ]
   const phoneTabs: { id: typeof phoneTab; label: string; icon: ReactNode; run: () => void }[] = [
     { id: 'today', label: 'Today', icon: <NavIcon name="today" size={20} />, run: () => go('today') },
-    // The sidebar's screen; a sheet that was open closes, so a chat picked there shows.
-    { id: 'chats', label: 'Chats', icon: <Icon name="chat" size={20} />, run: () => { if (sheetOpen) go(base); setPhoneList(true) } },
+    // The sidebar's screen; a page that was open closes, so a chat picked there shows.
+    { id: 'chats', label: 'Chats', icon: <Icon name="chat" size={20} />, run: () => { if (pageOpen) go(base); setPhoneList(true) } },
     { id: 'inbox', label: 'Inbox', icon: <Icon name="inbox" size={20} />, run: () => openInbox() },
     { id: 'tasks', label: 'Tasks', icon: <NavIcon name="tasks" size={20} />, run: () => openTasks() },
     { id: 'more', label: 'More', icon: <Icon name="more" size={20} />, run: () => go('more') },
@@ -626,20 +674,20 @@ function Main() {
         <RailResizer width={railWidth} setWidth={setRailWidth} collapsed={collapsed} setCollapsed={setCollapsed} />
       </aside>
 
-      <main className="main">
-        {view !== 'inbox' && surface === 'chat' && <Approvals list={approvals} chats={list} chatName={chatName} onDecided={inbox.reload} onOpen={() => openInbox()} />}
+      <main ref={mainRef} className={'main' + (panelShown ? narrow ? ' panel-over' : ' has-panel' : '')}>
+        {!chatHidden && <Approvals list={approvals} chats={list} chatName={chatName} onDecided={inbox.reload} onOpen={() => openInbox()} />}
         {signIn && <SignInForm onClose={() => { setSignIn(false); inbox.reload() }} />}
 
         {surface === 'today' && (
-          <div className="page today-page" key="today" inert={sheetOpen}>
+          <div className={'page today-page' + (pageOpen ? ' covered' : '')} key="today" inert={pageOpen}>
             {!bots.data && bots.error ? <p role="alert" className="error">{bots.error} <button className="btn btn-sm" onClick={bots.reload}>Retry</button></p>
               : !bots.data ? <LoadingRows label="Loading your bots" />
-              : <TodayView openTasks={openTasks} active={!sheetOpen} inbox={inbox.data} troubled={troubled} bots={botList} inboxError={inbox.error} retryInbox={inbox.reload} chatName={chatName} openBot={openBot} openChat={openChat} openInbox={openInbox} talkTo={talkTo} />}
+              : <TodayView openTasks={openTasks} active={!pageOpen} inbox={inbox.data} troubled={troubled} bots={botList} inboxError={inbox.error} retryInbox={inbox.reload} chatName={chatName} openBot={openBot} openChat={openChat} openInbox={openInbox} talkTo={talkTo} />}
           </div>
         )}
 
-        {/* The chat stays as it was (draft, scroll, incognito) under Today and the sheets. */}
-        <div className={'chat-host' + (surface === 'today' ? ' covered' : '')} inert={surface !== 'chat' || sheetOpen}>
+        {/* The chat stays as it was (draft, scroll, incognito, a reply being written) under Today and the pages. */}
+        <div className={'chat-host' + (chatHidden ? ' covered' : '')} inert={chatHidden}>
           {household ? (
             // The household is memories only: nobody chats there.
             <div className="page" key={`household-${chat.chat_id}`}>
@@ -652,21 +700,27 @@ function Main() {
           )}
         </div>
 
-        {sheetLabel && (
-          // Keyed: each view starts at the top.
-          // The chat's sections share one sheet, with tabs to move between them.
-          <Sheet key={`${section ? 'section' : view}-${sectionId}-${botId}`} page={view} label={sheetLabel} onClose={closeSheet} wide={view === 'tasks' || view === 'settings' || view === 'computer'}
-            nav={section && sectionChat?.channel !== 'household' ? <Segmented label="Sections" value={view as Tab} onChange={v => go(v, sheetChatId)} options={tools} /> : undefined}
+        {panelShown && panel && (
+          // Follows the chat: switching bot or chat shows the same tool for the new one.
+          <SidePanel label={TABS.find(t => t.id === panel)!.label} page={`${panel}-${chat.chat_id}`} onClose={closePanel}
+            nav={<Segmented size="sm" label="Tools for this chat" value={panel} onChange={setPanel} options={tools} />}>
+            {sectionOf(panel, chat.chat_id)}
+          </SidePanel>
+        )}
+
+        {pageLabel && (
+          // Keyed: each view starts at the top. The chat's sections share one page, with tabs to move between them.
+          <Page key={`${section ? 'section' : view}-${sectionId}-${botId}`} page={view} label={pageLabel} onClose={closePage} wide={view === 'tasks' || view === 'settings' || view === 'computer'}
+            onBack={view === 'inbox' || view === 'tasks' || view === 'more' ? undefined : pageBack}
+            nav={section && sectionChat?.channel !== 'household' ? <Segmented label="Sections" value={view as Tab} onChange={v => go(v, pageChatId)} options={tools} /> : undefined}
             lead={sectionId === LOCAL ? `${LOCAL_NAME}: shared by all your bots` : sectionName}>
-            {view === 'memory' && <MemoryView key={sectionId} chatId={sectionId} onChange={chats.reload} />}
-            {view === 'skills' && <SkillsView chatId={sectionId} />}
-            {view === 'routines' && <RoutinesView key={`routines-${jump?.tab === 'routines' ? jump.n : 0}`} chatId={sectionId} bots={botList} initialRoutine={jump?.tab === 'routines' ? jump.ref : undefined} />}
-            {view === 'activity' && <ActivityView key={`activity-${jump?.tab === 'activity' ? jump.n : 0}`} chatId={sectionId} initialRun={jump?.tab === 'activity' ? jump.ref : undefined} />}
+            {section && sectionOf(view as Tool, sectionId, jump)}
             {view === 'settings' && <SettingsView onComputer={computer.reload} find={find} />}
             {view === 'computer' && <ComputerView bots={botList} chats={list} chatName={chatName} />}
             {view === 'meetings' && <MeetingsView initialMeeting={Number(focus) || undefined} bots={botList} onSent={talkTo} />}
-            {view === 'tasks' && <TasksView key={focus ?? 'all'} bots={botList} chats={list} onSource={taskSource} onFollowing={() => openInbox('following')} initialProject={focus?.startsWith('project-') ? Number(focus.slice(8)) : undefined} initial={focus?.startsWith('project') ? 'projects' : Number(focus) || undefined} />}
-            {view === 'inbox' && <InboxView key={inboxN} focus={focus} onTab={setFocus} loadError={inbox.error} data={inbox.data} troubled={troubled} reload={inbox.reload} chats={list} chatName={chatName} openBot={openBot} openChat={openChat} openSettings={() => go('settings')} />}
+            {view === 'tasks' && <TasksView key={focus ?? 'all'} bots={botList} chats={list} onSource={taskSource} openChat={openChat} initialProject={focus?.startsWith('project-') ? Number(focus.slice(8)) : undefined}
+              initial={focus?.startsWith('project') ? 'projects' : focus === 'following' || focus === 'finished' ? focus : Number(focus) || undefined} />}
+            {view === 'inbox' && <InboxView key={inboxN} focus={focus} loadError={inbox.error} data={inbox.data} troubled={troubled} reload={inbox.reload} chats={list} chatName={chatName} openBot={openBot} openChat={openChat} openSettings={() => go('settings')} />}
             {view === 'more' && (
               <div className="more-page">
                 <div className="page-head"><h1 className="display">More</h1></div>
@@ -688,7 +742,7 @@ function Main() {
                 onSaved={id => { bots.reload(); statuses.reload(); if (botId === 0) setBotId(id) }}
                 onDeleted={() => { bots.reload(); if (chatBot === botId) { setChatBot(null); setViaBot(false) } setPins(p => ({ ...p, bots: p.bots.filter(x => x !== botId) })); go(base) }} onChat={() => talkTo(botId)} onImport={text => setImporting({ text })} />
             )}
-          </Sheet>
+          </Page>
         )}
       </main>
       <nav className="tabbar" aria-label="Sections">

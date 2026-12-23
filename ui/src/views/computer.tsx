@@ -101,7 +101,7 @@ export function ComputerView({ bots, chats, chatName }: { bots: Bot[]; chats: Ch
 export type ComputerNow = { state: 'using' | 'waiting' | 'you' | 'signin'; site?: string | null; holder?: string }
 
 /** In the chat, while its bot works: what it's doing with the computer, with Watch (the screen, here) and Take over
- * (the Computer sheet, where your clicks and typing go to it). Nothing to watch while it's signing in. */
+ * (the Computer page, where your clicks and typing go to it). Nothing to watch while it's signing in. */
 export function ComputerStrip({ now, botName }: { now: ComputerNow; botName: string }) {
   const [watch, setWatch] = useState(false)
   const [shot, setShot] = useState<string | null>(null)
