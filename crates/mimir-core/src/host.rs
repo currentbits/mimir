@@ -2265,6 +2265,14 @@ impl Host {
                     Err(e) => bail!("the reply crashed: {e}"),
                 }
             }
+            // B Library (shelf.rs): what the bots made, from every bot, with earlier versions. For the person in the app only.
+            "shelf" => ok(json!({"items": crate::shelf::list(&self.db, &self.home)?, "can_open": is_desktop()})),
+            "shelf_item" => ok(crate::shelf::open(&self.db, &self.home, &crate::shelf::Ref::from_json(&a["item"])?)?),
+            "shelf_versions" => ok(crate::shelf::versions(&self.db, &self.home, &crate::shelf::Ref::from_json(&a["item"])?)?),
+            "shelf_version" => ok(crate::shelf::version(&self.db, &self.home, &crate::shelf::Ref::from_json(&a["item"])?, &arg::<String>(a, "version")?)?),
+            "shelf_restore" => ok(crate::shelf::restore(&self.db, &self.home, &crate::shelf::Ref::from_json(&a["item"])?, &arg::<String>(a, "version")?)?),
+            "shelf_delete" => ok(crate::shelf::delete(&self.db, &self.home, &crate::shelf::Ref::from_json(&a["item"])?)?),
+            "shelf_keep" => ok(crate::shelf::keep(&self.db, arg(a, "chat_id")?, arg(a, "message_id")?)?),
             _ => bail!("unknown command {cmd}"),
         }
     }
