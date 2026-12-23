@@ -153,6 +153,8 @@ export function Commentable({ item, text, onChanged, children }: { item: ItemRef
     if (!work) return
     let live = true
     let was: Status['state'] | null = null
+    // Not changed yet: your answer in the chat may still get it changed, so look now and then.
+    let idle = 0
     const poll = () => invoke<Status>('comment_status', { id: work.id }).then(s => {
       if (!live) return
       setStatus(s)
@@ -160,7 +162,7 @@ export function Commentable({ item, text, onChanged, children }: { item: ItemRef
       was = s.state
     }, () => { if (live) { localStorage.removeItem(store(item)); setWork(null) } })
     void poll()
-    const t = window.setInterval(() => { if (was === 'working' || was === 'asking' || was === null) void poll() }, 1500)
+    const t = window.setInterval(() => { if (was === 'working' || was === 'asking' || was === null || (was === 'unchanged' && ++idle % 4 === 0)) void poll() }, 1500)
     return () => { live = false; window.clearInterval(t) }
   }, [work?.id, key]) // eslint-disable-line react-hooks/exhaustive-deps
 

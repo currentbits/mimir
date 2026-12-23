@@ -38,7 +38,8 @@ pub struct CardVersion {
 }
 
 /// Version 24: earlier versions of cards (the Library), the bot's last one carried over (whether it was clean isn't
-/// known, so it counts as outside content), gone with their card; and the replies you kept as files.
+/// known, so it counts as outside content), gone with their card; and the replies you kept as files. A message changed
+/// after it was saved (a note added to a reply) is searched as it is now: the index follows, and is built anew once.
 pub(super) fn migrate_library(c: &Connection) -> Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS card_versions(id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL, body TEXT NOT NULL,
@@ -48,7 +49,12 @@ pub(super) fn migrate_library(c: &Connection) -> Result<()> {
          INSERT INTO card_versions(card_id, body, tainted, at) SELECT id, prev, 1, prev_at FROM cards
            WHERE prev != '' AND NOT EXISTS (SELECT 1 FROM card_versions v WHERE v.card_id = cards.id);
          CREATE TABLE IF NOT EXISTS kept(message_id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, chat_id INTEGER NOT NULL,
-           bot_id INTEGER NOT NULL, ws INTEGER NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL);",
+           bot_id INTEGER NOT NULL, ws INTEGER NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL);
+         CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF content ON messages BEGIN
+           INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+           INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+         END;
+         INSERT INTO messages_fts(messages_fts) VALUES('rebuild');",
     )?;
     Ok(())
 }

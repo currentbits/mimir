@@ -741,7 +741,9 @@ impl Db {
             c.execute_batch("COMMIT")?;
         }
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| ".".into());
-        Ok(Db(Arc::new(Mutex::new(c)), Arc::new(dir)))
+        let db = Db(Arc::new(Mutex::new(c)), Arc::new(dir));
+        crate::files::adopt_history(&db);
+        Ok(db)
     }
 
     /// Closes out runs a crash left 'running'. Once at startup, before the scheduler's first pass, not on every open.

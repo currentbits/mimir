@@ -62,7 +62,6 @@ const wordsOf = (q: string) => fold(q).match(/[\p{L}\p{N}]+/gu) ?? []
 const searchable = (q: string) => { const w = wordsOf(q); return w.length > 1 || (w.length === 1 && (w[0].length > 1 || !/[\p{L}\p{N}]$/u.test(q))) }
 /** Each of `words` begins a word of `text`: "trip" is in "Trip to Lisbon", not in "Stripe". */
 const begins = (text: string, words: string[]) => { const t = wordsOf(text); return words.every(w => t.some(x => x.startsWith(w))) }
-const has = (text: string, words: string[]) => { const t = fold(text); return words.every(w => t.includes(w)) }
 
 /** The words of `text` that start with one of `words`, marked. */
 function Marked({ text, words }: { text: string; words: string[] }) {
@@ -102,7 +101,7 @@ function useFind(q: string, find: PaletteCtx['find'], kinds?: FindKind[]) {
   }, [q, ok, again]) // eslint-disable-line react-hooks/exhaustive-deps
   const words = wordsOf(q)
   const groups = !ok || !got ? [] : got.q === q ? got.groups
-    : got.groups.map(g => ({ ...g, hits: g.hits.filter(h => has(`${h.title} ${h.excerpt}`, words)) })).filter(g => g.hits.length)
+    : got.groups.map(g => ({ ...g, hits: g.hits.filter(h => begins(`${h.title} ${h.excerpt}`, words)) })).filter(g => g.hits.length)
   /** All of one kind (up to 20): the group grows in place. Resolves to the first hit it didn't show before. */
   const more = (kind: FindKind) => {
     const before = got?.groups.find(g => g.kind === kind)?.hits.length ?? 0

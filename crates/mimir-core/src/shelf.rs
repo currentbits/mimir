@@ -566,7 +566,7 @@ mod tests {
         assert_eq!(names(&items), [format!("file:{ws}:Docs/Plan.md")], "only what Mimir wrote, as the disk names it");
         assert!(items[0].chosen && items[0].bot_id == Some(dev) && items[0].versions == 1);
         // Its history is in Mimir's data, not in the person's folder.
-        assert!(!folder.join(".history").exists() && h.0.join("files").join(format!("bot-{dev}-history")).is_dir());
+        assert!(!folder.join(".history").exists() && h.0.join("files").join(format!("bot-{dev}-history-{}", files::folder_tag(&folder.display().to_string()))).is_dir());
         // A file of theirs is never the Library's, even asked for by name.
         assert!(find(&db, &h.0, &Ref::File { ws, path: "src/f1.rs".into() }).unwrap().is_none());
         assert!(delete(&db, &h.0, &Ref::File { ws, path: "src/f1.rs".into() }).is_err());
@@ -605,6 +605,12 @@ mod tests {
         assert_eq!(files::version_text(&db, ws, "notes.md", &v[0].id).unwrap(), ("A secret v1".into(), false));
         assert_eq!((v.len(), mine()), (1, 1));
         assert!(!files::read(&db, ws, "notes.md").unwrap().1, "still Mimir's own clean words");
+        // An older Mimir's one history per bot is the folder's it has now.
+        let (dir, tag) = (h.0.join("files"), files::folder_tag(&h.0.join("a").display().to_string()));
+        std::fs::rename(dir.join(format!("bot-{dev}-history-{tag}")), dir.join(format!("bot-{dev}-history"))).unwrap();
+        assert!(files::versions(&db, ws, "notes.md").unwrap().is_empty());
+        files::adopt_history(&db);
+        assert_eq!(files::versions(&db, ws, "notes.md").unwrap(), v);
     }
 
     #[test]

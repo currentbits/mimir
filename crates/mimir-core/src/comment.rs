@@ -50,7 +50,10 @@ pub struct Comment {
     /// Nothing more comes of it: dismissed, or the bot wanted to change more than the part and told you so.
     #[serde(default)]
     pub over: bool,
-    /// This run is one that follows the comment's own (`follow`).
+    /// A later message was held to it (`follow`): its own turn is over, and how that message ends says nothing of it.
+    #[serde(default)]
+    pub followed: bool,
+    /// This run is one that follows the comment's own.
     #[serde(skip)]
     pub follows: bool,
 }
@@ -70,6 +73,22 @@ const PART_MAX: usize = 30_000;
 const KEEP_SECS: i64 = 30 * 86_400;
 /// How long a comment that ended without a change waits for your answer in the chat.
 const FOLLOW_SECS: i64 = 86_400;
+
+/// A refusal of a call that would change more than the part (not one that's wrong for another reason).
+#[derive(Debug)]
+struct More(String);
+
+impl std::fmt::Display for More {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for More {}
+
+macro_rules! more {
+    ($($t:tt)*) => { return Err(More(format!($($t)*)).into()) };
+}
 
 /// A version of a text, short: its length and FNV-1a over its bytes. The app works it out the same way (comment.tsx),
 /// so "it changed since you selected" is one comparison. Not a secret, only a change check.
@@ -181,7 +200,7 @@ pub fn open(db: &Db, item: &Value, bot: Option<i64>, start: usize, part: &str, v
     let text = message(&name_of(db, &item), part, outside, matches!(item, Item::Card { .. }), words);
     let c = Comment {
         id: 0, item, bot, chat, run: None, start, end, at: fingerprint(&now), before: now, outside, card,
-        changed: false, done: false, error: None, undone: false, created: crate::db::now(), over: false, follows: false,
+        changed: false, done: false, error: None, undone: false, created: crate::db::now(), over: false, followed: false, follows: false,
     };
     Ok((c, text))
 }
@@ -327,11 +346,12 @@ pub(crate) fn follow(db: &Db, bot: i64, chat: i64, run: i64) -> Result<()> {
     let Some(id) = db.setting(&last_key(bot, chat))?.and_then(|v| v.parse().ok()) else { return Ok(()) };
     let Ok(mut c) = get(db, id) else { return Ok(()) };
     let ended: Option<i64> = c.run.and_then(|r| db.c().query_row("SELECT ended_at FROM runs WHERE id=?1", [r], |x| x.get(0)).ok().flatten());
-    if c.changed || c.over || ended.is_none_or(|t| t < crate::db::now() - FOLLOW_SECS) || !text_of(db, &c.item).is_ok_and(|(t, _)| fingerprint(&t) == c.at) {
+    // Its own turn still runs (or never started): this isn't an answer to it. A day from when you asked, however often you talk.
+    if c.changed || c.over || (ended.is_none() && !c.followed) || c.created < crate::db::now() - FOLLOW_SECS || !text_of(db, &c.item).is_ok_and(|(t, _)| fingerprint(&t) == c.at) {
         return Ok(());
     }
-    // Its own turn is over: the app goes on saying it isn't changed, until it is.
-    (c.run, c.done, c.error) = (Some(run), true, None);
+    // The app goes on saying it isn't changed, until it is.
+    (c.run, c.done, c.followed, c.error) = (Some(run), true, true, None);
     save(db, &c)?;
     db.set_setting(&format!("comment_run:{run}"), &format!("f{id}"))
 }
@@ -382,8 +402,9 @@ fn plan(ctx: &ToolCtx, c: &Comment, name: &str, args: &Value) -> Result<Option<C
     let only = if c.follows { format!("The person asked for a change to one part of {what} only") } else { format!("In this run the person asked for a change to one part of {what} only") };
     let str_arg = |k: &str| args[k].as_str().unwrap_or("");
     match name {
-        // A message that follows may be about anything: only the item itself is held to the part.
-        _ if c.follows && !matches!(name, "file_write" | "card_write" | "file_export") => return Ok(None),
+        // A message that follows may be about anything: only the item itself is held to the part, so handing work over and
+        // routines go their usual way (a command in the item's folder too: it always asks you, showing exactly what runs).
+        "ask_bot" | "routine_create" | "routine_update" | "shell_run" if c.follows => return Ok(None),
         "ask_bot" => bail!("{only}: do it yourself, don't hand it to another bot."),
         "routine_create" | "routine_update" => bail!("{only}: no routines in this run (they'd change things later). If they want one, they can ask in a message."),
         _ => {}
@@ -408,18 +429,18 @@ fn plan(ctx: &ToolCtx, c: &Comment, name: &str, args: &Value) -> Result<Option<C
     let part = asks_part(name, args);
     match (name, &c.item) {
         ("file_write" | "file_delete", Item::File { ws, path }) => {
-            // The same file under another spelling (./a.md, A.md, a//b) is the same file.
-            if crate::tools::ws(ctx)? != *ws || crate::files::key(str_arg("path")) != crate::files::key(path) {
+            crate::tools::ws(ctx)?;
+            if !is_item(ctx, &c.item, name, args) {
                 return not_item(part, &what);
             }
             if name == "file_delete" {
-                bail!("{only}: it can't be deleted in this run. Change the part with file_write mode part.");
+                more!("{only}: it can't be deleted in this run. Change the part with file_write mode part.");
             }
             let (old, _) = crate::files::read(&ctx.db, *ws, path)?;
             let new = match str_arg("mode") {
                 "part" => fresh(c, &old, &what).map(|_| format!("{}{}{}", &old[..c.start], line_ends(&old, str_arg("content")), &old[c.end..]))?,
                 "replace" => line_ends(&old, str_arg("content")),
-                _ => bail!("{only}: it can't be created again or added to in this run. Use mode part with the new text of the part alone."),
+                _ => more!("{only}: it can't be created again or added to in this run. Use mode part with the new text of the part alone."),
             };
             check(c, &old, &new, &what, "file_write mode part")?;
             Ok(Some(Change { old, new, title: String::new() }))
@@ -427,14 +448,14 @@ fn plan(ctx: &ToolCtx, c: &Comment, name: &str, args: &Value) -> Result<Option<C
         ("card_write", Item::Card { chat, id }) => {
             let k = card(&ctx.db, *chat, *id)?;
             let title = str_arg("title").trim();
-            if ctx.chat_id != *chat || ctx.bot_id != k.bot_id || title.to_lowercase() != k.title.to_lowercase() {
+            if !is_item(ctx, &c.item, name, args) {
                 return not_item(part, &what);
             }
             if title != k.title {
                 bail!("{only}: keep its title exactly as it is, \"{}\".", k.title);
             }
             if args["reset_ticks"] == true {
-                bail!("{only}: the ticks stay as they are in this run.");
+                more!("{only}: the ticks stay as they are in this run.");
             }
             let old = k.body;
             let raw = if part { fresh(c, &old, &what).map(|_| format!("{}{}{}", &old[..c.start], str_arg("body"), &old[c.end..]))? } else { str_arg("body").to_string() };
@@ -447,6 +468,18 @@ fn plan(ctx: &ToolCtx, c: &Comment, name: &str, args: &Value) -> Result<Option<C
         }
         _ if part => not_item(true, &what),
         _ => Ok(None),
+    }
+}
+
+/// Whether a file or card call is on this item. The same file under another spelling (./a.md, A.md, a//b) is the same.
+fn is_item(ctx: &ToolCtx, item: &Item, name: &str, args: &Value) -> bool {
+    let str_arg = |k: &str| args[k].as_str().unwrap_or("");
+    match (name, item) {
+        ("file_write" | "file_delete", Item::File { ws, path }) => crate::tools::ws(ctx).is_ok_and(|w| w == *ws) && crate::files::key(str_arg("path")) == crate::files::key(path),
+        ("card_write", Item::Card { chat, id }) => {
+            ctx.chat_id == *chat && card(&ctx.db, *chat, *id).is_ok_and(|k| k.bot_id == ctx.bot_id && k.title.to_lowercase() == str_arg("title").trim().to_lowercase())
+        }
+        _ => false,
     }
 }
 
@@ -473,7 +506,7 @@ fn check(c: &Comment, old: &str, new: &str, what: &str, how: &str) -> Result<()>
     if keeps(old, c.start, c.end, new).is_none() && !(card && keeps_card(old, c.start, c.end, new)) {
         let side = if new.starts_with(&old[..c.start]) { "after" } else { "before" };
         let lines = lines_of(old, c.start, c.end);
-        bail!(
+        more!(
             "Not written: that would also change {what} outside the part the person selected ({lines}): what comes {side} it. Nothing was changed. Use {how} with the new text of that part alone: everything before and after it stays as it is."
         );
     }
@@ -488,7 +521,7 @@ pub(crate) fn precheck(ctx: &ToolCtx, name: &str, args: &Value) -> Result<()> {
             Ok(_) => Ok(()),
             // More than the part, in a message after the comment's own turn: maybe that's what you want now. Refused, as
             // it can't be told; but it ends the comment, so saying so once more is enough.
-            Err(e) if c.follows && !asks_part(name, args) => {
+            Err(e) if c.follows && e.is::<More>() => {
                 c.over = true;
                 save(&ctx.db, &c)?;
                 bail!("{e:#} If they now want more than that part changed, tell them what you'd change and ask them to say so; in their next message it's allowed.")
@@ -563,6 +596,7 @@ pub fn status(db: &Db, id: i64) -> Result<Value> {
         (false, Some(r)) => db.c().query_row("SELECT id FROM approvals WHERE run_id=?1 AND status='pending' ORDER BY id DESC LIMIT 1", [r], |x| x.get(0)).ok(),
         _ => None,
     };
+    let run = run.filter(|_| !c.followed);
     let error = c.error.clone().or_else(|| run.as_ref().and_then(|r| r.2.clone()));
     let state = if c.undone {
         "undone"
@@ -624,10 +658,13 @@ pub fn undo(db: &Db, id: i64) -> Result<Value> {
 
 /// A parked call (an unattended run's, approved later) runs after its run is over: one from a comment's run would run
 /// outside the rule, so it doesn't run at all.
-pub(crate) fn parked(db: &Db, approval: i64, tool: &str) -> Result<()> {
+pub(crate) fn parked(ctx: &ToolCtx, approval: i64, name: &str, args: &Value) -> Result<()> {
+    let db = &ctx.db;
     let run: Option<i64> = db.c().query_row("SELECT run_id FROM approvals WHERE id=?1", [approval], |r| r.get(0)).ok().flatten();
     let bound = run.and_then(|r| db.setting(&format!("comment_run:{r}")).ok().flatten());
-    if bound.is_some_and(|v| !v.starts_with('f') || matches!(tool, "file_write" | "card_write")) {
+    // One from a message after it: only a call on the item itself.
+    let on_item = |v: &str| v[1..].parse().ok().and_then(|id| get(db, id).ok()).is_some_and(|c| is_item(ctx, &c.item, name, args));
+    if bound.is_some_and(|v| !v.starts_with('f') || on_item(&v)) {
         bail!("it was for a change to part of a file or card, and that request is over; ask again");
     }
     Ok(())
@@ -771,13 +808,44 @@ mod tests {
         end(&third);
         assert!(call(&next(db, &c), "file_write", &whole).await.is_ok());
 
-        // Dismissed in the app, or the item changed meanwhile: not held to it any more.
-        for how in ["dismissed", "changed"] {
+        // Deleting it to write it anew is no way round, and a card's title in other letters or a write to another file isn't
+        // "more than the part": the comment holds on.
+        crate::files::write(db, 0, "trip.md", TRIP, "replace", false).unwrap();
+        db.set_hands_off(1, true).unwrap();
+        let (c, _) = ask(db, file(0, "trip.md"), Some(1), part, 0).unwrap();
+        end(&run_of(db, &c));
+        let fourth = next(db, &c);
+        assert!(call(&fourth, "file_write", &json!({"path": "../up.md", "content": "x", "mode": "create"})).await.is_err());
+        assert!(!get(db, c.id).unwrap().over);
+        let parked_on = |path: &str| {
+            let a = db.approval_for_run(1, 0, "file_write", "x", 60, "write", None, fourth.run_id).unwrap();
+            parked(&fourth, a, "file_write", &json!({"path": path, "content": "x", "mode": "replace"}))
+        };
+        assert!(parked_on("./trip.md").is_err() && parked_on("other.md").is_ok(), "approved later: only the item's is held");
+        // How that message ends says nothing of the comment.
+        db.run_finish(fourth.run_id.unwrap(), Err("provider down")).unwrap();
+        assert_eq!(status(db, c.id).unwrap()["state"], "unchanged");
+        let fifth = next(db, &c);
+        assert!(call(&fifth, "file_delete", &json!({"path": "trip.md"})).await.unwrap_err().to_string().contains("in their next message it's allowed"));
+        assert!(call(&fifth, "file_write", &json!({"path": "trip.md", "content": "ALL NEW", "mode": "create"})).await.is_err());
+        assert_eq!(crate::files::read(db, 0, "trip.md").unwrap().0, TRIP);
+        end(&fifth);
+
+        // Dismissed in the app, the item changed meanwhile, or a day after you asked (however often you talked): not held
+        // to it any more.
+        for how in ["dismissed", "changed", "a day"] {
             crate::files::write(db, 0, "trip.md", TRIP, "replace", false).unwrap();
             let (c, _) = ask(db, file(0, "trip.md"), Some(1), part, 0).unwrap();
             end(&run_of(db, &c));
             if how == "dismissed" {
                 dismiss(db, c.id).unwrap();
+            } else if how == "a day" {
+                let talked = next(db, &c);
+                assert!(of_run(&talked).unwrap().is_some());
+                end(&talked);
+                let mut old = get(db, c.id).unwrap();
+                old.created -= FOLLOW_SECS + 60;
+                save(db, &old).unwrap();
             } else {
                 crate::files::write(db, 0, "trip.md", "mine now", "replace", false).unwrap();
             }
@@ -1005,9 +1073,9 @@ mod tests {
         assert_eq!(crate::files::read(db, 0, "page.md").unwrap().0, "edited since, by a routine");
         // A call parked from such a run and approved after it: not run outside the rule.
         let a = db.approval_for_run(1, 0, "file_write", "x", 60, "write", None, ctx.run_id).unwrap();
-        assert!(parked(db, a, "file_write").is_err());
+        assert!(parked(&ctx, a, "file_write", &json!({})).is_err());
         let other = db.approval_for_run(1, 0, "file_write", "x", 60, "write", None, None).unwrap();
-        assert!(parked(db, other, "file_write").is_ok(), "only those");
+        assert!(parked(&ctx, other, "file_write", &json!({})).is_ok(), "only those");
     }
 
     #[tokio::test]

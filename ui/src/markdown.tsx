@@ -165,15 +165,14 @@ export function SentFile({ chatId, name }: { chatId: number; name: string }) {
   const [file, setFile] = useState<{ name: string; data: string } | null>(null)
   const [gone, setGone] = useState(false)
   useEffect(() => { invoke<{ name: string; data: string }>('sent_file', { chatId, name }).then(setFile, () => setGone(true)) }, [chatId, name])
-  const shown = file?.name ?? name.replace(/^sent-\d+-[0-9a-f]+-/, '')
+  const shown = file?.name ?? name.replace(/^sent--?\d+-[0-9a-f]+-/, '')
   if (file && /\.(jpe?g|png|gif|webp)$/i.test(file.name)) {
     const type = /\.png$/i.test(file.name) ? 'png' : /\.gif$/i.test(file.name) ? 'gif' : /\.webp$/i.test(file.name) ? 'webp' : 'jpeg'
     return <img className="sent-photo" src={`data:image/${type};base64,${file.data}`} alt={shown} />
   }
   const save = () => {
     if (!file) return
-    const text = new TextDecoder().decode(Uint8Array.from(atob(file.data), c => c.charCodeAt(0)))
-    saveDownload(file.name, text, 'text/plain').then(where => tell(`Saved ${file.name} to ${where}.`), e => tell(`Couldn't save it: ${e}`))
+    saveDownload(file.name, Uint8Array.from(atob(file.data), c => c.charCodeAt(0)), 'application/octet-stream').then(where => tell(`Saved ${file.name} to ${where}.`), e => tell(`Couldn't save it: ${e}`))
   }
   return <button className="btn sent-file" disabled={!file} onClick={save} title={gone ? 'This file is gone (sent files are kept 60 days)' : 'Save'}><Icon name="file" size={14} />{shown}</button>
 }

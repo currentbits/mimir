@@ -43,10 +43,10 @@ pub fn root(db: &crate::db::Db, ws: i64) -> PathBuf {
 }
 
 /// Earlier versions of rewritten files: in the workspace, except for a folder of the person's (kept out of it, in
-/// Mimir's data).
+/// Mimir's data, for that folder: another one the bot gets later never shows them, and coming back finds them).
 fn history(db: &crate::db::Db, ws: i64) -> PathBuf {
     match (workdir(db, ws), ws_bot(ws)) {
-        (Some(_), Some(bot)) => db.dir().join("files").join(format!("bot-{bot}-history")),
+        (Some(dir), Some(bot)) => chosen_history(db, bot, &dir.to_string_lossy()),
         _ => root(db, ws).join(HISTORY),
     }
 }
@@ -92,36 +92,24 @@ pub fn check_workdir(db: &crate::db::Db, dir: &str) -> Result<String> {
     Ok(real.display().to_string())
 }
 
-/// A bot's working folder changes from `was` to `now` (empty: its own in Mimir's data). Which files Mimir wrote and their
-/// earlier versions belong to the folder: put aside with the old one and taken up again with the new, so a file of the
-/// same name in another folder never gets them, and coming back finds them.
-pub fn folder_changed(db: &crate::db::Db, bot: i64, was: &str, now: &str) -> Result<()> {
+/// A chosen folder's short name in Mimir's data (the same whatever the case where the file system says so).
+pub(crate) fn folder_tag(dir: &str) -> String {
     use sha2::{Digest, Sha256};
-    let ws = bot_ws(bot);
-    let tag = |d: &str| Sha256::digest(d.trim().as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>();
-    let marks = |d: &str| format!("file_marks:{bot}:{}", tag(d));
-    // Earlier versions of files in Mimir's own folder are in that folder: they stay where they are.
-    let dir = db.dir().join("files").join(format!("bot-{bot}-history"));
-    let aside = |d: &str| db.dir().join("files").join(format!("bot-{bot}-history-{}", tag(d)));
-    if !was.trim().is_empty() && dir.symlink_metadata().is_ok() {
-        std::fs::rename(&dir, aside(was)).context("couldn't put the old folder's earlier versions aside")?;
-    }
-    if !now.trim().is_empty() && aside(now).symlink_metadata().is_ok() {
-        std::fs::rename(aside(now), &dir).context("couldn't bring back that folder's earlier versions")?;
-    }
-    let old: Vec<(String, bool, i64)> = {
-        let c = db.c();
-        let mut st = c.prepare("SELECT path, tainted, mtime FROM files WHERE chat_id=?1")?;
-        st.query_map([ws], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?
-    };
-    db.set_setting(&marks(was), &serde_json::to_string(&old)?)?;
-    db.c().execute("DELETE FROM files WHERE chat_id=?1", [ws])?;
-    if let Some(back) = db.setting_take(&marks(now))? {
-        for (path, tainted, at) in serde_json::from_str::<Vec<(String, bool, i64)>>(&back)? {
-            db.file_mark(ws, &path, tainted, at)?;
+    Sha256::digest(fold(dir.trim()).as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+fn chosen_history(db: &crate::db::Db, bot: i64, dir: &str) -> PathBuf {
+    db.dir().join("files").join(format!("bot-{bot}-history-{}", folder_tag(dir)))
+}
+
+/// An older Mimir kept one history per bot, whatever folder it worked in: it becomes that of the folder it has now.
+pub(crate) fn adopt_history(db: &crate::db::Db) {
+    for b in db.bots().unwrap_or_default().iter().filter(|b| !b.workdir.trim().is_empty()) {
+        let (old, new) = (db.dir().join("files").join(format!("bot-{}-history", b.id)), chosen_history(db, b.id, &b.workdir));
+        if old.is_dir() && new.symlink_metadata().is_err() {
+            let _ = std::fs::rename(old, new);
         }
     }
-    Ok(())
 }
 
 /// Copy what a bot's workspaces hold (its own, and the app chat's) into its new working folder, keeping anything

@@ -113,13 +113,25 @@ impl Db {
             )?;
             return Ok(c.last_insert_rowid());
         }
-        // Another working folder: what Mimir knows of the files in the old one stays with that one.
+        // Another working folder: which files Mimir wrote is about the old one, and waits there until the bot comes back to
+        // it. All or nothing, with the change itself.
+        let mut c = c;
+        let c = c.transaction()?;
         let was: Option<String> = c.query_row("SELECT workdir FROM bots WHERE id=?1", [b.id], |r| r.get(0)).optional()?;
-        drop(c);
         if let Some(was) = was.filter(|w| w.trim() != b.workdir.trim()) {
-            crate::files::folder_changed(self, b.id, &was, &b.workdir)?;
+            let (ws, key) = (crate::files::bot_ws(b.id), |d: &str| format!("file_marks:{}:{}", b.id, crate::files::folder_tag(d)));
+            c.execute(
+                "INSERT OR REPLACE INTO settings(key, value) SELECT ?2, json_group_array(json_array(path, tainted, mtime)) FROM files WHERE chat_id=?1",
+                params![ws, key(&was)],
+            )?;
+            c.execute("DELETE FROM files WHERE chat_id=?1", [ws])?;
+            c.execute(
+                "INSERT INTO files(chat_id, path, tainted, mtime)
+                 SELECT ?1, json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM json_each((SELECT value FROM settings WHERE key=?2))",
+                params![ws, key(&b.workdir)],
+            )?;
+            c.execute("DELETE FROM settings WHERE key=?1", [key(&b.workdir)])?;
         }
-        let c = self.c();
         let n = c.execute(
             "UPDATE bots SET name=?2, persona=?3, provider=?4, model=?5, base_url=?6, tools=?7, look=?8, workdir=?9, file_write=?10 WHERE id=?1",
             params![b.id, b.name.trim(), b.persona, b.provider, b.model.trim(), b.base_url.trim(), b.tools, b.look, b.workdir, b.file_write],
@@ -127,6 +139,7 @@ impl Db {
         if n == 0 {
             bail!("no bot #{}", b.id);
         }
+        c.commit()?;
         Ok(b.id)
     }
 
@@ -147,7 +160,7 @@ impl Db {
                 WHERE bot_id={id}
              );
              DELETE FROM routines WHERE bot_id={id}; DELETE FROM sessions WHERE bot_id={id}; DELETE FROM conv_taint WHERE bot_id={id};
-             DELETE FROM settings WHERE key LIKE 'seen:{id}:%' OR key LIKE 'private:{id}:%' OR key IN ('pause:{id}', 'fallback:{id}', 'fallback_spent:{id}', 'api_credits:{id}', 'hands_off:{id}');
+             DELETE FROM settings WHERE key LIKE 'seen:{id}:%' OR key LIKE 'private:{id}:%' OR key LIKE 'file_marks:{id}:%' OR key IN ('pause:{id}', 'fallback:{id}', 'fallback_spent:{id}', 'api_credits:{id}', 'hands_off:{id}');
              INSERT INTO settings(key, value) SELECT 'last_deleted_bot', id FROM bots WHERE id={id}
                 ON CONFLICT(key) DO UPDATE SET value=max(CAST(value AS INTEGER), {id});
              UPDATE tasks SET bot_id=NULL, updated_at=max(updated_at+1,unixepoch()) WHERE bot_id={id};

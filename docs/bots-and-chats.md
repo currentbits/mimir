@@ -380,9 +380,10 @@ command in the folder that holds it, copy another file over it, or set up a rout
 or file meanwhile (a routine, you), the bot's change isn't written and you're asked to look again.
 
 If the bot asks something back ("one line or two?") or was cut off, your next messages to it in that chat are held to
-the same part, until it's changed, you close the note above the file or card, or a day goes by. If you'd rather have
-all of it rewritten after all, the bot says it may not and asks you to say so; your message after that is an ordinary
-one.
+the same part, until it's changed, you close the note above the file or card, or a day has passed since you asked. Only
+that file or card is held: routines, handing work to another bot and commands (which always ask you) go their usual
+way. If you'd rather have all of it rewritten or deleted after all, the bot says it may not and asks you to say so;
+your message after that is an ordinary one.
 
 It works in your own chats: the app's, or your own private chat on Telegram, Slack and the like (the exchange shows in
 the app's view of that chat; nothing is sent to the messaging app, since you asked in the app). Not in a guest's chat,

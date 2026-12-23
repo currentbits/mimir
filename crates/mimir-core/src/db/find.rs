@@ -710,6 +710,17 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_added_to_later_is_found_as_it_is_now() {
+        let db = db();
+        msg(&db, 1, 0, "assistant", "Booked the table.");
+        db.amend_last_reply(1, 0, " (The osprey card is still waiting for you.)").unwrap();
+        assert_eq!(found(&db, "osprey", "messages").len(), 1);
+        db.c().execute("DELETE FROM messages", []).unwrap();
+        db.c().execute_batch("INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')").unwrap();
+        assert!(found(&db, "table", "messages").is_empty());
+    }
+
+    #[test]
     fn a_busy_guest_chat_never_crowds_yours_out() {
         let db = db();
         db.pair(43, "A guest").unwrap();
