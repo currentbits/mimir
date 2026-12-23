@@ -10,7 +10,7 @@ import { ActivityView } from './views/activity'
 import { BotImport, BotPage } from './views/bot'
 import { Paused, pausedText, ChatView, Menu, pauseChoices } from './views/chat'
 import { ComputerView } from './views/computer'
-import { inboxCounts, ApprovalBar, InboxView, SignInForm } from './views/inbox'
+import { inboxCounts, AnnounceApprovals, ApprovalBar, InboxView, SignInForm } from './views/inbox'
 import { MeetingsView } from './views/meetings'
 import { MemoryView } from './views/memory'
 import { Onboarding } from './views/onboarding'
@@ -565,7 +565,7 @@ function Main() {
         )}
         {/* Beside the chat when there's room for both; as a page otherwise (a phone, a narrow window). */}
         {tools.map(t => (
-          <button key={t.id} type="button" className={'chat-tool' + (panel === t.id ? ' on' : '')} aria-label={t.label} aria-pressed={panel === t.id} title={t.hint}
+          <button key={t.id} type="button" className={'chat-tool' + (panel === t.id ? ' on' : '')} aria-label={t.label} aria-pressed={panel === t.id} title={`${t.label} for this chat`}
             onClick={() => panel === t.id ? closePanel() : narrow ? go(t.id) : setPanel(t.id)}><Icon name={t.icon} size={16} /></button>
         ))}
       </div>
@@ -679,6 +679,7 @@ function Main() {
       </aside>
 
       <main ref={mainRef} className={'main' + (panelShown ? narrow ? ' panel-over' : ' has-panel' : '')}>
+        <AnnounceApprovals list={approvals} />
         {view !== 'inbox' && view !== 'today' && <ApprovalBar list={approvals.filter(a => !asksHere.includes(a))} here={asksHere.length} onOpen={openInbox} />}
         {signIn && <SignInForm onClose={() => { setSignIn(false); inbox.reload() }} />}
 

@@ -506,7 +506,13 @@ impl Db {
         let mut seen: std::collections::HashMap<String, usize> = Default::default();
         // Newest first: the first of each kind stands for the rest. Dismissing it dismisses them all (a new one shows again).
         // A rehearsal's failure was seen where it was run.
-        for r in self.runs(None, 300)?.into_iter().filter(|r| r.started_at > since && r.trigger != "rehearsal" && failed(r)) {
+        // Picked in SQL first: the inbox asks every few seconds, and what a run was asked can hold a whole document.
+        let recent = self.query_runs(
+            "r.id IN (SELECT id FROM runs ORDER BY id DESC LIMIT 300) AND r.started_at > ?1 AND r.trigger != 'rehearsal'
+             AND (r.status IN ('missed','error') OR substr(r.delivered, 1, length(?2)) = ?2) ORDER BY r.id DESC",
+            rusqlite::params![since, NOT_SENT],
+        )?;
+        for r in recent.into_iter().filter(failed) {
             match seen.get(&key(&r)) {
                 Some(&i) => out[i].repeats += i64::from(!gone.contains(&r.id)),
                 None => {

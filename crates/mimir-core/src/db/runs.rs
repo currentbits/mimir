@@ -732,7 +732,7 @@ impl Db {
         let mut st = c.prepare(&format!(
             "SELECT r.id, r.chat_id, r.trigger, r.routine_id, r.provider, r.model, r.status, r.error, r.started_at, r.ended_at,
                     r.tokens_in, r.tokens_out, r.cost_usd, (SELECT count(*) FROM tool_calls t WHERE t.run_id = r.id), r.bot_id, r.reply, r.parent_run, r.delivered, r.cache_read, r.estimated, r.cache_write,
-                    CASE WHEN r.chat_id != {incognito} THEN COALESCE(r.asked, r.task, (SELECT prompt FROM routines WHERE id = r.routine_id)) END,
+                    CASE WHEN r.chat_id != {incognito} THEN substr(COALESCE(r.asked, r.task, (SELECT prompt FROM routines WHERE id = r.routine_id)), 1, 20000) END,
                     (SELECT p.bot_id FROM runs p WHERE p.id = r.parent_run)
              FROM runs r WHERE {filter}",
             incognito = crate::INCOGNITO_CHAT,

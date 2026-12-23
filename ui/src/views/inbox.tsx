@@ -252,6 +252,13 @@ function EmailHead({ d, subject }: { d: Record<string, string>; subject?: boolea
 
 type Decide = (id: number, approve: boolean, always?: 'tool' | 'site' | Exclude<Scope, 'always'>, more?: { edits?: Record<string, string>; reason?: string }) => void
 
+/** What you've typed on a card (an email's edits, why you say no), kept while the card is off screen: moving to another
+ *  page, or answering from Inbox instead of the chat, doesn't lose it. Gone once the card is answered. */
+type Typed = { edits: Record<string, string> | null; why: string | null }
+const typed = new Map<string, Typed>()
+// With its time: another server's request can have the same number.
+const typedKey = (a: Approval) => `${a.id}-${a.created_at}`
+
 /** One approval: what it does, and Deny / Allow for… / Allow once. Shared by the chat that asked and the inbox.
  *  Allow once is always the main button, however often you allowed this before: how often you said yes isn't a yes
  *  for longer. The longer answers are the core's (`a.choices`), each said in full before you pick it. An email's
@@ -263,8 +270,12 @@ export function ApprovalCard({ a, where, leaving, decide }: {
   const b = botOf(a.bot_id)
   const risk = approvalRisk(a)
   const longer = LONGER.filter(s => a.choices ? a.choices.includes(s) : s === 'always' && risk.always)
-  const [edits, setEdits] = useState<Record<string, string> | null>(null)
-  const [why, setWhy] = useState<string | null>(null)
+  const [edits, setEdits] = useState(() => typed.get(typedKey(a))?.edits ?? null)
+  const [why, setWhy] = useState(() => typed.get(typedKey(a))?.why ?? null)
+  const key = typedKey(a)
+  useEffect(() => { if (edits || why !== null) typed.set(key, { edits, why }); else typed.delete(key) }, [key, edits, why])
+  // Coming back to a half-typed reason doesn't take the focus; pressing Deny… does.
+  const [asked, setAsked] = useState(false)
   const [picking, setPicking] = useState(false)
   const d = a.draft
   // Only what changed goes back; approving sends what's on the card.
@@ -326,12 +337,12 @@ export function ApprovalCard({ a, where, leaving, decide }: {
         <button className="btn" onClick={() => decide(a.id, true)}>Done</button>
         <a className="btn btn-primary" href="#computer">Open the computer</a>
       </div> : why !== null ? <form className="choices deny-why" onSubmit={e => { e.preventDefault(); deny() }}>
-        <input className="input" autoFocus placeholder="Why? (optional; the bot reads it)" aria-label="Why not" value={why} onChange={e => setWhy(e.target.value)}
+        <input className="input" autoFocus={asked} placeholder="Why? (optional; the bot reads it)" aria-label="Why not" value={why} onChange={e => setWhy(e.target.value)}
           onKeyDown={e => { if (e.key === 'Escape') setWhy(null) }} />
         <button type="button" className="btn" onClick={() => setWhy(null)}>Back</button>
         <button type="submit" className="btn btn-danger">Deny</button>
       </form> : <div className="choices">
-        <button className="btn" onClick={() => setWhy('')}>Deny…</button>
+        <button className="btn" onClick={() => { setAsked(true); setWhy('') }}>Deny…</button>
         {d && <button className="btn" onClick={() => setEdits(edits ? null : { subject: d.subject ?? '', body: d.body ?? '' })}>{edits ? 'Undo edits' : 'Edit'}</button>}
         {longer.length > 0 && <button className="btn" aria-expanded={picking} onClick={() => setPicking(!picking)}>{picking ? 'Back' : 'Allow for…'}</button>}
         <button className="btn btn-primary" onClick={() => approve()}>{a.kind === 'plan' ? 'Approve plan' : Object.keys(changed).length ? (a.tool === 'email_send' ? 'Send as edited' : 'Allow as edited') : 'Allow once'}</button>
@@ -347,7 +358,7 @@ function useDecide(onDecided: () => unknown) {
   const [err, setErr] = useState<string | null>(null)
   const { leaving, leave } = useLeave()
   const decide: Decide = (id, approve, always, more) =>
-    leave(id, () => invoke('decide', { id, approve, always: always ?? null, edits: more?.edits ?? null, reason: more?.reason ?? null }).then(() => { setErr(null); return onDecided() }, e => setErr(String(e))))
+    leave(id, () => invoke('decide', { id, approve, always: always ?? null, edits: more?.edits ?? null, reason: more?.reason ?? null }).then(() => { for (const k of typed.keys()) if (k.startsWith(`${id}-`)) typed.delete(k); setErr(null); return onDecided() }, e => setErr(String(e))))
   return { err, leaving, decide }
 }
 
@@ -384,10 +395,9 @@ function DecideAll({ list, decide }: { list: Approval[]; decide: (id: number, ap
   )
 }
 
-/** Each request said once to a screen reader, politely, wherever it first shows (in its chat or in the bar), never again
- *  on a later poll. */
+/** Each request said once to a screen reader, politely, whatever page is open, never again on a later poll. */
 const announced = new Set<number>()
-function Announce({ list }: { list: Approval[] }) {
+export function AnnounceApprovals({ list }: { list: Approval[] }) {
   const botOf = useContext(Bots)
   const ref = useRef<HTMLParagraphElement>(null)
   const ids = list.map(a => a.id).join(',')
@@ -404,7 +414,6 @@ export function InlineApprovals({ list, onDecided }: { list: Approval[]; onDecid
   const { err, leaving, decide } = useDecide(onDecided)
   return (
     <div className="chat-asks">
-      <Announce list={list} />
       {list.map(a => <ApprovalCard key={a.id} a={a} leaving={leaving.has(a.id)} decide={decide} />)}
       {err && <p className="error" role="alert">{err}</p>}
     </div>
@@ -423,9 +432,9 @@ export function ApprovalBar({ list, here, onOpen }: { list: Approval[]; here: nu
   const left = first && !first.parked ? first.expires_at - now : Infinity
   const b = first && botOf(first.bot_id)
   const asks = first?.kind === 'takeover' ? 'needs you on the computer' : first?.kind === 'signin' ? 'needs you to sign in' : 'is waiting for your OK'
-  return <>
-    <Announce list={list} />
-    {first && <div className="approval-bar" data-tauri-drag-region>
+  if (!first) return null
+  return (
+    <div className="approval-bar" data-tauri-drag-region>
       <button type="button" className="approval-bar-btn" onClick={() => onOpen('approval-' + first.id)}>
         <Icon name={left < 600 ? 'clock' : 'shield'} size={14} />
         <span className="ab-text">
@@ -434,8 +443,8 @@ export function ApprovalBar({ list, here, onOpen }: { list: Approval[]; here: nu
         </span>
         <span className="ab-sep" aria-hidden="true">·</span><b>Review</b>
       </button>
-    </div>}
-  </>
+    </div>
+  )
 }
 
 type SignInCard = { id: number; bot_id: number; site: string; host?: string; steered?: boolean; lookalike?: string | null; foreign?: boolean }

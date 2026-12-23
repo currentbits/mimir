@@ -118,6 +118,17 @@ const plantsRow = byTest('today-task-item').filter({ hasText: 'Water the plants'
 check('Today lists an overdue task with the day’s plan', await until(() => plantsRow.isVisible()))
 check('no seeded thing appears twice on Today', !(await twiceOnToday(['Check the itinerary', 'Water the plants'])).length, String(await twiceOnToday(['Check the itinerary', 'Water the plants'])))
 check('Today shows no zero counts', !(await zeroCounts()).length, String(await zeroCounts()))
+// An old failure still in Needs you doesn't hide what the routine did since, nor that it's working now.
+const oldRuns = [['error', 'Rate limit reached', '', 172800], ['ok', null, 'ITINERARY-RESULT gate B4', 1800], ['running', null, '', 5]].map(([status, error, reply, back]) =>
+  sql(`INSERT INTO runs(chat_id, bot_id, trigger, routine_id, provider, status, error, reply, started_at, ended_at) VALUES (0, 1, 'routine', ${next.id}, '', '${status}', ${error ? `'${error}'` : 'NULL'}, '${reply}', strftime('%s','now') - ${back}, ${status === 'running' ? 'NULL' : `strftime('%s','now') - ${back}`}); SELECT last_insert_rowid();`))
+await p.reload(); await p.getByTestId('today-greeting').waitFor()
+check('Today shows a routine’s old failure, its newer result and that it’s running', await until(async () => {
+  const text = await byTest('today').innerText()
+  return text.includes('ITINERARY-RESULT') && await byTest('today').locator(`[data-key="run-${oldRuns[0]}"]`).count() === 1 && await byTest('today').locator(`[data-run="${oldRuns[2]}"], [data-running="${oldRuns[2]}"]`).count() === 1
+}))
+sql(`DELETE FROM runs WHERE id IN (${oldRuns.join(',')})`)
+await p.reload(); await p.getByTestId('today-greeting').waitFor()
+await plantsRow.waitFor()
 await p.setViewportSize({ width: 390, height: 844 })
 await p.waitForTimeout(500)
 const screens = await p.locator('.today-page').evaluate(e => e.scrollHeight / e.clientHeight)
@@ -349,6 +360,10 @@ check('the Edit form keeps the lines and the line breaks', (await mail.locator('
 await mail.getByLabel('Text').fill(mailBody + '\nP.S.')
 await p.waitForTimeout(2500)
 check('an edit survives polling', await mail.getByLabel('Text').inputValue() === mailBody + '\nP.S.')
+await p.locator('.rail-item', { hasText: 'Settings' }).click()
+await p.locator('.place').waitFor()
+await p.keyboard.press('Escape')
+check('an edit survives a visit to another page', await until(async () => await mail.getByLabel('Text').inputValue({ timeout: 1000 }).catch(() => '') === mailBody + '\nP.S.'))
 await mail.getByRole('button', { name: 'Undo edits' }).click()
 await p.locator('.inbox-item').click()
 check('Inbox shows the same lines', await until(async () => (await p.locator(`#inbox-approval-${mailId} .email-body`).innerText().catch(() => '')) === mailBody))

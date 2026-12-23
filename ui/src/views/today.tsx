@@ -106,8 +106,9 @@ const routineKind = (r: Routine) => r.quiet ? 'Quiet check' : r.followup ? 'Foll
 
 // ---------------- what needs you, most pressing first ----------------
 
-/** `things` names what a row is about (approval-3, run-12, routine-4, task-7, goal-2), so nothing gets two rows. */
-type Need = { key: string; things: string[]; rank: number; tone: Tone; lead: ReactNode; title: string; desc: string; action: string; go: () => void; due?: number; routine?: number | null }
+/** `things` names what a row is about (approval-3, run-12, routine-4, task-7, goal-2), so nothing gets two rows; `also`
+ *  what it stands in for without being it (next-4: the row for routine 4's next run). */
+type Need = { key: string; things: string[]; also?: string[]; rank: number; tone: Tone; lead: ReactNode; title: string; desc: string; action: string; go: () => void; due?: number; routine?: number | null }
 
 /** What a request asks: an email by who it's to and its subject (its text is on the card), anything else as the core says it. */
 function askTitle(a: Inbox['approvals'][number]): string {
@@ -143,7 +144,7 @@ function needsOf(p: Props, botName: (id: number) => string, where: (id: number) 
   for (const r of inbox.failed) {
     const f = failure(r.error, r.status, r.delivered)
     add({
-      key: `run-${r.id}`, things: [`run-${r.id}`, ...r.routine_id ? [`routine-${r.routine_id}`] : []], routine: r.routine_id,
+      key: `run-${r.id}`, things: [`run-${r.id}`], also: r.routine_id ? [`next-${r.routine_id}`] : [], routine: r.routine_id,
       rank: 4, tone: r.status === 'missed' ? 'waiting' : 'blocked', lead: face(r.bot_id, true), title: f.title,
       desc: `${botName(r.bot_id)} · ${runTitle(r)} · ${where(r.chat_id)} · ${ago(r.started_at)}${(r.repeats ?? 1) > 1 ? ` · ${r.repeats} times` : ''}`,
       action: 'See what happened', go: () => openInbox(`run-${r.id}`),
@@ -167,7 +168,7 @@ function needsOf(p: Props, botName: (id: number) => string, where: (id: number) 
 /** The first few of each section; the rest are a press away. */
 const SHOW_NEEDS = 4, SHOW_TODAY = 5, SHOW_FINISHED = 3
 
-type Row = { key: string; things: string[]; node: ReactNode }
+type Row = { key: string; things: string[]; also?: string[]; node: ReactNode }
 
 export function TodayView(props: Props) {
   const { inbox, bots, chatName, openBot, openChat, openInbox, openTasks, talkTo } = props
@@ -235,11 +236,12 @@ export function TodayView(props: Props) {
 
   // Each thing once: one approval, task, routine, run or goal has one row on the page. Needs you claims first, then
   // Today, then Finished, so a thing shows where you can do the most about it; a later section skips what's claimed.
+  // A routine that failed or is working has no row for its next run, but what it's doing now and its newer results show.
   // The summary line counts these same rows.
   const claimed = new Set<string>()
-  const claim = <T extends { things: string[] }>(rows: T[]) => rows.filter(r => {
+  const claim = <T extends { things: string[]; also?: string[] }>(rows: T[]) => rows.filter(r => {
     if (r.things.some(t => claimed.has(t))) return false
-    r.things.forEach(t => claimed.add(t))
+    for (const t of [...r.things, ...r.also ?? []]) claimed.add(t)
     return true
   })
   const nowS = clock.getTime() / 1000
@@ -264,7 +266,7 @@ export function TodayView(props: Props) {
   // ---- Today: working now, then overdue and due tasks, then what's still to come, by time ----
   const todayRows: Row[] = []
   for (const r of running.runs ?? []) todayRows.push({
-    key: `running-${r.id}`, things: [`run-${r.id}`, ...r.routine_id ? [`routine-${r.routine_id}`] : []],
+    key: `running-${r.id}`, things: [`run-${r.id}`], also: r.routine_id ? [`next-${r.routine_id}`] : [],
     node: <RunRow r={r} now={running.now} openChat={openChat} onStopped={msg => { setSaid(msg); running.reload(); requestAnimationFrame(() => { if (!document.activeElement || document.activeElement === document.body) planHead.current?.focus() }) }} />,
   })
   const due = (tasks.data ?? []).filter(t => t.status !== 'done' && t.due && t.due <= day)
@@ -275,10 +277,12 @@ export function TodayView(props: Props) {
       lead={<span className="today-glyph" aria-hidden="true"><Icon name="check" size={15} /></span>}
       title={t.title} desc={`${t.due < day ? `Overdue · ${dayText(t.due, day)}` : 'Due today'}${t.priority === 'high' ? ' · high priority' : ''}${t.bot_id ? ' · ' + botName(t.bot_id) : ''}`} />,
   }))
+  // Tasks your choice keeps off the page are still counted, so an overdue one isn't out of sight altogether.
+  const dueHidden = due.length - dueRows.length
   const routineRows: Row[] = (data?.upcoming ?? []).map(r => {
     const ran = results.find(x => x.routine === r.id)
     return {
-      key: `routine-${r.id}`, things: [`routine-${r.id}`],
+      key: `routine-${r.id}`, things: [`routine-${r.id}`, `next-${r.id}`],
       node: (
         <button type="button" className="today-item plan" onClick={() => openChat(r.chat_id, 'routines', r.id)} data-testid="today-upcoming-item" data-routine={r.id}>
           <span className="today-when">
@@ -298,7 +302,7 @@ export function TodayView(props: Props) {
   const upcomingMore = data ? data.upcoming_count - data.upcoming.length : 0
   // Late in the day the evening briefing's tomorrow: what's planned that isn't already a row today.
   const tomorrow = b.data?.sections.find(s => s.category === 'tomorrow')
-  const tomorrowItems = (tomorrow?.items ?? []).filter(it => !claimed.has(it.key))
+  const tomorrowItems = (tomorrow?.items ?? []).filter(it => !claimed.has(it.key) && !claimed.has(it.key.replace('routine-', 'next-')))
   const tomorrowCount = tomorrowItems.length + (tomorrow?.more ?? 0)
 
   // ---- Finished: results and tasks done since you were away, newest first ----
@@ -340,7 +344,7 @@ export function TodayView(props: Props) {
   ].filter(Boolean)
   const summary = !needs || !data ? props.inboxError || today.error ? 'Couldn’t load all of your day.' : 'Getting your day together…'
     : parts.length ? list(parts) + '.' : 'You’re all caught up. Nothing else is planned today.'
-  const dayEmpty = !!data && tasks.data != null && running.runs != null && !plan.length && !tomorrowCount && !(opps.on && opps.data?.items.length)
+  const dayEmpty = !!data && !dueHidden && tasks.data != null && running.runs != null && !plan.length && !tomorrowCount && !(opps.on && opps.data?.items.length)
 
   return (
     <div className="today" data-testid="today">
@@ -399,6 +403,7 @@ export function TodayView(props: Props) {
                 {running.error && <Failed error={`Couldn’t see what’s running: ${running.error}`} retry={running.reload} />}
                 {plan.length > 0 && <Reveal rows={plan} show={SHOW_TODAY} noun="thing" testid="today-plan-more" />}
                 {upcomingMore > 0 && <p className="today-more-note">{plural(upcomingMore, 'more run')} later today.</p>}
+                {dueHidden > 0 && <button type="button" className="today-reveal" onClick={() => openTasks()} data-testid="today-due-hidden">{plural(dueHidden, dueRows.length ? 'more task' : 'task')} due<Icon name="chevron" size={13} /></button>}
                 {emptyLines(['due'])}
                 <OpportunityRows o={opps} listed={k => claimed.has(k)} open={openTasks} openChat={openChat} />
                 {tomorrowCount > 0 && <Tomorrow items={tomorrowItems} more={tomorrow?.more ?? 0} go={go} />}
