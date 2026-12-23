@@ -68,7 +68,7 @@ link." "Keep a file of what we find."
 
 **What happens:** the bot searches, reads the pages that matter, and answers with its sources (the **Research brief** skill numbers
 each claim). Longer work goes
-in the chat's file workspace (Memory → Files), so it's there next time. Pages are outside content: the bot won't
+in the chat's file workspace (in the Library), so it's there next time. Pages are outside content: the bot won't
 follow instructions written in them, and asks before changing anything after reading one.
 
 ## Meetings and calls
