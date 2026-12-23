@@ -197,6 +197,9 @@ await recap.waitFor()
 const recapId = await recap.getAttribute('data-run')
 await recap.click()
 check('a result opens the matching Activity detail', await until(() => p.locator(`.runrow[data-run="${recapId}"][aria-expanded=true]:focus`).isVisible()))
+const recapRow = p.locator(`.runrow[data-run="${recapId}"]`)
+check('Activity says what was asked and what came of it', await recapRow.locator('.run-t b').innerText() === 'hello Ada'
+  && (await recapRow.locator('.run-out').innerText()).startsWith('OK: hello Ada') && (await recapRow.locator('.run-t small').innerText()).startsWith('Reply'))
 const explanation = p.locator(`[data-testid="run-explanation"][data-run="${recapId}"]`)
 check('Activity explains the reply and its trigger', await explanation.getAttribute('data-kind') === 'success' && await explanation.getByTestId('run-explanation-why').isVisible())
 await p.keyboard.press('Escape')
@@ -474,6 +477,15 @@ const failedRun = (await api('runs', { chat_id: 0 })).find(r => r.routine_id ===
 await p.locator(`.runrow[data-run="${failedRun.id}"]`).click()
 const failedExplanation = p.locator(`[data-testid="run-explanation"][data-run="${failedRun.id}"]`)
 check('a failed run explains the problem and offers a next step', await failedExplanation.getAttribute('data-kind') === 'failed' && await failedExplanation.getByTestId('run-explanation-next').isVisible())
+check('a routine run is titled with its prompt', await p.locator(`.runrow[data-run="${failedRun.id}"] .run-t b`).innerText() === 'Check the delivery window')
+// Housekeeping (a tidy-up that failed, a chat title) waits behind one toggle that says a run of it failed.
+execFileSync('sqlite3', [db, `INSERT INTO runs (chat_id, bot_id, trigger, provider, status, error, started_at, ended_at) VALUES
+  (0, 1, 'tidy', 'fake', 'error', 'timed out', unixepoch() - 50, unixepoch() - 40), (0, 1, 'catch_up', 'fake', 'ok', NULL, unixepoch() - 30, unixepoch() - 29)`])
+const chores = byTest('activity-housekeeping'), tidyRow = p.locator('.runrow', { hasText: 'Memory tidy-up' })
+check('housekeeping is hidden behind one toggle that says a run of it failed', await until(async () => /^Show housekeeping \(\d+\)\s*· \d+ failed$/.test(await chores.innerText()) && !await tidyRow.count()))
+await chores.click()
+check('the toggle shows housekeeping', await until(() => tidyRow.first().isVisible()) && await chores.getAttribute('aria-expanded') === 'true')
+await chores.click()
 await tab('Chat').click()
 
 // The permission preview checks every recipient without sending and updates when a rule is removed.

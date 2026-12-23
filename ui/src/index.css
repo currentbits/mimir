@@ -764,25 +764,23 @@ button.chat-pill:active { transform: translateX(-50%) scale(0.97); }
 
 /* ---------------- activity ---------------- */
 
-.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px; }
-.stat { padding: 14px 16px; border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-sm); }
-.stat dt { font-size: 12px; color: var(--text-3); font-weight: 500; }
-.stat dd { margin: 6px 0 0; font: 600 28px/1.1 var(--sans); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.stat dd small { font-size: 20px; font-weight: 400; color: var(--text-3); margin: 0 3px; vertical-align: 2px; }
-.stat dd small.bad { color: var(--danger); }
-.stat p { margin: 4px 0 0; font-size: 11px; color: var(--text-3); line-height: 1.35; }
-.runrow { width: 100%; display: grid; grid-template-columns: 24px minmax(0, 1fr) 104px 104px 56px 52px 14px; gap: 14px; align-items: center; padding: 8px 16px; border: 0; background: none; text-align: left; transition: background-color 120ms ease; }
+/* One line of 30-day totals, then each run: what was asked, what came of it, and small what kind, which bot, when. */
+.activity-totals { margin: -6px 0 14px; font-size: 12.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.activity-totals .bad, .activity-chores .bad, .run-out.bad { color: var(--danger); }
+.activity-chores { margin-top: 10px; color: var(--text-3); }
+.run-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.runrow { width: 100%; display: grid; grid-template-columns: 8px minmax(0, 1fr) 14px; gap: 12px; align-items: start; padding: 10px 16px; border: 0; background: none; text-align: left; transition: background-color 120ms ease; }
 .runrow:hover { background: var(--hover); }
-.runhead { display: grid; grid-template-columns: 24px minmax(0, 1fr) 104px 104px 56px 52px 14px; background: var(--hover); gap: 14px; padding: 9px 16px 8px; border-bottom: 1px solid var(--line); font-size: 11px; font-weight: 600; color: var(--text-2); }
-.runhead .num { font-size: 11px; color: var(--text-2); }
-.no-tools .runrow, .no-tools .runhead { grid-template-columns: 24px minmax(0, 1fr) 104px 104px 56px 14px; }
-.no-tools .runrow > :nth-child(6), .no-tools .runhead > :nth-child(6) { display: none; }
+.runrow > .dot { margin-top: 6px; }
+.runrow > .icon { margin-top: 2px; }
 .runrow + .run-detail, .run + .run { border-top: 0.5px solid var(--line); }
-.run-t { display: grid; min-width: 0; }
-.run-t b { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.run-t small { font-size: 13px; color: var(--text-3); }
-.run-bot { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12.5px; color: var(--text-2); }
-.run-bot span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-t { display: grid; gap: 2px; min-width: 0; }
+.run-t > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.run-t b { font-size: 13.5px; font-weight: 500; }
+.runrow[aria-expanded="true"] .run-t b { white-space: normal; overflow-wrap: anywhere; }
+.run-out { font-size: 13px; color: var(--text-2); }
+.run-t small { font-size: 12px; color: var(--text-3); }
+.run-t small .avatar { display: inline-block; vertical-align: -2px; margin-right: 1px; }
 .num { font-size: 13px; color: var(--text-2); text-align: right; font-variant-numeric: tabular-nums; font-feature-settings: 'tnum'; }
 .runrow .icon { color: var(--text-2); transition: transform 160ms ease; }
 .runrow[aria-expanded="true"] .icon { transform: rotate(90deg); }
@@ -911,14 +909,11 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
   }
   .tabbar button.on { color: var(--text); }
   .tabbar .badge { position: absolute; top: 6px; left: calc(50% + 8px); }
-  .presets, .stats, .provider-cards, .tool-grid { grid-template-columns: 1fr; }
+  .presets, .provider-cards, .tool-grid { grid-template-columns: 1fr; }
   .tool-grid .row:nth-child(odd) { border-right: 0; }
-  .runrow { grid-template-columns: 16px 1fr 70px 14px; }
-  .runhead { display: none; }
   /* A routine's actions go under its text, so the task gets the width. */
   .routine { grid-template-columns: 26px 1fr; }
   .routine-actions { grid-column: 2; margin: 4px 0 0 -2px; }
-  .runrow .run-bot, .runrow .num:nth-of-type(1), .runrow .num:nth-of-type(2) { display: none; }
 }
 
 /* ================= motion =================
@@ -956,16 +951,16 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .onboard.fade-in { animation-duration: 520ms; }
 
 /* Lists cascade in on first show (rows that update in place don't replay). */
-.mem-list > *, .presets > *, .stats > *, .accounts > *, .provider-cards > *, .starters > *, .tips > *,
+.mem-list > *, .presets > *, .accounts > *, .provider-cards > *, .starters > *, .tips > *,
 .group > .routine, .group > .run, .group > .inbox-row, .inbox-list > *, .suggest > .sugg, .col > .group-wrap {
   animation: rise 460ms var(--spring) both;
 }
-:is(.mem-list, .presets, .stats, .accounts, .provider-cards, .starters, .tips, .group, .suggest, .col) > :nth-child(2) { animation-delay: 35ms; }
-:is(.mem-list, .presets, .stats, .accounts, .provider-cards, .starters, .tips, .group, .suggest, .col) > :nth-child(3) { animation-delay: 70ms; }
-:is(.mem-list, .presets, .stats, .accounts, .provider-cards, .starters, .tips, .group, .suggest, .col) > :nth-child(4) { animation-delay: 105ms; }
-:is(.mem-list, .presets, .stats, .accounts, .provider-cards, .starters, .tips, .group, .suggest, .col) > :nth-child(5) { animation-delay: 140ms; }
-:is(.mem-list, .presets, .stats, .accounts, .provider-cards, .starters, .tips, .group, .suggest, .col) > :nth-child(6) { animation-delay: 170ms; }
-:is(.mem-list, .presets, .stats, .accounts, .provider-cards, .starters, .tips, .group, .suggest, .col) > :nth-child(n+7) { animation-delay: 200ms; }
+:is(.mem-list, .presets, .accounts, .provider-cards, .starters, .tips, .group, .suggest, .col) > :nth-child(2) { animation-delay: 35ms; }
+:is(.mem-list, .presets, .accounts, .provider-cards, .starters, .tips, .group, .suggest, .col) > :nth-child(3) { animation-delay: 70ms; }
+:is(.mem-list, .presets, .accounts, .provider-cards, .starters, .tips, .group, .suggest, .col) > :nth-child(4) { animation-delay: 105ms; }
+:is(.mem-list, .presets, .accounts, .provider-cards, .starters, .tips, .group, .suggest, .col) > :nth-child(5) { animation-delay: 140ms; }
+:is(.mem-list, .presets, .accounts, .provider-cards, .starters, .tips, .group, .suggest, .col) > :nth-child(6) { animation-delay: 170ms; }
+:is(.mem-list, .presets, .accounts, .provider-cards, .starters, .tips, .group, .suggest, .col) > :nth-child(n+7) { animation-delay: 200ms; }
 
 /* Things that open in place unfold from where you clicked. */
 .run-detail, .row-block, .editor-card, .routine-inline, .howto, .hint.warn, .notice, .pair, .connect-wait {
@@ -1013,7 +1008,7 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .switch:checked:active:not(:disabled)::after { transform: translateX(9px); }
 
 /* Touchable surfaces: lift on hover, settle on press, instantly. */
-.preset, .account, .provider-card, .starter, .chip, .mem, .stat {
+.preset, .account, .provider-card, .starter, .chip, .mem {
   transition: transform 380ms var(--spring), box-shadow 240ms ease, border-color 200ms ease, color 160ms ease;
 }
 .account:hover, .starter:hover { transform: translateY(-1px); box-shadow: var(--shadow-md); }

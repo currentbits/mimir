@@ -223,7 +223,7 @@ the bot's and the day's.
 Tokens read back from the AI's cache (Claude Code and Codex send the bot's instructions that way) count a tenth, as
 they're billed, so a cap isn't eaten by the same instructions read again; each routine shows what it uses on average
 on that scale, which is a good guide for its cap. An AI that doesn't report what it used (some local models) gets an
-estimate from the text, about four characters a token, shown with ≈ in Activity, so caps still apply to it. Where the AI reports them (Claude Code does), Limits also shows
+estimate from the text, about four characters a token, marked "about" in an opened run in Activity, so caps still apply to it. Where the AI reports them (Claude Code does), Limits also shows
 your plan's own windows: how much of the 5-hour and weekly windows is used, and when each resets.
 
 **Model for routines** (also in Limits) runs every routine on a lighter model of the same account, e.g. `haiku` on
@@ -274,7 +274,7 @@ If Mimir stops in the middle of a one-off (it was quit, crashed, or the computer
 again on its own, since it may have done part of it already (sent an email, say). Next time Mimir starts, it waits in
 Needs you as *interrupted*, with **Run again**.
 
-Activity shows where each result went: *sent to telegram*, *in the digest*, *on its card*, *only in the log*, *in the app*. When the
+A run opened in Activity shows where its result went: *sent to telegram*, *in the digest*, *on its card*, *only in the log*, *in the app*. When the
 messaging app didn't take it (tried twice), that's an item in Needs you, and the result is still in Activity.
 
 Every run starts a fresh conversation with the AI, so a routine that runs every 15 minutes doesn't grow its context

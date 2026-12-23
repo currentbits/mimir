@@ -34,6 +34,10 @@ export type Run = {
   status: 'running' | 'ok' | 'error' | 'missed' | 'unchanged'; error: string | null; started_at: number; server_hour?: number | null; ended_at: number | null
   tokens_in: number; tokens_out: number; cost_usd: number | null; tool_calls: number
   delivered?: string | null; repeats?: number; streak?: number; pauses?: boolean; cache_read?: number; cache_write?: number; estimated?: boolean
+  /** What it was asked, as one plain line the server cut (the person's message, the task, the routine's prompt); none for housekeeping. */
+  asked?: string | null
+  /** A task handed over: the bot whose run asked for it. */
+  parent_bot?: number | null
 }
 
 export type Approval = { id: number; bot_id: number; chat_id: number; tool: string; summary: string; created_at: number; expires_at: number; guest?: boolean; kind?: 'rule' | 'guarded' | 'guest' | 'login' | 'plan' | 'bot' | 'send' | 'takeover' | 'signin' | 'remind' | 'unasked' | 'loop' | 'sensitive' | 'drift' | 'userfile' | 'target' | 'shell'; site?: string | null; parked?: boolean; allowed_before?: number

@@ -2,25 +2,57 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import { LoadingRows } from '../foundation'
 import { invoke } from '../api'
 import { ago, tok, usd } from '../format'
-import { Markdown } from '../markdown'
+import { Markdown, splitSent } from '../markdown'
 import { ask, Avatar, Empty, Icon } from '../ui'
 import { when, useLoad, Bots, RUN_DOT } from '../shared'
 import type { Run, Routine } from '../types'
 import { explainRun, RunExplanation, type ToolCall } from './run-explanation'
+import { failure } from './inbox'
 
 type Totals = { runs: number; errors: number; tokens_in: number; tokens_out: number; cost_usd: number }
 
+/** What started a run, in a word or two. */
 export const RUN_TITLE: Record<Run['trigger'], string> = { message: 'Reply', project: 'Project request', routine: 'Routine', rehearsal: 'Rehearsal', tidy: 'Memory tidy-up', delegated: 'Task from another bot', reported: 'Report on a handed-over task', import: 'Memory import', know_me: 'Getting to know you', check: 'Checked a suggestion', catch_up: 'Chat title' }
 
-/** "Quiet check · Weekdays at 8:30 AM"; a deleted routine keeps its number. */
-const runTitle = (r: Run, routine?: Routine) =>
-  r.trigger !== 'routine' ? RUN_TITLE[r.trigger] : routine ? `${routine.quiet ? 'Quiet check' : routine.followup ? 'Follow-up' : routine.once ? 'One-off' : 'Routine'} · ${when(routine)}` : `Routine #${r.routine_id}`
+/** Runs Mimir does for itself rather than for something asked (the server's HOUSEKEEPING): Activity tucks them away. */
+export const HOUSEKEEPING = new Set<Run['trigger']>(['tidy', 'catch_up', 'import', 'check', 'know_me'])
+
+/** What kind of run it was: "Reply", "Quiet check · Weekdays at 8:30 AM", "Task from Scout". A deleted routine keeps its number. */
+export function runKind(r: Run, routine?: Routine, botName?: (id: number) => string): string {
+  if (r.trigger === 'delegated' && r.parent_bot != null && botName) return `Task from ${botName(r.parent_bot)}`
+  if (r.trigger !== 'routine') return RUN_TITLE[r.trigger]
+  return routine ? `${routine.quiet ? 'Quiet check' : routine.followup ? 'Follow-up' : routine.once ? 'One-off' : 'Routine'} · ${when(routine)}` : `Routine #${r.routine_id}`
+}
+
+/** A run's title as one plain line: what it was asked (the person's message, the task, the routine's prompt, as the
+ *  server cuts it), else what kind of run it was. Today's Finished rows and Inbox's failed ones can use it too. */
+export const runTitle = (r: Run, routine?: Routine, botName?: (id: number) => string) => r.asked || runKind(r, routine, botName)
+
+/** The start of a reply as one plain line: no Markdown marks, links as their words, no tables or sent-file lines. */
+const replyLine = (text: string) => splitSent(text)[0].split('\n').filter(l => !l.trim().startsWith('|')).join('\n')
+  .replace(/```[\s\S]*?```/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+  .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '').replace(/[*_`~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 240)
+
+const STOPPED = ['Stopped by you', 'Paused']
+
+/** What came of a run, in a few words: the start of its reply, what went wrong, "Nothing new", "Working…". */
+export function runOutcome(r: Run): { text: string; bad?: boolean } {
+  const err = r.error?.trim()
+  if (r.status === 'running') return { text: 'Working…' }
+  if (r.status === 'unchanged') return { text: 'Nothing new' }
+  if (r.status === 'error' && err === 'Paused') return { text: 'Its bot was paused before it finished' }
+  if (r.status === 'error' && err === 'Stopped by you') return { text: r.trigger === 'message' ? 'You stopped it' : 'Stopped before it finished' }
+  if (r.status !== 'ok' || r.delivered?.startsWith('not sent')) return { text: failure(r.error, r.status, r.delivered).title, bad: true }
+  if (r.reply == null) return { text: 'Done' }
+  return { text: replyLine(r.reply) || 'Nothing new' }
+}
 
 export function ActivityView({ chatId, initialRun }: { chatId: number; initialRun?: number }) {
   const runs = useLoad(() => invoke<Run[]>('runs', { chatId, runId: initialRun }), [chatId, initialRun], 3000)
   const routines = useLoad(() => invoke<Routine[]>('routines', { chatId }), [chatId], 30000)
   const totals = useLoad(() => invoke<Totals>('run_totals', { chatId }), [chatId], 10000)
   const [open, setOpen] = useState<number | null>(initialRun ?? null)
+  const [chores, setChores] = useState(false)
   const target = useRef<HTMLButtonElement>(null)
   const found = runs.data?.some(r => r.id === initialRun)
   useEffect(() => {
@@ -29,50 +61,59 @@ export function ActivityView({ chatId, initialRun }: { chatId: number; initialRu
     target.current?.scrollIntoView({ block: 'center' })
   }, [initialRun, found])
   const botOf = useContext(Bots)
+  const name = (id: number) => botOf(id).name
   const list = runs.data ?? []
   const t = totals.data
   if (!runs.data) return runs.error
     ? <p role="alert" className="error">{runs.error} <button className="btn btn-sm" onClick={runs.reload}>Retry</button></p>
     : <LoadingRows label="Loading activity" />
-  if (!list.length) return <Empty icon="activity" title="No activity yet">Each reply, routine and tidy-up shows up here with its model, tokens, cost and every tool it used.</Empty>
+  if (!list.length) return <Empty icon="activity" title="No activity yet">Each thing you ask here, and each routine, shows up with what came of it.</Empty>
+  // Housekeeping stays tucked away unless asked for, or a link points at one of its runs.
+  const chore = list.filter(r => HOUSEKEEPING.has(r.trigger))
+  const choreFailed = chore.filter(r => r.status === 'missed' || r.status === 'error' && !STOPPED.includes(r.error?.trim() ?? '')).length
+  const shown = chores ? list : list.filter(r => !HOUSEKEEPING.has(r.trigger) || r.id === initialRun)
   return (
     <>
       <div className="page-head"><div><h1 className="display">Activity</h1>
-        <p className="lead">Recent runs in this chat, with totals for the last 30 days.</p></div></div>
+        <p className="lead">What was asked in this chat, and what came of it.</p></div></div>
       {initialRun && !found && <p role="status" className="hint">That run is no longer in this chat’s history.</p>}
-      {t && (
-        <dl className="stats" aria-label="Last 30 days">
-          <div className="stat"><dt>AI runs</dt><dd>{t.runs}{t.errors ? <small className="bad"> · {t.errors} failed</small> : null}</dd></div>
-          <div className="stat"><dt>Tokens in → out</dt><dd>{tok(t.tokens_in)} <small aria-hidden="true">→</small> {tok(t.tokens_out)}</dd></div>
-          <div className="stat"><dt>API-equivalent cost</dt><dd>{usd(t.cost_usd)}</dd></div>
-        </dl>
+      {t && t.runs > 0 && (
+        <p className="activity-totals" data-testid="activity-totals">
+          30 days: {t.runs} {t.runs === 1 ? 'run' : 'runs'}{t.errors ? <span className="bad">, {t.errors} failed</span> : null} · {tok(t.tokens_in + t.tokens_out)} tokens · <span title="What it would cost at API prices">{usd(t.cost_usd)}<span className="run-sr"> at API prices</span></span>
+        </p>
       )}
-      {/* No run used a tool: the Tools column goes, and the run gets its width. */}
-      <div className={'group' + (list.some(r => r.tool_calls) ? '' : ' no-tools')}>
-        {list.length > 0 && <div className="runhead" aria-hidden="true"><span /><span>Run</span><span>Bot</span><span className="num">Tokens in → out</span><span className="num">Cost</span><span className="num">Tools</span><span /></div>}
-        {list.map(r => {
-          const b = botOf(r.bot_id)
-          const routine = routines.data?.find(x => x.id === r.routine_id)
-          // A handed-over task names the bot that asked for it.
-          const asker = r.parent_run ? list.find(x => x.id === r.parent_run) : undefined
-          const title = asker ? `Task from ${botOf(asker.bot_id).name}` : runTitle(r, routine)
-          return (
-            <div key={r.id} className="run">
-              <button ref={r.id === initialRun ? target : undefined} data-run={r.id} className="runrow" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
-                <span className={'dot ' + RUN_DOT[r.status]} />
-                <span className="run-t" title={routine?.prompt}><b>{title}</b>
-                  <small>{ago(r.started_at)}{r.status === 'error' ? ' · failed' : r.status === 'missed' ? ' · missed' : r.status === 'unchanged' ? ' · unchanged, no AI run' : r.ended_at ? ` · ${r.ended_at - r.started_at}s` : ' · running'}{r.model && r.status !== 'unchanged' ? ` · ${r.model}` : ''}{r.delivered ? ` · ${r.delivered.startsWith('not sent') ? 'not sent' : r.delivered}` : ''}</small></span>
-                <span className="run-bot"><Avatar id={b.id} name={b.name} size={20} still /><span>{b.name}</span></span>
-                <span className="num">{r.status === 'running' ? '…' : r.status === 'error' || r.status === 'missed' || r.status === 'unchanged' ? '—' : <span title={r.estimated ? 'Estimated from the text: this AI doesn’t say what it used' : r.cache_read || r.cache_write ? `${tok(r.cache_read ?? 0)} of the input came from the AI’s cache, ${tok(r.cache_write ?? 0)} was written to it` : undefined}>{r.estimated ? '≈ ' : ''}{tok(r.tokens_in)} → {tok(r.tokens_out)}</span>}</span>
-                <span className="num">{r.cost_usd != null ? usd(r.cost_usd) : '—'}</span>
-                <span className="num">{r.tool_calls ? `${r.tool_calls} ${r.tool_calls === 1 ? 'tool' : 'tools'}` : ''}</span>
-                <Icon name="chevron" size={14} />
-              </button>
-              {open === r.id && <RunDetail run={r} title={title} routine={routine} routinesKnown={!!routines.data} asker={asker ? botOf(asker.bot_id).name : null} />}
-            </div>
-          )
-        })}
-      </div>
+      {shown.length ? (
+        <div className="group">
+          {shown.map(r => {
+            const b = botOf(r.bot_id)
+            const routine = routines.data?.find(x => x.id === r.routine_id)
+            const kind = runKind(r, routine, name)
+            const title = r.asked || kind
+            const out = runOutcome(r)
+            return (
+              <div key={r.id} className="run">
+                <button ref={r.id === initialRun ? target : undefined} data-run={r.id} className="runrow" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
+                  <span className={'dot ' + RUN_DOT[r.status]} />
+                  <span className="run-t">
+                    <b>{title}</b>
+                    <span className={'run-out' + (out.bad ? ' bad' : '')}>{out.text}</span>
+                    <small>{title !== kind && <>{kind} · </>}<Avatar id={b.id} name={b.name} size={14} still /> {b.name} · {ago(r.started_at)}</small>
+                  </span>
+                  <Icon name="chevron" size={14} />
+                </button>
+                {open === r.id && <RunDetail run={r} title={kind} routine={routine} routinesKnown={!!routines.data} asker={r.parent_bot != null ? name(r.parent_bot) : null} />}
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <p className="hint" data-testid="activity-only-housekeeping">Nothing asked here yet: so far only Mimir’s own housekeeping, such as tidying memory and naming this chat.</p>
+      )}
+      {chore.length > 0 && (
+        <button type="button" className="btn btn-sm btn-ghost activity-chores" aria-expanded={chores} onClick={() => setChores(!chores)} data-testid="activity-housekeeping">
+          {chores ? 'Hide housekeeping' : `Show housekeeping (${chore.length})`}{choreFailed > 0 && <span className="bad"> · {choreFailed} failed</span>}
+        </button>
+      )}
       <ClearHistory chatId={chatId} onDone={() => runs.reload()} />
     </>
   )
