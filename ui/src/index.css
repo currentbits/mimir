@@ -321,24 +321,45 @@ a.btn { text-decoration: none; }
 
 /* ---------------- approvals ---------------- */
 
-.approvals { position: absolute; top: 60px; left: 50%; transform: translateX(-50%); width: min(620px, calc(100% - 32px)); z-index: 10; display: grid; gap: 8px; }
+/* A card sits in the flow where it was asked (the end of its chat's thread, the inbox): it never covers anything. */
 .approval {
   display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; padding: 12px 12px 12px 14px;
-  border-radius: 14px; background: color-mix(in srgb, var(--surface) 96%, transparent);
-  backdrop-filter: saturate(180%) blur(24px); -webkit-backdrop-filter: saturate(180%) blur(24px);
-  box-shadow: var(--shadow-lg); position: relative; overflow: hidden;
-  animation: drop-in 320ms cubic-bezier(.2, .9, .25, 1);
+  border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-sm); position: relative; overflow: hidden;
 }
-@keyframes drop-in { from { opacity: 0; transform: translateY(-10px) scale(0.98); } to { opacity: 1; transform: none; } }
-.approval .ask { font-size: 11.5px; color: var(--pending); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.approval .what { font-size: 13.5px; font-weight: 500; margin-top: 2px; line-height: 1.35; }
+.approval .ask { font-size: 11.5px; color: var(--pending); font-weight: 600; }
+.approval .what { font-size: 13.5px; font-weight: 500; margin-top: 2px; line-height: 1.35; white-space: pre-line; }
+.approval .what-note { font-weight: 400; color: var(--text-2); }
 .approval .choices { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .approval-main { min-width: 0; }
-.approval.inline { background: var(--surface); box-shadow: var(--shadow-sm); backdrop-filter: none; -webkit-backdrop-filter: none; animation: rise 460ms var(--spring) both; }
 .approval .parked { margin-top: 3px; font-size: 11.5px; color: var(--text-3); }
-.approval .what.plan { white-space: pre-line; }
-.approval .draft-edit { display: grid; gap: 6px; margin-top: 4px; }
+/* An email: who it's from and to as labelled lines, then its text as written, line breaks and all. */
+.approval .email-head { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; margin: 6px 0 0; font-size: 13px; line-height: 1.4; }
+.approval .email-head dt { color: var(--text-3); font-size: 12px; line-height: 1.55; }
+.approval .email-head dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+.approval .email-body { margin-top: 8px; padding: 9px 11px; border-radius: 9px; border: 0.5px solid var(--line); background: var(--bg); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval .draft-edit { display: grid; gap: 8px; margin-top: 4px; }
+.approval .draft-edit .email-head { margin: 0; }
+.approval .draft-field { display: grid; gap: 3px; font-size: 12px; color: var(--text-3); }
 .approval .draft-edit .textarea { resize: vertical; }
+/* In a chat: at the end of the thread, after the reply that asked. */
+.chat-asks { display: contents; }
+/* Requests not on screen: one line at the top of the main area, in the flow (it pushes the page down). Its edges drag
+   the window on a Mac, like the chat's header. */
+.approval-bar {
+  flex: none; display: flex; justify-content: center; padding: 6px 14px; border-bottom: 0.5px solid var(--line);
+  background: color-mix(in srgb, var(--pending-soft) 55%, var(--bg)); animation: unfold 360ms var(--spring) both;
+}
+.approval-bar-btn {
+  max-width: 760px; min-height: 32px; display: flex; align-items: center; gap: 8px; padding: 4px 12px;
+  border: 0; border-radius: 9px; background: none; color: var(--text); font: inherit; font-size: 13px; line-height: 1.35; text-align: left; cursor: pointer;
+}
+.approval-bar-btn:hover { background: color-mix(in srgb, var(--pending) 10%, transparent); }
+.approval-bar-btn .icon { flex: none; color: var(--pending); }
+.approval-bar-btn .ab-text { min-width: 0; }
+.approval-bar-btn .ab-soon { color: var(--pending); font-weight: 600; }
+.approval-bar-btn .ab-sep { color: var(--text-3); }
+.approval-bar-btn b { flex: none; font-weight: 600; color: var(--pending); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .approval .deny-why { flex-wrap: nowrap; }
 .approval .deny-why .input { min-width: 180px; }
 .approval .learned { margin-top: 3px; font-size: 11.5px; color: var(--text-2); font-weight: 500; }
@@ -465,6 +486,7 @@ button.chat-pill:active { transform: translateX(-50%) scale(0.97); }
 .pinned-card summary::-webkit-details-marker { display: none; }
 .pinned-card .pinned-title { font-family: var(--serif); color: var(--text); font-size: 14px; flex: 1; }
 .pinned-card .hint { font-size: 11px; }
+.pinned-acts { display: flex; align-items: center; gap: 7px; }
 .pinned-card[open] summary { margin-bottom: 6px; }
 .pinned-card .md { max-height: 260px; overflow-y: auto; }
 .sample { display: grid; gap: 8px; }
@@ -567,7 +589,23 @@ button.chat-pill:active { transform: translateX(-50%) scale(0.97); }
 .msg-copy:active { transform: scale(0.9); }
 .msg-copy.done { color: var(--live); }
 .msg-copy.done .icon { animation: pop 320ms var(--spring-soft) both; }
-@media (hover: none) { .msg-copy { opacity: 1; transform: none; } }
+/* The actions for one message, for a keyboard or screen reader on touch (a long press opens them for a finger). */
+.msg-more { display: none; }
+/* Touch: no hover, so no icons beside messages (a long press opens their menu), only "Copied" and "Open task" once
+   done. A long press doesn't select a message's text: Select text in that menu does. */
+@media (hover: none) {
+  .msg-tools > .msg-copy:not(.done), .msg-user > .msg-copy:not(.done) { display: none; }
+  .msg-copy { opacity: 1; transform: none; }
+  .msg-copy.done { width: 44px; height: 44px; }
+  .msg-more {
+    display: grid; place-items: center; position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%);
+    border: 0; border-radius: 99px; background: none; color: var(--text-3);
+  }
+  .msg-more:focus-visible { position: static; width: 44px; height: 44px; clip-path: none; }
+  .thread .msg-user, .thread .msg-bubble { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .thread .msg-user a, .thread .msg-bubble a { -webkit-touch-callout: default; }
+  .thread .msg-user.text-select, .thread .msg-bubble.text-select { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+}
 .send-failed { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
 .send-failed .error { margin: 0; }
 .send-failed .sf-text { margin-right: auto; font-size: 13px; color: var(--danger); min-width: 0; }
@@ -590,7 +628,7 @@ button.chat-pill:active { transform: translateX(-50%) scale(0.97); }
 .typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); animation: typing 1.2s infinite ease-in-out; }
 .typing i:nth-child(2) { animation-delay: .15s; } .typing i:nth-child(3) { animation-delay: .3s; }
 @keyframes typing { 0%, 60%, 100% { opacity: .3; transform: none; } 30% { opacity: 1; transform: translateY(-2px); } }
-@media (prefers-reduced-motion: reduce) { .typing i { animation: none; opacity: .6; } .fade-in, .approval { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .typing i { animation: none; opacity: .6; } .fade-in, .approval, .approval-bar { animation: none; } }
 
 .composer-wrap { position: sticky; bottom: 0; padding: 10px 32px 18px; background: linear-gradient(to bottom, transparent, var(--bg) 26%); }
 .composer {
@@ -1049,8 +1087,8 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .progress i.on { background: var(--line-strong); }
 .progress i.on::after { transform: none; }
 
-/* Approval banner: drops in on a spring, and its timer is a smooth gauge. */
-.approval { animation: drop-in 520ms var(--spring) both; }
+/* An approval card rises in on a spring, and its timer is a smooth gauge. */
+.approval { animation: rise 460ms var(--spring) both; }
 .approval.leaving { animation: lift-out 240ms var(--ease-out) both; pointer-events: none; }
 .sugg.leaving { animation: fade-out 240ms var(--ease-out) both; pointer-events: none; }
 .approval .choices .btn-primary { transition: transform 120ms ease, background-color 160ms ease, box-shadow 240ms ease; }
@@ -1228,7 +1266,6 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .decide-all { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
 .decide-all .decide-note { font-size: 11.5px; color: var(--text-3); }
 .section-title:has(.decide-all) { flex-wrap: wrap; row-gap: 6px; }
-.approvals > .decide-all { justify-content: flex-end; margin-bottom: 6px; }
 /* Allow all, Deny all and Always: a list read before it's decided. Every action whole, scrolling between the title and
    the buttons, on a phone as on a desktop. */
 .confirm-box { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); grid-template-rows: auto minmax(0, 1fr) auto; }
@@ -1244,12 +1281,6 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .confirm-why { font-size: 11.5px; line-height: 1.4; color: var(--text-2); font-weight: 500; }
 .confirm-line { position: relative; padding-left: 14px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .confirm-line::before { content: '•'; position: absolute; left: 2px; color: var(--text-3); }
-.approval-notice {
-  display: flex; align-items: center; gap: 8px; justify-self: center; padding: 7px 14px; border: 0; border-radius: 999px;
-  background: color-mix(in srgb, var(--surface) 96%, transparent); box-shadow: var(--shadow-lg); color: var(--pending);
-  font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; animation: drop-in 320ms cubic-bezier(.2, .9, .25, 1);
-}
-.approval-notice b { color: var(--text); margin-left: 4px; }
 .perm-all { display: flex; gap: 4px; }
 .goal-check { margin: 4px 0 8px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 13px; }
 .goal-check p { margin: 0; }
@@ -1400,9 +1431,53 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 /* Approval cards: the ask keeps a readable width; the choices wrap under each other before squeezing it. */
 .approval { grid-template-columns: auto minmax(260px, 1fr) auto; }
 .approval .choices { flex-wrap: wrap; max-width: 300px; }
-.approval .what, .approval .scope span, .approval .risk { overflow-wrap: anywhere; }
+.approval .what, .approval .ask, .approval .scope span, .approval .risk { overflow-wrap: anywhere; }
+/* An email reads at the card's full width, its choices under it. */
+.approval:has(.email-head) { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+.approval:has(.email-head) .choices { grid-column: 2; max-width: none; }
 /* A phone: the choices go under the ask, at full width, so neither is squeezed off the screen. */
-@media (max-width: 560px) { .approval { grid-template-columns: auto minmax(0, 1fr); } .approval .choices { grid-column: 1 / -1; max-width: none; } }
+@media (max-width: 560px) { .approval { grid-template-columns: auto minmax(0, 1fr); } .approval .choices, .approval:has(.email-head) .choices { grid-column: 1 / -1; max-width: none; } }
+/* A phone: every control in the chat and on approval cards takes a finger (44 px). The composer grows by 4 px: its
+   buttons fill it, and the send button's circle keeps its size inside a clear border. */
+@media (max-width: 760px) {
+  .composer { padding: 2px; gap: 0; }
+  .composer-btn, .incog-toggle, .bot-pick { width: 44px; height: 44px; }
+  .bot-pick { display: grid; place-items: center; }
+  .bot-pick .avatar { margin: 0; }
+  .composer .send { width: 44px; height: 44px; border: 6px solid transparent; background-clip: padding-box; transition: border-width 420ms var(--spring-soft), background-color 200ms ease; }
+  .composer .send:disabled { transform: none; border-width: 9px; background-clip: padding-box; }
+  .composer .send.stop { background-clip: padding-box; }
+  .composer textarea { min-height: 44px; padding: 12px 4px; }
+  .attach { overflow: visible; }
+  .attach img { border-radius: 12px; }
+  .attach button, .attach-file button { width: 28px; height: 28px; }
+  .attach button::after, .attach-file button::after { content: ''; position: absolute; inset: -8px; }
+  .attach-file button { position: relative; }
+  .mention-pick button, .slash-menu button { min-height: 44px; align-items: center; }
+  .starter { min-height: 44px; }
+  .thread .btn, .pinned-cards .btn, .composer-wrap .btn, .approval .btn, .decide-all .btn, .approval .input { height: 44px; }
+  .approval .scope { min-height: 44px; }
+  .jump { height: 44px; top: -50px; }
+  .why-now-btn, .msg-used { min-height: 44px; display: inline-flex; align-items: center; margin-top: 0; }
+  .msg-action.link { border: solid transparent; border-width: 11px 0; background-clip: padding-box; }
+  .msg-action:has(.chip-undo) { overflow: visible; padding-top: 0; padding-bottom: 0; }
+  .chip-undo { min-height: 44px; padding: 0 6px; }
+  .thread .md-check, .pinned-cards .md-check { min-height: 46px; align-items: center; padding-left: 16px; }
+  .send-failed .inbox-raw summary { padding: 13px 0; }
+  .thread .cmp-act.btn-sm, .thread .cmp-chip, .thread .cmp-filter .input { height: 44px; min-width: 44px; }
+  .thread .cmp-sort { min-height: 44px; }
+  .thread .cmp-star { width: 44px; height: 44px; }
+  /* A pinned card's title on its own line; who and when, and its buttons, under it. */
+  .pinned-card summary { flex-wrap: wrap; row-gap: 0; }
+  .pinned-card .pinned-title { flex: 1 1 calc(100% - 24px); }
+  .pinned-card summary .hint { flex: 1 1 auto; }
+  .pinned-acts { gap: 0; margin: 0 -8px 0 auto; }
+  .pinned-card summary .btn { width: 44px; padding: 0; justify-content: center; }
+  .approval-bar { padding: max(4px, env(safe-area-inset-top)) 8px 4px; }
+  .approval-bar-btn { min-height: 44px; }
+  .ctx-menu button { min-height: 44px; }
+  .main:has(> .approval-bar) .chat-top { padding-top: 0; }
+}
 /* Needs you: every section after the first gets the usual gap above its heading. */
 .inbox > * + .section-title { margin-top: 32px !important; }
 /* ---------------- sheets: everything that isn't the chat opens over it ---------------- */

@@ -7,7 +7,8 @@ It doesn't start a run or send the task to anyone.
 ## Capture a commitment
 
 Choose **Save as task** on a message, a meeting commitment, an email reply waiting for you in Inbox, a task
-memory, a reminder or a goal that needs you. On a chat reply, use the plus button beside its other actions.
+memory, a reminder or a goal that needs you. On a chat reply, use the plus button beside its other actions (on a phone,
+press and hold the message).
 Saving the same source again finds the task you already made. **Open task** takes you to its details.
 
 A task is a separate copy. Its source link helps you return to the original while it exists. For example, a message

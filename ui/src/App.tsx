@@ -3,14 +3,14 @@ import { inDesktop, invoke, localInvoke, probe, remoteServer, saveDownload, setW
 import { moodOf, type Mood } from './face'
 import { ahead, setLooks } from './format'
 import { ask, AskHost, tell, Avatar, Icon, Segmented, Sheet } from './ui'
-import { CHANNEL, useLoad, LOCAL, HOUSEHOLD, Bots, online, presenceOf } from './shared'
+import { CHANNEL, useLoad, LOCAL, HOUSEHOLD, INCOGNITO, Bots, online, presenceOf } from './shared'
 import type { Tab, Status, Busy, Bot, Chat, Inbox, ComputerStatus, Pause } from './types'
 import { LoadingRows } from './foundation'
 import { ActivityView } from './views/activity'
 import { BotImport, BotPage } from './views/bot'
 import { Paused, pausedText, ChatView, Menu, pauseChoices } from './views/chat'
 import { ComputerView } from './views/computer'
-import { inboxCounts, Approvals, InboxView, SignInForm } from './views/inbox'
+import { inboxCounts, ApprovalBar, InboxView, SignInForm } from './views/inbox'
 import { MeetingsView } from './views/meetings'
 import { MemoryView } from './views/memory'
 import { Onboarding } from './views/onboarding'
@@ -396,6 +396,10 @@ function Main() {
   const ch = CHANNEL[chat.chat_id === LOCAL ? 'local' : chat.channel] ?? CHANNEL.local
 
   const current = chatBot ?? botList[0]?.id ?? 1
+  // A live request shows in the thread that asked (in a bot's own chat, only that bot's); while that chat is on screen
+  // it's left out of the bar, which has the rest.
+  const asksHere = view !== 'chat' || household ? [] : approvals.filter(a => !a.parked
+    && a.chat_id === (incognito && chat.chat_id === LOCAL ? INCOGNITO : chat.chat_id) && (!botChat || a.bot_id === current))
   // A bot's row is lit while you chat with it, or while its page is open over the chat (or over Today).
   const botOn = (id: number) => view === 'bot' ? botId === id : surface === 'chat' && botChat && current === id
   // A row's menu: right-click, the menu key or Shift+F10 (from the keyboard there's no pointer: it opens by the row).
@@ -627,7 +631,7 @@ function Main() {
       </aside>
 
       <main className="main">
-        {view !== 'inbox' && surface === 'chat' && <Approvals list={approvals} chats={list} chatName={chatName} onDecided={inbox.reload} onOpen={() => openInbox()} />}
+        {view !== 'inbox' && view !== 'today' && <ApprovalBar list={approvals.filter(a => !asksHere.includes(a))} here={asksHere.length} onOpen={openInbox} />}
         {signIn && <SignInForm onClose={() => { setSignIn(false); inbox.reload() }} />}
 
         {surface === 'today' && (
@@ -648,7 +652,7 @@ function Main() {
           ) : (
             <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} message={jump?.tab === 'chat' ? jump : undefined} chat={chat} bots={botList} onTurn={chats.reload}
               incognito={incognito && chat.chat_id === LOCAL} setIncognito={setIncognito} openBot={openBot} openSettings={openSettings} top={top}
-              botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} />
+              botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} asks={asksHere} onDecided={inbox.reload} />
           )}
         </div>
 

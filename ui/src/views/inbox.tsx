@@ -14,33 +14,34 @@ import { LoadingRows, StateLabel, type Tone } from '../foundation'
 import './inbox.css'
 import type { Approval, Chat, Hold, Inbox, Run, Tab } from '../types'
 
-/** What an approval would do, in a few words, and whether it can become an "always allow". */
+/** What an approval would do, in a few words, and whether it can become an "always allow". Only what the card above it
+ *  doesn't already say: who asks, what and where are there; Always and its reach are said under Allow for…. */
 function approvalRisk(a: Approval): { icon: string; label: string; tone: string; always: boolean } {
-  if (a.kind === 'signin') return { icon: 'key', label: 'Sign in in Mimir, never in a chat: Mimir types it into the page and keeps it for this bot on this site only. The bot never sees it.', tone: 'login', always: false }
-  if (a.kind === 'takeover') return { icon: 'laptop', label: 'A step only you should do. Take over on the live screen, then press Give back; the bot carries on.', tone: 'login', always: false }
-  if (a.kind === 'login') return { icon: 'key', label: 'Types a saved login on this site. Each use asks you, until you choose Always.', tone: 'login', always: true }
-  if (a.kind === 'send' && a.tool === 'send_file') return { icon: 'send', label: 'Sends a file where others see it (a group, or a guest\'s chat). Each file there asks you, until you choose Always.', tone: 'rule', always: true }
-  if (a.kind === 'send') return { icon: 'send', label: 'Sends an email as you, to the address shown first. Each email asks you, until you choose Always.', tone: 'rule', always: true }
-  if (a.kind === 'remind') return { icon: 'user', label: 'Sends to someone else’s chat in your household. Asked the first time for each person.', tone: 'rule', always: true }
-  if (a.kind === 'bot') return { icon: 'user', label: 'Makes a new bot with this role, on the same AI account. Each new bot asks you, until you choose Always.', tone: 'rule', always: true }
-  if (a.kind === 'shell') return { icon: 'alert', label: 'Runs this exact command in the bot’s working folder, sandboxed: no network, nothing written outside the folder. Asks every time.', tone: 'rule', always: false }
-  if (a.kind === 'target') return { icon: 'shield', label: 'Asking because of one of your Ask first rules (named first). Change them in Settings → Permissions.', tone: 'guarded', always: false }
-  if (a.kind === 'userfile') return { icon: 'file', label: 'Changes or deletes a file of yours, in the working folder you chose for this bot. Asks every time.', tone: 'rule', always: false }
-  if (a.kind === 'plan') return { icon: 'check', label: 'One OK for the whole plan: the tools it uses won\'t ask again during this reply. A use that names no site covers every site.', tone: 'rule', always: true }
-  if (a.kind === 'unasked') return { icon: 'shield', label: 'Asking because this doesn’t look like what you asked for (who or what it acts on wasn’t in your message).', tone: 'guarded', always: true }
-  if (a.kind === 'drift') return { icon: 'shield', label: 'Asking because this routine is doing it differently from its earlier runs (why comes first). Allowed, it counts as usual from now on.', tone: 'guarded', always: false }
-  if (a.kind === 'loop') return { icon: 'retry', label: 'The bot keeps making this same call. Allow lets it carry on; Deny tells it to stop and say where it got stuck.', tone: 'rule', always: true }
-  if (a.kind === 'guest') return { icon: 'user', label: 'Asked in a guest\'s chat. Allow is for this once; Always changes your rules in every chat.', tone: 'rule', always: true }
-  if (a.kind === 'sensitive') return { icon: 'shield', label: 'Asking because this run read from something you marked sensitive (named first). After that, everything that goes out asks.', tone: 'guarded', always: true }
-  if (a.kind === 'guarded') return { icon: 'shield', label: 'Asking because this conversation read outside content (a web page, a file, a tool’s result).', tone: 'guarded', always: true }
+  if (a.kind === 'signin') return { icon: 'key', label: 'Sign in here in Mimir, never in a chat. Mimir keeps it for this bot on this site only; the bot never sees it.', tone: 'login', always: false }
+  if (a.kind === 'takeover') return { icon: 'laptop', label: 'Only you should do this step. Take over on the live screen, then press Give back.', tone: 'login', always: false }
+  if (a.kind === 'login') return { icon: 'key', label: 'Types a saved login on this site.', tone: 'login', always: true }
+  if (a.kind === 'send' && a.tool === 'send_file') return { icon: 'send', label: 'Others will see the file (a group, or a guest\'s chat).', tone: 'rule', always: true }
+  if (a.kind === 'send') return { icon: 'send', label: 'It goes out from your account, as you.', tone: 'rule', always: true }
+  if (a.kind === 'remind') return { icon: 'user', label: 'Goes to someone else’s chat in your household. Asked once for each person.', tone: 'rule', always: true }
+  if (a.kind === 'bot') return { icon: 'user', label: 'The new bot uses the same AI account.', tone: 'rule', always: true }
+  if (a.kind === 'shell') return { icon: 'alert', label: 'Runs in the bot’s working folder, sandboxed: no network, nothing written outside it. Asks every time.', tone: 'rule', always: false }
+  if (a.kind === 'target') return { icon: 'shield', label: 'One of your Ask first rules asks (named first). Change them in Settings → Permissions.', tone: 'guarded', always: false }
+  if (a.kind === 'userfile') return { icon: 'file', label: 'A file of yours, in the working folder you chose for this bot. Asks every time.', tone: 'rule', always: false }
+  if (a.kind === 'plan') return { icon: 'check', label: 'One OK for the whole plan: its tools won\'t ask again during this reply. A step that names no site covers every site.', tone: 'rule', always: true }
+  if (a.kind === 'unasked') return { icon: 'shield', label: 'Asking because who or what it acts on wasn’t in your message.', tone: 'guarded', always: true }
+  if (a.kind === 'drift') return { icon: 'shield', label: 'Unlike this routine’s earlier runs (why comes first). Allowed, it counts as usual from now on.', tone: 'guarded', always: false }
+  if (a.kind === 'loop') return { icon: 'retry', label: 'Deny tells it to stop and say where it got stuck.', tone: 'rule', always: true }
+  if (a.kind === 'guest') return { icon: 'user', label: 'Asked in a guest\'s chat. Always would change your rules in every chat.', tone: 'rule', always: true }
+  if (a.kind === 'sensitive') return { icon: 'shield', label: 'This run read something you marked sensitive (named first), so everything going out asks.', tone: 'guarded', always: true }
+  if (a.kind === 'guarded') return { icon: 'shield', label: 'Asking because the bot read outside content (a web page, a file, a tool’s result).', tone: 'guarded', always: true }
   const t = a.tool, server = t.includes('__') ? t.split('__')[0] : null
   const label =
-    t === 'web_fetch' || t === 'browser__browser_navigate' ? `Opens ${a.site ?? 'a website'}`
-    : /forget|delete|remove|drop/.test(t) ? 'Deletes something'
-    : t === 'ask_bot' ? 'Hands a task to another bot'
-    : server && server !== 'browser' ? `Uses ${server}, which can change things`
-    : 'Changes your data'
-  const icon = label.startsWith('Opens') ? 'globe' : label.startsWith('Deletes') ? 'trash' : label.startsWith('Hands') ? 'user' : server ? 'plug' : 'pencil'
+    t === 'web_fetch' || t === 'browser__browser_navigate' ? 'Goes to a site outside Mimir.'
+    : /forget|delete|remove|drop/.test(t) ? 'Deletes something.'
+    : t === 'ask_bot' ? 'The other bot does it with its own tools.'
+    : server && server !== 'browser' ? 'A tool server: it can change things outside Mimir.'
+    : 'Changes your data.'
+  const icon = label.startsWith('Goes') ? 'globe' : label.startsWith('Deletes') ? 'trash' : label.startsWith('The other') ? 'user' : server ? 'plug' : 'pencil'
   return { icon, label, tone: label.startsWith('Deletes') ? 'delete' : 'rule', always: true }
 }
 
@@ -122,8 +123,8 @@ type ConfirmItem = { key: number; who: string; action: string; notes?: string[];
 type Confirming = { title: string; lead?: string; groups: { heading: string; items?: ConfirmItem[]; lines?: string[] }[]; ok: string; danger: boolean }
 
 /** A confirmation with room for a list: every action whole (wrapped, never cut), scrolling between a fixed title and
- *  fixed buttons on a phone as on a desktop. Drawn over the whole window (a portal: the floating cards sit in a
- *  transformed box). `confirm(...)` resolves true for its button, false for Cancel, Escape or a click beside it. */
+ *  fixed buttons on a phone as on a desktop. Drawn over the whole window (a portal: a card can sit in a transformed,
+ *  animated box). `confirm(...)` resolves true for its button, false for Cancel, Escape or a click beside it. */
 function useConfirm(): [ReactNode, (c: Confirming) => Promise<boolean>] {
   const [c, setC] = useState<Confirming | null>(null)
   const done = useRef<((ok: boolean) => void) | null>(null)
@@ -212,14 +213,52 @@ function needsOwnLook(a: Approval): string | null {
   return null
 }
 
+/** Characters that silently reverse or reorder the text after them show as ⁇, as the core shows them on the card
+ *  (gate.rs card_text), so what you read is what goes. */
+const plain = (s = '') => s.replace(/[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, '⁇')
+const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
+
+/** An email card read from its draft: the notes the core put before the email (an Ask first rule, a sensitive source, a
+ *  routine's drift, a helper asking for another bot) and the verb. Null unless the summary is exactly that email, as
+ *  gate.rs describe_email writes it (its text may be cut short there: the draft has all of it); then the card shows its
+ *  summary whole, as before. */
+function emailOf(a: Approval): { before: string; verb: string } | null {
+  const d = a.draft
+  if (!d || (a.tool !== 'email_send' && a.tool !== 'email_draft')) return null
+  const verb = a.tool === 'email_send' ? 'Send' : 'Draft'
+  const head = plain(`${verb} an email to ${d.to_shown ?? d.to ?? ''}${d.cc?.trim() ? ` (cc ${d.cc_shown ?? d.cc})` : ''}${d.account?.trim() ? ` from ${d.account}` : ''}: "${d.subject ?? ''}" — `)
+  const at = a.summary.indexOf(head)
+  if (at < 0) return null
+  let rest = a.summary.slice(at + head.length), cut = false
+  for (const end of [/… \(\+\d+ more characters not shown\)$/, /…\[truncated\]$/]) {
+    const m = rest.match(end)
+    if (m) { rest = rest.slice(0, m.index); cut = true }
+  }
+  const body = squash(plain(d.body)), said = squash(rest)
+  if (cut ? !body.startsWith(said) : body !== said) return null
+  return { before: a.summary.slice(0, at).trim(), verb }
+}
+
+/** Who an email is from and to, as labelled lines (look-alike addresses flagged by the core in to_shown / cc_shown). */
+function EmailHead({ d, subject }: { d: Record<string, string>; subject?: boolean }) {
+  return (
+    <dl className="email-head selectable">
+      {d.account?.trim() && <><dt>From</dt><dd>{plain(d.account)}</dd></>}
+      <dt>To</dt><dd>{plain(d.to_shown ?? d.to)}</dd>
+      {d.cc?.trim() && <><dt>Cc</dt><dd>{plain(d.cc_shown ?? d.cc)}</dd></>}
+      {subject && <><dt>Subject</dt><dd>{plain(d.subject)}</dd></>}
+    </dl>
+  )
+}
+
 type Decide = (id: number, approve: boolean, always?: 'tool' | 'site' | Exclude<Scope, 'always'>, more?: { edits?: Record<string, string>; reason?: string }) => void
 
-/** One approval: what it does, and Deny / Allow for… / Allow once. Shared by the floating banner and the inbox.
+/** One approval: what it does, and Deny / Allow for… / Allow once. Shared by the chat that asked and the inbox.
  *  Allow once is always the main button, however often you allowed this before: how often you said yes isn't a yes
  *  for longer. The longer answers are the core's (`a.choices`), each said in full before you pick it. An email's
  *  subject and text can be edited first (who it's to can't); Deny can say why, for the bot. */
-function ApprovalCard({ a, where, leaving, decide, inline }: {
-  a: Approval; where: string; leaving: boolean; decide: Decide; inline?: boolean
+export function ApprovalCard({ a, where, leaving, decide }: {
+  a: Approval; where?: string; leaving: boolean; decide: Decide
 }) {
   const botOf = useContext(Bots)
   const b = botOf(a.bot_id)
@@ -246,16 +285,28 @@ function ApprovalCard({ a, where, leaving, decide, inline }: {
   const pick = (s: Scope) => s === 'always' ? void always() : approve(s)
   const deny = () => decide(a.id, false, undefined, why?.trim() ? { reason: why.trim() } : undefined)
   const words = scopeWords(a, b.name)
+  const mail = d ? emailOf(a) : null
+  // Before the email: the core's notes; with a summary not in the expected form, all of it (nothing is dropped).
+  const lead = mail ? mail.before : d ? a.summary : ''
   return (
-    <div className={'approval tone-' + risk.tone + (inline ? ' inline' : '') + (leaving ? ' leaving' : '')}>
+    <div className={'approval tone-' + risk.tone + (leaving ? ' leaving' : '')}>
       <Avatar id={b.id} name={b.name} size={32} mood="asking" />
       <div className="approval-main">
-        <div className="ask">{b.name} {a.kind === 'takeover' ? 'needs you on the computer' : a.kind === 'signin' ? 'needs you to sign in' : 'needs your OK'} · {where}</div>
-        {edits && d ? <div className="draft-edit">
-          <div className="what">To {d.to_shown ?? d.to}{d.cc ? ` (cc ${d.cc_shown ?? d.cc})` : ''}{d.account ? `, from ${d.account}` : ''}</div>
-          <input className="input" aria-label="Subject" value={edits.subject ?? ''} onChange={e => setEdits({ ...edits, subject: e.target.value })} />
-          <textarea className="textarea" aria-label="Text" rows={6} value={edits.body ?? ''} onChange={e => setEdits({ ...edits, body: e.target.value })} />
-        </div> : <div className={'what selectable' + (a.kind === 'plan' ? ' plan' : '')}>{a.summary}</div>}
+        <div className="ask">{b.name} {a.kind === 'takeover' ? 'needs you on the computer' : a.kind === 'signin' ? 'needs you to sign in' : 'needs your OK'}{where && ` · ${where}`}</div>
+        {d && (edits || mail) ? <>
+          {lead && <div className="what what-note selectable">{lead}</div>}
+          {mail && <div className="what">{mail.verb} an email</div>}
+          {edits ? <div className="draft-edit">
+            <EmailHead d={d} />
+            <label className="draft-field"><span>Subject</span>
+              <input className="input" aria-label="Subject" value={edits.subject ?? ''} onChange={e => setEdits({ ...edits, subject: e.target.value })} /></label>
+            <label className="draft-field"><span>Text</span>
+              <textarea className="textarea" aria-label="Text" rows={8} value={edits.body ?? ''} onChange={e => setEdits({ ...edits, body: e.target.value })} /></label>
+          </div> : <>
+            <EmailHead d={d} subject />
+            <div className="email-body selectable">{plain(d.body)}</div>
+          </>}
+        </> : <div className="what selectable">{a.summary}</div>}
         <div className="risk"><Icon name={risk.icon} size={12} />{risk.label}</div>
         {a.kind === 'rule' && (a.allowed_before ?? 0) >= 2 && longer.length > 0 && <div className="learned">You’ve allowed this {a.allowed_before} times. To be asked less, pick how long under Allow for….</div>}
         {a.delivery?.includes('failed:') && <div className="parked">Its card couldn't be sent on {a.delivery.split('failed:')[1].split(':')[0]}, so answer it here.</div>}
@@ -334,23 +385,58 @@ function DecideAll({ list, decide }: { list: Approval[]; decide: (id: number, ap
   )
 }
 
-/** Live asks float over the window. Parked ones (from routines) wait in the inbox, with a notice up here. */
-export function Approvals({ list, chats, chatName, onDecided, onOpen }: { list: Approval[]; chats: Chat[]; chatName: (c: Chat) => string; onDecided: () => void; onOpen: () => void }) {
+/** Each request said once to a screen reader, politely, wherever it first shows (in its chat or in the bar), never again
+ *  on a later poll. */
+const announced = new Set<number>()
+function Announce({ list }: { list: Approval[] }) {
+  const botOf = useContext(Bots)
+  const ref = useRef<HTMLParagraphElement>(null)
+  const ids = list.map(a => a.id).join(',')
+  useEffect(() => {
+    const fresh = list.filter(a => !announced.has(a.id))
+    fresh.forEach(a => announced.add(a.id))
+    if (fresh.length && ref.current) ref.current.textContent = fresh.length === 1 ? `${botOf(fresh[0].bot_id).name} is waiting for your OK: ${fresh[0].summary}` : `${fresh.length} requests are waiting for your OK.`
+  }, [ids]) // eslint-disable-line react-hooks/exhaustive-deps
+  return <p ref={ref} className="sr-only" aria-live="polite" />
+}
+
+/** A chat's own live requests, at the end of its thread: part of the conversation, answered where they were asked. */
+export function InlineApprovals({ list, onDecided }: { list: Approval[]; onDecided: () => void }) {
   const { err, leaving, decide } = useDecide(onDecided)
-  const live = list.filter(a => !a.parked)
-  const parked = list.length - live.length
-  if (!list.length) return null
-  const where = (id: number) => { const c = chats.find(x => x.chat_id === id); return id === INCOGNITO ? 'Incognito chat' : c ? chatName(c) : `chat ${id}` }
   return (
-    <section className="approvals" aria-live="polite" aria-label="Waiting for your approval">
-      {parked > 0 && <button type="button" className="approval-notice" onClick={onOpen}>
-        <Icon name="clock" size={13} />{parked === 1 ? 'A routine is' : `${parked} routine asks are`} waiting for your OK<b>Review</b>
-      </button>}
-      <DecideAll list={live} decide={decide} />
-      {live.map(a => <ApprovalCard key={a.id} a={a} where={where(a.chat_id)} leaving={leaving.has(a.id)} decide={decide} />)}
-      {err && <p className="error">{err}</p>}
-    </section>
+    <div className="chat-asks">
+      <Announce list={list} />
+      {list.map(a => <ApprovalCard key={a.id} a={a} leaving={leaving.has(a.id)} decide={decide} />)}
+      {err && <p className="error" role="alert">{err}</p>}
+    </div>
   )
+}
+
+/** Requests not on screen (another bot's, another chat's, a routine's parked ask) as one line at the top of the page,
+ *  in the flow: it covers nothing. It says who asks, or how many, and when a live one runs out soon, and opens Inbox at
+ *  the most urgent. `here`: how many the open chat shows itself. */
+export function ApprovalBar({ list, here, onOpen }: { list: Approval[]; here: number; onOpen: (focus: string) => void }) {
+  const botOf = useContext(Bots)
+  const [now, setNow] = useState(() => Date.now() / 1000)
+  useEffect(() => { const t = setInterval(() => setNow(Date.now() / 1000), 15000); return () => clearInterval(t) }, [])
+  // The most urgent: the live one that runs out first, else the oldest routine ask.
+  const first = [...list].sort((a, b) => Number(!!a.parked) - Number(!!b.parked) || a.expires_at - b.expires_at)[0]
+  const left = first && !first.parked ? first.expires_at - now : Infinity
+  const b = first && botOf(first.bot_id)
+  const asks = first?.kind === 'takeover' ? 'needs you on the computer' : first?.kind === 'signin' ? 'needs you to sign in' : 'is waiting for your OK'
+  return <>
+    <Announce list={list} />
+    {first && <div className="approval-bar" data-tauri-drag-region>
+      <button type="button" className="approval-bar-btn" onClick={() => onOpen('approval-' + first.id)}>
+        <Icon name={left < 600 ? 'clock' : 'shield'} size={14} />
+        <span className="ab-text">
+          {list.length === 1 ? `${b!.name} ${asks}` : here ? `${list.length} more waiting` : `${list.length} requests waiting for your OK`}
+          {left < 900 && <span className="ab-soon"> · answer within {left < 60 ? 'a minute' : `${Math.ceil(left / 60)} min`}</span>}
+        </span>
+        <span className="ab-sep" aria-hidden="true">·</span><b>Review</b>
+      </button>
+    </div>}
+  </>
 }
 
 type SignInCard = { id: number; bot_id: number; site: string; host?: string; steered?: boolean; lookalike?: string | null; foreign?: boolean }
@@ -605,8 +691,8 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
         {approvals.length > 0 && <>
           <Sub title="Waiting for your OK" count={approvals.length} of={['request', 'requests']}><DecideAll list={approvals} decide={decide} /></Sub>
           <div className="inbox-list">{approvals.map(a => (
-            <div key={a.id} {...anchor('approval-' + a.id)} className={'inbox-anchor' + marked('approval-' + a.id)} role="group" aria-label={`${botOf(a.bot_id).name} asks: ${a.summary.length > 120 ? a.summary.slice(0, 120) + '…' : a.summary}`}>
-              <ApprovalCard inline a={a} where={where(a.chat_id)} leaving={leaving.has(a.id)} decide={decide} />
+            <div key={a.id} {...anchor('approval-' + a.id)} className={'inbox-anchor' + marked('approval-' + a.id)} role="group" aria-label={`${botOf(a.bot_id).name} asks: ${a.summary}`}>
+              <ApprovalCard a={a} where={where(a.chat_id)} leaving={leaving.has(a.id)} decide={decide} />
             </div>
           ))}</div>
           {err && <p className="error" role="alert">{err}</p>}

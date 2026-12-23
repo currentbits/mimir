@@ -206,7 +206,8 @@ skills (see [Skills](skills.md)). Everything else is plain language.
 **Branch from here:** to try another direction without re-explaining, send `/branch` as a reply to a message (in Slack,
 `branch`). A new conversation starts with a short "where we left off" up to that message, the same one a chat gets
 after a quiet spell. With Telegram topics on, it's a new topic and the old one carries on; elsewhere the chat itself
-starts afresh. In the app, hover a reply and click the branch icon next to Copy.
+starts afresh. In the app, hover a reply and click the branch icon next to Copy. On a phone, press and hold the message
+instead: its menu has Copy, Save as task, Branch from here and Select text.
 
 **Telegram topics** (opt-in): with topics turned on in your private chat with the bot, switch on "Each topic is its
 own conversation" under Telegram on the bot's page. Each topic then has its own conversation, its own "read outside
