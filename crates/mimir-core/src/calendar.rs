@@ -3,6 +3,7 @@
 //! no permissions; the link is kept in the keychain. Recurring meetings are expanded with their rules.
 //! Or, signed in to Outlook or Google Calendar to read it (calendar_cloud.rs): then that account is read, and the link
 //! is only the fallback when the account can't be.
+//! Where bots add events (`writer`): a CalDAV calendar (caldav.rs), else Google Calendar when its sign-in may add.
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
@@ -15,6 +16,56 @@ pub const SECRET: &str = "calendar_url";
 /// There's a calendar to read: the iCal link, or an Outlook / Google account signed in to read it.
 pub fn linked() -> bool {
     crate::host::secret_get(SECRET).is_some() || crate::calendar_cloud::connected().is_some()
+}
+
+/// Where calendar_create adds events: one place decides, for offering the tool, its card and the run.
+pub enum Writer {
+    CalDav(crate::caldav::Cal),
+    Google(crate::calendar_cloud::Connected),
+}
+
+/// The calendar events go to. CalDAV first, as before Google could add: it's set up for nothing else, so having it
+/// says that's where they're wanted. Settings shows which one it is.
+pub fn writer(db: &crate::db::Db) -> Option<Writer> {
+    crate::caldav::account(db).map(Writer::CalDav).or_else(|| crate::calendar_cloud::connected().filter(crate::calendar_cloud::can_add).map(Writer::Google))
+}
+
+impl Writer {
+    /// The calendar and the account, as the card names them: "Home (me@icloud.com)", "Google Calendar (me@gmail.com)".
+    pub fn label(&self) -> String {
+        match self {
+            Writer::CalDav(c) => format!("{} ({})", c.name, c.user),
+            Writer::Google(c) => format!("{} ({})", c.provider.name(), c.user),
+        }
+    }
+
+    /// Which calendar this is, kept with a call when it's asked about (not the address itself): an approval that waited
+    /// runs only if events still go to the calendar its card named.
+    pub fn id(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let raw = match self {
+            Writer::CalDav(c) => format!("caldav\n{}\n{}", c.url, c.user.to_lowercase()),
+            Writer::Google(c) => format!("google\n{}", c.user.to_lowercase()),
+        };
+        format!("{:x}", Sha256::digest(raw.as_bytes()))[..16].to_string()
+    }
+
+    /// The time zone a time without one is read in: the Google calendar's own; for CalDAV, this computer's (as before:
+    /// the calendar's isn't asked for), shown as "".
+    pub fn zone(&self) -> String {
+        match self {
+            Writer::CalDav(_) => String::new(),
+            Writer::Google(c) => c.zone.clone(),
+        }
+    }
+
+    /// Add the event with the id made for this call. Returns its link, when the calendar gives one.
+    pub async fn add(&self, ev: &crate::caldav::NewEvent<'_>, id: &str, zone: &str) -> Result<String> {
+        match self {
+            Writer::CalDav(c) => crate::caldav::add(c, ev, id).await.map(|_| String::new()),
+            Writer::Google(c) => crate::calendar_cloud::insert(c, ev, id, zone).await,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

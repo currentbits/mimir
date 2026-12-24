@@ -437,15 +437,15 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
     if !specs().iter().any(|(n, ..)| *n == name) && crate::ext::find(&ctx.db, name).is_none() {
         bail!("unknown tool {name}");
     }
-    // A command carries the folder its card shows, set here (never the model's), so an approval can't run it elsewhere.
-    let with_folder;
-    let args = if name == "shell_run" {
-        let mut a = args.clone();
-        a["folder"] = json!(ctx.db.bot(ctx.bot_id)?.workdir);
-        with_folder = a;
-        &with_folder
-    } else {
-        args
+    // A command carries the folder its card shows, an event its calendar, zone and id: set here (never the model's),
+    // so an approval can't run it elsewhere.
+    let pinned;
+    let args = match pin(ctx, name, args)? {
+        Some(a) => {
+            pinned = a;
+            &pinned
+        }
+        None => args,
     };
     // Limits first, so nobody is asked to approve something that would then fail.
     precheck(ctx, name, args)?;
@@ -1790,10 +1790,155 @@ mod tests {
         assert!(!specs_for(&ctx).iter().any(|s| s.0 == "calendar_create"), "not offered without a connected calendar");
         let args = json!({"title": "Dentist", "start": "2026-10-13 15:00", "minutes": 30, "location": "Tandarts Zuid", "notes": "Bring the card"});
         assert_eq!(describe(&ctx, "calendar_create", &args), "Add to your calendar: Tue 13 Oct 2026 15:00–15:30, \"Dentist\" at Tandarts Zuid — Bring the card");
-        assert!(event_when("2026-10-13", 60).unwrap().1.ends_with("(all day)"));
+        assert!(event_when("2026-10-13", 60, "").unwrap().1.ends_with("(all day)"));
         assert!(precheck(&ctx, "calendar_create", &json!({"title": "x", "start": "next tuesday"})).is_err());
         assert!(precheck(&ctx, "calendar_create", &json!({"title": "x", "start": "2020-01-01 10:00"})).is_err(), "the past");
         assert!(precheck(&ctx, "calendar_create", &json!({"title": "x", "start": "2099-01-01", "notes": "n".repeat(801)})).is_err(), "fits the card");
+        // Each field fits, but not all of them on one card: refused before anyone is asked, so nothing hides past its end.
+        assert!(precheck(&ctx, "calendar_create", &json!({"title": "t".repeat(200), "start": "2099-10-13", "location": "l".repeat(300), "notes": "n".repeat(600)})).is_err());
+        assert!(precheck(&ctx, "calendar_create", &json!({"title": "x", "start": "2099-10-13", "location": "l".repeat(300), "notes": "n".repeat(600)})).is_ok());
+        assert!(precheck(&ctx, "calendar_create", &json!({"title": "x", "start": "2020-01-01"})).is_err(), "a past day too");
+    }
+
+    /// A time is read in the calendar's zone; the card says which when this computer's clock would differ; times the
+    /// clocks skip are refused, ones they pass twice are the first, said so. Past and card use the same moment.
+    #[test]
+    fn event_times_in_the_calendars_zone() {
+        use crate::caldav::When;
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
+        let (w, said) = event_when("2026-10-13 15:00", 30, "Pacific/Kiritimati").unwrap();
+        assert!(matches!(w, When::At(f, t) if f == at("2026-10-13T01:00:00Z") && t == f + 1800));
+        assert_eq!(said, "Tue 13 Oct 2026 15:00–15:30 (Pacific/Kiritimati)", "no computer runs on UTC+14, so it's named");
+        let (w, said) = event_when("2026-10-13 15:00", 30, "").unwrap();
+        assert!(matches!(w, When::At(f, _) if f == local_time("2026-10-13 15:00").unwrap()) && !said.contains('('), "no zone: this computer's, as before");
+        let gap = event_when("2026-03-29 02:30", 60, "Europe/Amsterdam").unwrap_err().to_string();
+        assert!(gap.contains("doesn't exist") && gap.contains("Europe/Amsterdam"), "{gap}");
+        let (w, said) = event_when("2026-10-25 02:30", 60, "Europe/Amsterdam").unwrap();
+        assert!(matches!(w, When::At(f, _) if f == at("2026-10-25T00:30:00Z")), "the first 02:30 (summer time)");
+        assert!(said.contains("the first 02:30 (before the clocks go back)"), "{said}");
+        assert_eq!(event_when("2026-10-13", 60, "Pacific/Kiritimati").unwrap().1, "Tue 13 Oct 2026 (all day)");
+        // What a page could hide in an event: gone, on the card and in the calendar alike.
+        assert_eq!(event_text("Dentist\u{202e}gnp.exe\r\nATTENDEE:x\u{200b}", false), "Dentistgnp.exe ATTENDEE:x");
+        assert_eq!(event_text("Line one\u{0007}\n\n  two \u{2028} three", true), "Line one\n\ntwo three");
+    }
+
+    async fn next_post(seen: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> String {
+        loop {
+            let r = seen.recv().await.unwrap();
+            if r.starts_with("POST ") {
+                return r;
+            }
+        }
+    }
+
+    /// Google Calendar, signed in with adding allowed: offered only then, only in a chat with you alone; the card names
+    /// the calendar, the account and the zone; what's added is what the card said, with an id made for that one call
+    /// (two identical events in one run are two events). Mimir's own fields can't come from the bot.
+    #[tokio::test]
+    async fn calendar_create_adds_to_google_after_the_card() {
+        let _one = crate::oauth::SERIAL.lock().await;
+        crate::calendar_cloud::tests::secrets();
+        let p = std::env::temp_dir().join(format!("mimir-gcal-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let link = "https://www.google.com/calendar/event?eid=abc";
+        let added = json!({"id": "x", "htmlLink": link}).to_string();
+        let (base, mut seen) = crate::calendar_cloud::tests::service_by(move |r| (200, if r.starts_with("POST ") { added.clone() } else { json!({"items": []}).to_string() })).await;
+
+        crate::calendar_cloud::tests::own_record(Some(&format!("{base}/calendar/v3")));
+        crate::calendar_cloud::tests::signed_in_as("oauth:calendar:t9", "tok");
+        crate::calendar_cloud::tests::google_account("oauth:calendar:t9", "me@gmail.com", false, "Pacific/Kiritimati");
+        let ctx = ToolCtx::new(db.clone(), 1, 0);
+        let offered = |c: &ToolCtx| specs_for(c).iter().any(|s| s.0 == "calendar_create");
+        assert!(!offered(&ctx), "read-only: links only");
+        crate::calendar_cloud::tests::google_account("oauth:calendar:t9", "me@gmail.com", true, "Pacific/Kiritimati");
+        assert!(offered(&ctx));
+        let spec = specs_for(&ctx).into_iter().find(|s| s.0 == "calendar_create").unwrap();
+        assert!(spec.2["properties"]["start"]["description"].as_str().unwrap().contains("Pacific/Kiritimati"), "the bot is told the zone");
+        assert!(!offered(&ToolCtx::new(db.clone(), 1, -42)), "not in a group");
+        assert!(!offered(&ToolCtx::new(db.clone(), 1, crate::INCOGNITO_CHAT)), "not incognito");
+        db.pair(200, "Sam").unwrap();
+        db.chat_set_guest(200, true).unwrap();
+        assert!(!offered(&ToolCtx::new(db.clone(), 1, 200)), "not a guest's chat");
+
+        let ev = json!({"title": "Dentist\u{202e}", "start": "2099-10-13 15:00", "minutes": 30, "location": "Main St", "calendar": "elsewhere", "zone": "UTC", "event_id": "mimir0000000"});
+        let approve = |db: Db| {
+            tokio::spawn(async move {
+                loop {
+                    if let Some(a) = db.approvals_pending().unwrap().pop() {
+                        db.approval_decide(a.id, true, None).unwrap();
+                        return (a.kind, a.summary);
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+        };
+        let ok = approve(db.clone());
+        let out = call(&ctx, "calendar_create", &ev).await.unwrap();
+        let (kind, card) = ok.await.unwrap();
+        assert_eq!(kind, "rule", "a plain ask, not guarded");
+        assert_eq!(card, "Add to Google Calendar (me@gmail.com): Tue 13 Oct 2099 15:00–15:30 (Pacific/Kiritimati), \"Dentist\" at Main St");
+        assert!(out.starts_with("Added \"Dentist\" to Google Calendar (me@gmail.com), Tue 13 Oct 2099 15:00–15:30") && out.contains(link), "{out}");
+        let first = next_post(&mut seen).await;
+        assert!(first.contains(r#""dateTime":"2099-10-13T15:00:00+14:00""#) && first.contains(r#""summary":"Dentist""#), "what the card said: {first}");
+        assert!(!first.contains("mimir0000000") && !first.contains(r#""timeZone":"UTC""#), "Mimir's fields, not the bot's: {first}");
+        // The same event again, on purpose: a second call, a second event.
+        let ok = approve(db.clone());
+        call(&ctx, "calendar_create", &ev).await.unwrap();
+        ok.await.unwrap();
+        let second = next_post(&mut seen).await;
+        let id = |r: &str| r.split(r#""id":""#).nth(1).unwrap().split('"').next().unwrap().to_string();
+        assert_ne!(id(&first), id(&second), "two calls are two events");
+
+        // After reading the calendar, it's a guarded ask (no Always), the card still whole.
+        let tainted = ToolCtx::new(db.clone(), 1, 0);
+        tainted.taint();
+        let ask = tokio::spawn({
+            let t = tainted.clone();
+            let ev = ev.clone();
+            async move { call(&t, "calendar_create", &ev).await }
+        });
+        let a = loop {
+            if let Some(a) = db.approvals_pending().unwrap().pop() {
+                break a;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(a.kind, "guarded");
+        assert!(a.summary.starts_with("Add to Google Calendar (me@gmail.com): Tue 13 Oct 2099"), "{}", a.summary);
+        // While it waits, another account is connected: the card named the old one, so nothing is added.
+        crate::calendar_cloud::tests::google_account("oauth:calendar:t9", "other@gmail.com", true, "Pacific/Kiritimati");
+        db.approval_decide(a.id, true, None).unwrap();
+        let e = ask.await.unwrap().unwrap_err().to_string();
+        assert!(e.contains("not added") && e.contains("other@gmail.com"), "{e}");
+        crate::calendar_cloud::disconnect().unwrap();
+        assert!(!offered(&ctx));
+    }
+
+    /// A call parked while nobody was there runs once approved, only if events still go where its card said.
+    #[tokio::test]
+    async fn a_parked_event_waits_for_the_same_calendar() {
+        let p = std::env::temp_dir().join(format!("mimir-caldav-park-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        for (k, v) in [("caldav_url", "http://127.0.0.1:9/cal/home/"), ("caldav_user", "me@icloud.com"), ("caldav_name", "Home")] {
+            db.set_setting(k, v).unwrap();
+        }
+        crate::calendar_cloud::tests::secrets();
+        crate::host::secret_set(crate::caldav::SECRET, "pw").unwrap();
+        let r = db.routine_create(1, 0, "0 8 * * *", "book the dentist", false).unwrap();
+        let run = db.run_start(1, 0, "routine", Some(r.id), "test").unwrap();
+        let mut ctx = ToolCtx::new(db.clone(), 1, 0).with_run(Some(run));
+        ctx.unattended = true;
+        let out = call(&ctx, "calendar_create", &json!({"title": "Dentist", "start": "2099-10-13 15:00"})).await.unwrap();
+        assert!(out.starts_with("Not done yet"), "{out}");
+        let a = db.approvals_pending().unwrap().remove(0);
+        assert!(a.summary.starts_with("Add to Home (me@icloud.com): "), "{}", a.summary);
+        db.set_setting("caldav_url", "http://127.0.0.1:9/cal/work/").unwrap();
+        run_parked(db.clone(), db.approval_decide(a.id, true, None).unwrap().unwrap()).await;
+        let note = db.messages(0, 1).unwrap().pop().unwrap().content;
+        assert!(note.contains("I didn't do what you approved") || note.contains("not added"), "{note}");
+        assert!(note.contains("changed since this was asked"), "{note}");
     }
 
     #[tokio::test]

@@ -306,15 +306,57 @@ pub(super) fn new_bot(ctx: &ToolCtx, args: &Value) -> Result<crate::db::Bot> {
 }
 
 /// An event's time from a tool's arguments (a whole day, or a start and how many minutes) and how a card says it.
-pub(super) fn event_when(start: &str, minutes: i64) -> Result<(crate::caldav::When, String)> {
-    use chrono::TimeZone;
+/// A time is read in `zone` (the calendar's, see calendar::Writer::zone; "" is this computer's): the card, the check for
+/// the past and the write all go by what this returns, so what's approved is the moment that's added. The card names
+/// the zone when the computer's clock would say another time for it.
+pub(super) fn event_when(start: &str, minutes: i64, zone: &str) -> Result<(crate::caldav::When, String)> {
     if let Ok(day) = chrono::NaiveDate::parse_from_str(start.trim(), "%Y-%m-%d") {
         return Ok((crate::caldav::When::Day(day), format!("{} (all day)", day.format("%a %-d %b %Y"))));
     }
-    let from = local_time(start)?;
-    let to = from + minutes.clamp(5, 24 * 60) * 60;
-    let at = |t: i64, f: &str| chrono::Local.timestamp_opt(t, 0).single().map(|d| d.format(f).to_string()).unwrap_or_default();
-    Ok((crate::caldav::When::At(from, to), format!("{}–{}", at(from, "%a %-d %b %Y %H:%M"), at(to, "%H:%M"))))
+    let at = start.trim().replace('T', " ");
+    let t = chrono::NaiveDateTime::parse_from_str(&at, "%Y-%m-%d %H:%M")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(&at, "%Y-%m-%d %H:%M:%S"))
+        .map_err(|_| anyhow::anyhow!("times look like 2026-10-12 15:00, not {at}"))?;
+    match zone.parse::<chrono_tz::Tz>() {
+        Ok(tz) => zoned(&tz, t, minutes, Some(zone)),
+        Err(_) => zoned(&chrono::Local, t, minutes, None),
+    }
+}
+
+fn zoned<Z: chrono::TimeZone>(tz: &Z, t: chrono::NaiveDateTime, minutes: i64, name: Option<&str>) -> Result<(crate::caldav::When, String)>
+where
+    Z::Offset: std::fmt::Display,
+{
+    use chrono::{Offset, TimeZone};
+    // A time the clocks skip has no moment; one they pass twice is the first of the two, and the card says so.
+    let (from, twice) = match tz.from_local_datetime(&t) {
+        chrono::LocalResult::Single(d) => (d, false),
+        chrono::LocalResult::Ambiguous(first, _) => (first, true),
+        chrono::LocalResult::None => bail!("{} doesn't exist that day {}: the clocks go forward then; pick another time", t.format("%H:%M"), name.map_or("here".to_string(), |n| format!("in {n}"))),
+    };
+    let to = from.clone() + chrono::Duration::minutes(minutes.clamp(5, 24 * 60));
+    let mut said = format!("{}–{}", from.format("%a %-d %b %Y %H:%M"), to.format("%H:%M"));
+    if let Some(n) = name.filter(|_| chrono::Local.offset_from_utc_datetime(&from.naive_utc()).fix() != from.offset().fix()) {
+        said.push_str(&format!(" ({n})"));
+    }
+    if twice {
+        said.push_str(&format!(", the first {} (before the clocks go back)", t.format("%H:%M")));
+    }
+    Ok((crate::caldav::When::At(from.timestamp(), to.timestamp()), said))
+}
+
+/// The event's text as the card shows it and the calendar gets it, the same: a title or place on one line; notes keep
+/// their line breaks. Control characters, and those that reorder or hide text (bidi controls, zero-width ones), go.
+pub(super) fn event_text(s: &str, lines: bool) -> String {
+    let hidden = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{061c}' | '\u{feff}' | '\u{00ad}');
+    let s = crate::visible(&s.replace("\r\n", "\n"));
+    let kept = s.chars().filter(|c| !hidden(*c)).map(|c| if c == '\n' && lines { c } else if c.is_control() || c == '\u{2028}' || c == '\u{2029}' { ' ' } else { c });
+    let s: String = kept.collect();
+    if lines {
+        s.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n").trim().to_string()
+    } else {
+        s.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// Memories from a scope marked sensitive were read (searched, or in standing memory): what goes out asks from here on.
@@ -637,11 +679,30 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             args["notes"].as_str().unwrap_or(""),
         )?,
         "calendar_create" => {
-            let cal = crate::caldav::account(&ctx.db).context("no calendar connected for adding events (Settings → Calendar)")?;
-            let (when, said) = event_when(s(args, "start")?, args["minutes"].as_i64().unwrap_or(60))?;
+            let w = crate::calendar::writer(&ctx.db).context("no calendar connected for adding events (Settings → Calendar, or Google Calendar in Settings → Read your calendar)")?;
+            // What the card named (gate::pin, when it was asked): events must still go there.
+            if args["calendar"].as_str() != Some(w.id().as_str()) {
+                bail!("not added: where events go has changed since this was asked (it's {} now), so the card didn't say where it would land. Ask again", w.label());
+            }
+            let zone = args["zone"].as_str().unwrap_or("");
+            let (when, said) = event_when(s(args, "start")?, args["minutes"].as_i64().unwrap_or(60), zone)?;
+            let id = args["event_id"].as_str().filter(|i| crate::calendar_cloud::event_id_ok(i)).context("not added: this call has no event id")?;
             let title = s(args, "title")?;
-            crate::caldav::add(&cal, &crate::caldav::NewEvent { title, when, location: args["location"].as_str().unwrap_or(""), notes: args["notes"].as_str().unwrap_or("") }).await?;
-            format!("Added \"{title}\" to {}, {said}.", cal.name)
+            let clash = match when {
+                crate::caldav::When::At(from, to) if crate::calendar::linked() => {
+                    let near = tokio::time::timeout(Duration::from_secs(5), crate::calendar::events(from, to)).await;
+                    match near.ok().and_then(Result::ok).map(|v| v.iter().filter(|e| e.end > from && e.start < to).count()).unwrap_or(0) {
+                        0 => String::new(),
+                        1 => " It overlaps 1 other event on the calendar.".into(),
+                        n => format!(" It overlaps {n} other events on the calendar."),
+                    }
+                }
+                _ => String::new(),
+            };
+            let ev = crate::caldav::NewEvent { title, when, location: args["location"].as_str().unwrap_or(""), notes: args["notes"].as_str().unwrap_or("") };
+            let link = w.add(&ev, id, zone).await?;
+            let link = if link.is_empty() { String::new() } else { format!(" Its link (give it to the user, to open, change or delete it): {link}") };
+            format!("Added \"{title}\" to {}, {said}.{clash}{link}", w.label())
         }
         "calendar_list" => {
             // Invites come from anyone: their titles are outside content.

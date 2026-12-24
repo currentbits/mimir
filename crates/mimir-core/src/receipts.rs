@@ -16,7 +16,8 @@ fn receipt(c: &ToolCall) -> Option<String> {
     let s = &c.summary;
     match c.tool.as_str() {
         "email_send" => Some(format!("Sent an email to {}", s.strip_prefix("Send an email to ")?.split(": \"").next()?)),
-        // "Add to Home: Tue 14 Oct 15:00, "Dentist" at …": when and what, up to the title's closing quote.
+        // "Add to Home (me@icloud.com): Tue 14 Oct 15:00, "Dentist" at …", or to Google Calendar: when and what, up to the
+        // title's closing quote.
         "calendar_create" => {
             let rest = s.split_once(": ")?.1;
             let end = rest.match_indices('"').nth(1).map_or(rest.len(), |(i, _)| i + 1);
@@ -42,7 +43,7 @@ const CLAIMS: &[Claim] = &[
         "I said I sent it, but nothing was sent.",
     ),
     (
-        &["i've booked", "i have booked", "i booked", "booked it", "you're booked", "added it to your calendar", "been added to your calendar", "in your calendar now", "is in your calendar"],
+        &["i've booked", "i have booked", "i booked", "booked it", "you're booked", "added it to your calendar", "been added to your calendar", "in your calendar now", "is in your calendar", "added it to your google calendar", "been added to your google calendar", "in your google calendar now", "is in your google calendar"],
         |t| t == "calendar_create" || t.contains("__") || t.starts_with("computer_"),
         "I said it's booked or in your calendar, but nothing was booked or added.",
     ),
@@ -329,6 +330,11 @@ mod tests {
         let read = call("web_fetch", "Read https://www.example.com/news/", "allow", true, "…");
         let f = footer(&[sent.clone(), cal, read], "", "I've sent it, booked the dentist. See https://example.com/news.", true);
         assert_eq!(f, "✓ Sent an email to ana@example.com\n✓ Added Tue 14 Oct 15:00, \"Dentist\"\nSources: example.com", "{f}");
+        // Google Calendar's card names the calendar and account; the receipt is the same, and so is the check.
+        let google = call("calendar_create", "Add to Google Calendar (me@gmail.com): Tue 14 Oct 2026 15:00–16:00 (Europe/Amsterdam), \"Dentist\" at Main St", "ask", true, "Added");
+        assert_eq!(footer(&[google], "", "It's in your Google Calendar now.", true), "✓ Added Tue 14 Oct 2026 15:00–16:00 (Europe/Amsterdam), \"Dentist\"");
+        let refused = call("calendar_create", "Add to Google Calendar (me@gmail.com): Tue 14 Oct 2026 15:00–16:00, \"Dentist\"", "ask", false, "Google didn't allow adding events");
+        assert!(footer(&[refused], "", "I've added it to your Google Calendar.", true).contains("nothing was booked or added"));
         assert_eq!(footer(&[sent], "", "Done, I've sent it.", false), "", "the app shows chips instead; nothing to flag");
 
         // Claims with nothing behind them: refused, parked for an OK, or never called.

@@ -1,6 +1,6 @@
 //! Adding events to the person's calendar over CalDAV (iCloud, Fastmail, Nextcloud, any CalDAV server), with an app
 //! password. Reading stays with the calendar link (calendar.rs); this only adds, and every event is approved first.
-//! Google Calendar needs Google's own sign-in for this, so there it's still the add-to-calendar links.
+//! Google Calendar adds through its own sign-in instead (calendar_cloud.rs); calendar::writer picks which one.
 use anyhow::{Context, Result, bail};
 use reqwest::{Method, StatusCode, Url};
 use std::time::Duration;
@@ -189,6 +189,7 @@ pub async fn discover(server: &str, user: &str, pass: &str) -> Result<Vec<(Strin
 }
 
 /// When an event is: a whole day, or from..to (unix seconds).
+#[derive(Debug)]
 pub enum When {
     Day(chrono::NaiveDate),
     At(i64, i64),
@@ -256,9 +257,12 @@ fn ics(ev: &NewEvent, uid: &str, now: i64) -> String {
     lines.iter().map(|l| fold(l)).collect()
 }
 
-/// Put one new event in the calendar (it never replaces one: If-None-Match).
-pub async fn add(cal: &Cal, ev: &NewEvent<'_>) -> Result<()> {
-    let id = crate::random_hex(16)?;
+/// Put one new event in the calendar (it never replaces one: If-None-Match). `id` is made once for the approved call, so
+/// the same call sent again finds its own event there (412) instead of adding a second.
+pub async fn add(cal: &Cal, ev: &NewEvent<'_>, id: &str) -> Result<()> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        bail!("not an event id");
+    }
     let mut base = Url::parse(&cal.url)?;
     if !base.path().ends_with('/') {
         base.set_path(&format!("{}/", base.path()));
@@ -277,6 +281,7 @@ pub async fn add(cal: &Cal, ev: &NewEvent<'_>) -> Result<()> {
         .context("couldn't reach the calendar server")?;
     match r.status() {
         s if s.is_success() => Ok(()),
+        StatusCode::PRECONDITION_FAILED => Ok(()),
         StatusCode::UNAUTHORIZED => bail!("the calendar server didn't accept the app password any more (Settings → Calendar)"),
         StatusCode::FORBIDDEN => bail!("{} doesn't take new events from this login", cal.name),
         s => bail!("the calendar server said {s}"),
@@ -329,7 +334,37 @@ mod tests {
         assert_eq!(cals.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), vec!["http://127.0.0.1:5232/me/home/"], "{cals:?}");
         assert!(discover("http://127.0.0.1:5232", "me", "wrong").await.unwrap_err().to_string().contains("didn't accept"));
         let cal = Cal { url: cals[0].0.clone(), name: cals[0].1.clone(), user: "me".into(), pass: "pw".into() };
-        add(&cal, &NewEvent { title: "Dentist, check-up", when: When::At(crate::db::now() + 86400, crate::db::now() + 88200), location: "Room 4", notes: "Bring the card" }).await.unwrap();
+        let ev = NewEvent { title: "Dentist, check-up", when: When::At(crate::db::now() + 86400, crate::db::now() + 88200), location: "Room 4", notes: "Bring the card" };
+        let id = crate::random_hex(16).unwrap();
+        add(&cal, &ev, &id).await.unwrap();
+        add(&cal, &ev, &id).await.unwrap(); // the same call again: found, not added twice
+    }
+
+    /// The same call sent again (its id made once, when it was asked) finds its own event: a 412 from If-None-Match is
+    /// "already there", not a failure and not a second event.
+    #[tokio::test]
+    async fn the_same_call_twice_adds_one_event() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            for status in ["201 Created", "412 Precondition Failed", "403 Forbidden"] {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut b = vec![0u8; 16384];
+                let n = s.read(&mut b).await.unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&b[..n]).to_string());
+                let _ = s.write_all(format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes()).await;
+            }
+        });
+        let cal = Cal { url: format!("http://127.0.0.1:{port}/cal/home"), name: "Home".into(), user: "me".into(), pass: "pw".into() };
+        let ev = NewEvent { title: "Dentist", when: When::At(1_791_810_000, 1_791_811_800), location: "", notes: "" };
+        add(&cal, &ev, "mimirabc123").await.unwrap();
+        let first = rx.recv().await.unwrap();
+        assert!(first.starts_with("PUT /cal/home/mimirabc123.ics ") && first.to_ascii_lowercase().contains("if-none-match: *"), "{first}");
+        add(&cal, &ev, "mimirabc123").await.unwrap();
+        assert!(add(&cal, &ev, "mimirabc123").await.unwrap_err().to_string().contains("doesn't take new events"));
+        assert!(add(&cal, &ev, "../x").await.is_err());
     }
 
     #[test]

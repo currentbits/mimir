@@ -1216,8 +1216,9 @@ pub(crate) fn not_connected(ctx: &ToolCtx) -> String {
     let missing: Vec<&str> = [
         (email::account(db).is_none(), "email (search, read, draft, send): Settings → Email"),
         (
-            !calendar::linked() && caldav::account(db).is_none(),
-            "your calendar: Settings → Calendar to sign in to Outlook or Google Calendar (or add events), or the calendar link in Meetings to read it",
+            !calendar::linked() && calendar::writer(db).is_none(),
+            "your calendar: Settings → Read your calendar to sign in to Outlook or Google Calendar (Google can let bots add events too), \
+             Settings → Calendar to add events to iCloud, Fastmail or Nextcloud, or the calendar link in Meetings to read it",
         ),
         // Claude, Codex and grok search the web on their own (provider.rs), whether or not a service is set up.
         (
