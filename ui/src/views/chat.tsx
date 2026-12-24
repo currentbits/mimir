@@ -1032,7 +1032,7 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
                 {inDesktop && !working && (
                   <button type="button" className={'composer-btn' + (talk.state === 'listening' ? ' on' : '')} aria-label="Hold to talk" title={`Hold to talk (or hold ${talkLabel} while typing)`} {...talk.press}><Icon name="mic" size={16} /></button>
                 )}
-                {talk.web && (!working || talk.state !== 'idle') && (
+                {talk.web && (!working || steerable || talk.state !== 'idle') && (
                   <button type="button" className={'composer-btn mic' + (talk.state === 'listening' ? ' on' : '')} aria-pressed={talk.state === 'listening'} data-testid="dictate"
                     aria-label={talk.state === 'listening' ? 'Stop dictating' : 'Dictate'} title={talk.state === 'listening' ? 'Stop dictating' : 'Dictate: speak, and the words go in the box'} {...talk.press}>
                     <Icon name={talk.state === 'listening' ? 'stop' : 'mic'} size={16} />

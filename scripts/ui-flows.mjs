@@ -1255,7 +1255,10 @@ else {
   // time, a second tap stops it, and so do a recording and leaving the chat.
   const now = Math.floor(Date.now() / 1000)
   const reply = ['## 📌 Plan for **Friday**', 'Read [the guide](https://example.com/guide) first, then https://www.example.org/x.', '```js', 'const secret = 1', '```',
-    '| Day | Task |', '|---|---|', '| Fri | Pack |', '- [x] Book the train', '- [ ] Call Sam 🎉🎉🎉', '[[file:sent-1-abc-trip.pdf]]'].join('\n')
+    '| Day | Task |', '|---|---|', '| Fri | Pack |', '- [x] Book the train', '- [ ] Call Sam 🎉🎉🎉', '[[file:sent-0-abc-trip.pdf]]'].join('\n')
+  // The file it sent (so the reply shows it, as a real one would).
+  const fs = await import('node:fs'), media = `${process.env.MIMIR_HOME || '/tmp/flow-home'}/media`
+  fs.mkdirSync(media, { recursive: true }); fs.writeFileSync(`${media}/sent-0-abc-trip.pdf`, '%PDF-1.4\n')
   const ids = [reply, 'Ik heb de afspraak voor je gemaakt, en het is niet ver van de stad.'].map((c, i) =>
     sql(`INSERT INTO messages(chat_id, bot_id, role, content, ts) VALUES (0, 1, 'assistant', '${c.replace(/'/g, "''")}', ${now + i}); SELECT last_insert_rowid();`))
   await v.reload(); await vbot('Ada').click(); await v.locator(`#m${ids[1]}`).waitFor()
@@ -1301,7 +1304,7 @@ else {
   await ph.locator(`#m${ids[0]} .msg-more`).dispatchEvent('click')
   check('read aloud: in a reply’s menu on a phone', await until(() => ph.locator('.ctx-menu [role=menuitem]', { hasText: 'Read aloud' }).isVisible(), 3000))
   await pc.close()
-  sql(`DELETE FROM messages WHERE id IN (${ids.join(',')})`)
+  sql(`DELETE FROM messages WHERE id IN (${ids.join(',')})`); fs.rmSync(`${media}/sent-0-abc-trip.pdf`)
 }
 // Phone: every control is at least 44 px to a finger, or has a 44 px touch area that answers 21 px from its middle
 // (ui/src/touch.css; the chat, Today and the frame size their own). Links inside a sentence are exempt.
