@@ -203,7 +203,8 @@ async fn api(State(app): State<App>, Path(cmd): Path<String>, body: axum::body::
 }
 
 /// Every response: the web UI can't be framed by another site (clickjacking an Approve button), loads only its own
-/// scripts, and browsers don't guess content types.
+/// scripts, and browsers don't guess content types. The microphone is for the app's own page (dictation), never a
+/// frame in it; the camera and location for nobody.
 async fn harden(req: Request, next: Next) -> Response {
     let asset = req.uri().path().starts_with("/assets/");
     let card = req.uri().path().starts_with("/card/");
@@ -220,6 +221,8 @@ async fn harden(req: Request, next: Next) -> Response {
             HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),
         );
     }
+    // A tool server's card gets nothing (its frame has no `allow` either).
+    h.insert("permissions-policy", HeaderValue::from_static(if card { "microphone=(), camera=(), geolocation=()" } else { "microphone=(self), camera=(), geolocation=()" }));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     // Anything else, nothing a browser or a proxy in between should keep: index.html updates with the server, and
@@ -299,6 +302,21 @@ mod tests {
         assert!(!authorized(&h, "abcd"));
         h.insert(header::AUTHORIZATION, "abc".parse().unwrap());
         assert!(!authorized(&h, "abc"), "Bearer prefix required");
+    }
+
+    /// The headers every answer carries: dictation's microphone for the app's page only, never a card's frame.
+    #[tokio::test]
+    async fn hardened_headers() {
+        let app = Router::new().route("/", get(|| async { "page" })).route("/card/{key}", get(|| async { "card" })).layer(axum::middleware::from_fn(harden));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let get = |path: &'static str| async move { reqwest::get(format!("http://{at}{path}")).await.unwrap().headers().clone() };
+        let (page, card) = (get("/").await, get("/card/k").await);
+        assert_eq!(page["permissions-policy"], "microphone=(self), camera=(), geolocation=()");
+        assert_eq!(card["permissions-policy"], "microphone=(), camera=(), geolocation=()");
+        assert_eq!(page["x-frame-options"], "DENY");
+        assert!(card.get("x-frame-options").is_none(), "a card is framed by the app");
     }
 
     #[test]

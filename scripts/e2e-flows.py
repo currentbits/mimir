@@ -2,13 +2,14 @@
 
     python3 scripts/fake-ai.py 8899 &
     MIMIR_HOME=/tmp/flow-home MIMIR_ADMIN_TOKEN=testtoken-abcdefghijklmnop MIMIR_CHATGPT_AUTH=http://127.0.0.1:8899 \
-        MIMIR_CHATGPT_API=http://127.0.0.1:8899/v1 MIMIR_XAI_AUTH=http://127.0.0.1:8899 MIMIR_XAI_API=http://127.0.0.1:8899/v1 mimir server --listen 127.0.0.1:8789 &
+        MIMIR_CHATGPT_API=http://127.0.0.1:8899/v1 MIMIR_XAI_AUTH=http://127.0.0.1:8899 MIMIR_XAI_API=http://127.0.0.1:8899/v1 \
+        OPENAI_BASE_URL=http://127.0.0.1:8899/v1 mimir server --listen 127.0.0.1:8789 &
     python3 scripts/e2e-flows.py
 
 Sets up the bots itself (Ada and Search on the fake AI) in a fresh MIMIR_HOME; checks the database after each step.
 Other ports (another checkout's test server on these): E2E_SERVER=127.0.0.1:<port> E2E_AI=127.0.0.1:<port>.
 """
-import json, sqlite3, threading, time, urllib.parse, urllib.request
+import json, sqlite3, threading, time, urllib.error, urllib.parse, urllib.request
 
 import os
 API = f"http://{os.environ.get('E2E_SERVER', '127.0.0.1:8789')}/api/"
@@ -365,6 +366,32 @@ check("find: any text is only words (no error)", all(isinstance(api("find", {"qu
 # Gone again: left there, it would be recalled into later messages of the flows that follow on this server.
 api("forget", {"chatId": 0, "id": okapi})
 check("find: a forgotten memory isn't found", not any(g["kind"] == "memories" for g in api("find", {"query": "okapi"})))
+
+# Dictation from a browser or phone (transcribe_dictation, PCM the page made): it says where the voice goes, writes
+# it out only there, keeps none of it, and refuses more than 5 minutes. The page may use the microphone; a card may not.
+import base64, math
+page = urllib.request.urlopen(API.replace("/api/", "/")).headers
+check("dictation: the page may use the microphone, nothing else may, nor camera or location", page["Permissions-Policy"] == "microphone=(self), camera=(), geolocation=()", page["Permissions-Policy"])
+host = urllib.parse.urlparse(AI).hostname
+if api("transcribe_dictation", {"engine": True}) != {"goes_to": host}:
+    print(f"SKIP Dictation: start the server with OPENAI_BASE_URL={AI}/v1 (and no whisper.cpp)")
+else:
+    def refused(args):
+        try:
+            return f"not refused: {api('transcribe_dictation', args)}"
+        except RuntimeError as e:
+            return str(e)
+        except urllib.error.HTTPError as e:
+            return e.read().decode()
+
+    tone = base64.b64encode(b"".join(int(math.sin(i * 0.05) * 8000).to_bytes(2, "little", signed=True) for i in range(16000))).decode()
+    said = api("transcribe_dictation", {"pcm": tone, "to": host})
+    check("dictation: a second of speech is written out", said.get("text", "").startswith("Fake words from 1.0 seconds"), said)
+    check("dictation: not sent anywhere but where the person agreed", "has changed" in refused({"pcm": tone, "to": "elsewhere.example"}))
+    check("dictation: over 5 minutes is refused", "over 5 minutes" in refused({"pcm": base64.b64encode(bytes(16000 * 2 * 302)).decode(), "to": host}))
+    check("dictation: half a sample is refused", "isn't readable" in refused({"pcm": base64.b64encode(b"abc").decode(), "to": host}))
+    kept = q("SELECT (SELECT count(*) FROM messages WHERE content LIKE '%Fake words%') + (SELECT count(*) FROM settings WHERE value LIKE '%Fake words%')")
+    check("dictation: none of it is kept", kept == [(0,)], kept)
 
 print("ALL PASS" if ok_all else "SOME FAILED")
 raise SystemExit(0 if ok_all else 1)

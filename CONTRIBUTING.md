@@ -43,7 +43,7 @@ End to end, without a real AI account, in a fresh data folder (CI runs these on 
 ```sh
 python3 scripts/fake-ai.py 8899 &               # a scripted AI with an OpenAI-style API
 export MIMIR_HOME=/tmp/flow-home MIMIR_ADMIN_TOKEN=testtoken-abcdefghijklmnop
-MIMIR_CHATGPT_AUTH=http://127.0.0.1:8899 MIMIR_CHATGPT_API=http://127.0.0.1:8899/v1 \
+MIMIR_CHATGPT_AUTH=http://127.0.0.1:8899 MIMIR_CHATGPT_API=http://127.0.0.1:8899/v1 OPENAI_BASE_URL=http://127.0.0.1:8899/v1 \
   cargo run -p mimir -- server --listen 127.0.0.1:8789 &
 python3 scripts/e2e-flows.py                    # bot flows, checked in the database
 (cd ui && npx playwright install chromium) && node scripts/ui-flows.mjs   # the same, clicked through in a browser

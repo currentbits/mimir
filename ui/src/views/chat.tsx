@@ -4,11 +4,13 @@ import { copyText, inDesktop, invoke, shortcut } from '../api'
 import { moodOf, type Mood } from '../face'
 import { ago, ahead, dayLabel, fullTime, IDLE, pigment, schedule, time } from '../format'
 import { Markdown, SentFile, splitSent } from '../markdown'
+import { speak, stopSpeaking, useCanSpeak, useSpeaking } from '../speak'
 import { PinnedCards } from './cards'
 import { ToolCard, type ToolCardData } from './toolcard'
 import { WhyNow } from './whynow'
 import { ComputerStrip, type ComputerNow } from './computer'
-import { ask, tell, Avatar, Empty, Icon, talkLabel, useHoldToTalk } from '../ui'
+import { ask, tell, Avatar, Empty, Icon, talkLabel, useHoldToTalk, type TalkState, type WebTalk } from '../ui'
+import { MAX_SECS } from '../dictate'
 import { failure, InlineApprovals } from './inbox'
 import { Editor } from './memory'
 import { useLoad, Bots, skillSlug, when, INCOGNITO, LOCAL, CHANNEL } from '../shared'
@@ -267,6 +269,40 @@ function CopyButton({ text }: { text: string }) {
   )
 }
 
+/** Read a reply aloud with a voice on this device; tap again to stop. One reply at a time in the whole app. */
+function ReadAloudButton({ id, text }: { id: string; text: string }) {
+  const on = useSpeaking() === id
+  return (
+    <button type="button" className={'msg-copy' + (on ? ' speaking' : '')} onClick={() => speak(id, text)} aria-pressed={on}
+      aria-label={on ? 'Stop reading aloud' : 'Read aloud'} title={on ? 'Reading aloud… tap to stop' : 'Read aloud'}>
+      <Icon name={on ? 'stop' : 'speaker'} size={13} />
+    </button>
+  )
+}
+
+/** Dictation's line under the box in a browser or on a phone: listening (for how long, the voice's level, Cancel),
+ *  writing it out, or what went wrong (with Try again while the recording is kept). Its words are a live region, so a
+ *  screen reader hears each change; the running clock isn't. */
+function Dictation({ talk, state, openSettings }: { talk: WebTalk; state: TalkState; openSettings?: (find: string) => void }) {
+  const tap = matchMedia('(pointer: coarse)').matches ? 'tap' : 'click'
+  const dot = useRef<HTMLSpanElement>(null)
+  useEffect(() => { talk.meter(dot.current); return () => talk.meter(null) })
+  const say = state === 'listening' ? (talk.warn ? `One minute left: it stops at ${MAX_SECS / 60} minutes.` : (talk.first ? talk.first + ' ' : '') + (talk.hold ? 'Listening… let go to stop.' : `Listening… ${tap} the stop button when you’re done.`))
+    : state === 'writing' ? 'Writing it out…' : talk.note?.text ?? ''
+  return (
+    <div className={'dictation' + (say ? ' on' : '') + (talk.note && state === 'idle' ? ' note' : '')}>
+      {state === 'listening' && <><span className="dict-level" ref={dot} aria-hidden="true" />
+        <span className="dict-time" aria-hidden="true">{Math.floor(talk.secs / 60)}:{String(talk.secs % 60).padStart(2, '0')}</span></>}
+      <span className="dict-say" role="status">{say}</span>
+      {state !== 'idle' ? <button type="button" className="btn btn-sm btn-ghost" onClick={talk.cancel}>Cancel</button> : talk.note && <>
+        {talk.note.setting && openSettings && <button type="button" className="btn btn-sm" onClick={() => openSettings('AI keys')}>Open AI keys</button>}
+        {talk.note.retry && <button type="button" className="btn btn-sm" onClick={talk.retry}><Icon name="retry" size={13} />Try again</button>}
+        <button type="button" className="btn btn-sm btn-ghost" onClick={talk.dismiss}>{talk.note.retry ? 'Discard' : 'OK'}</button>
+      </>}
+    </div>
+  )
+}
+
 /** When a bot's pause ends, if it's paused (its own or everyone's; 0: until you resume). */
 export const Paused = createContext<(bot: number) => number | undefined>(() => undefined)
 
@@ -379,7 +415,31 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
   const [computer, setComputer] = useState<ComputerNow | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
-  const talk = useHoldToTalk(w => { setText(t => t.trim() ? `${t.trimEnd()} ${w}` : w); box.current?.focus() }, e => setErr(`Couldn't dictate: ${e}`))
+  // Dictated words go in at the cursor, with a space either side where needed; never sent by themselves. Where the
+  // cursor goes after them is placed once the box has them. (A phone's keyboard isn't brought up for it.)
+  const caret = useRef<number | null>(null)
+  const talk = useHoldToTalk(w => {
+    const el = box.current
+    setText(t => {
+      const [a, b] = el && el.value === t ? [el.selectionStart, el.selectionEnd] : [t.length, t.length]
+      const before = t.slice(0, a), after = t.slice(b)
+      const words = (before && !/\s$/.test(before) ? ' ' : '') + w + (after && !/^[\s.,!?;:]/.test(after) ? ' ' : '')
+      caret.current = before.length + words.length
+      return before + words + after
+    })
+    if (inDesktop || matchMedia('(pointer: fine)').matches) el?.focus()
+  }, e => setErr(`Couldn't dictate: ${e}`))
+  const speaking = useSpeaking(), canSpeak = useCanSpeak()
+  // Leaving the chat stops a reply being read aloud; so does covering it with Today or a page (it stays there, inert,
+  // as it was), which also stops a recording, its words still going in this chat's box.
+  const stopTalk = useRef(talk.web?.stop)
+  useEffect(() => { stopTalk.current = talk.web?.stop })
+  useEffect(() => {
+    const host = document.querySelector('.chat-host')
+    const away = host && new MutationObserver(() => { if (host.hasAttribute('inert')) { stopSpeaking(); stopTalk.current?.() } })
+    if (host && away) away.observe(host, { attributes: true, attributeFilter: ['inert'] })
+    return () => { away?.disconnect(); stopSpeaking() }
+  }, [])
   // The bot's face reacts for a moment when a reply ends: pleased, or startled when you stopped it.
   const [react, setReact] = useState<Mood | null>(null)
   const flash = (m: Mood, ms = 1500) => { setReact(m); setTimeout(() => setReact(r => (r === m ? null : r)), ms) }
@@ -562,6 +622,7 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
   useLayoutEffect(() => {
     const t = box.current
     if (t) { t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, 160)}px` }
+    if (t && caret.current !== null) { t.setSelectionRange(caret.current, caret.current); caret.current = null }
   }, [text])
 
   // Photos pasted or dropped into the composer, shown as thumbnails until sent.
@@ -643,6 +704,8 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
       // Swap the pending bubbles for the saved messages in one frame: no flash in between.
       .finally(() => { ownSend.current = true; log.reload().finally(() => { setPending(null); setTo(null) }); conv.reload(); onTurn(); if (only && to !== botId) onBot?.(to) })
   }
+  // What Read aloud knows a reply by (incognito replies have no saved id of their own).
+  const readId = (m: Message) => `${m.id}:${m.ts}`
   const branchable = (m: Message) => m.role === 'assistant' && local && !incognito && !working && (!only || m.bot_id === botId)
   const note = (t: string, ms = 1800) => { setFresh(t); setTimeout(() => setFresh(f => (f === t ? null : f)), ms) }
   // A reply kept in the Library: a file in the workspace its bot uses here. Kept already, it opens.
@@ -703,6 +766,7 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
     const done = saved[m.id]
     return [
       ['copy', 'Copy', close(() => copyText(text).then(() => note('Copied.'), e => tell(`Couldn't copy: ${e}`)))],
+      ...(m.role === 'assistant' && canSpeak ? [[speaking === readId(m) ? 'stop' : 'speaker', speaking === readId(m) ? 'Stop reading aloud' : 'Read aloud', close(() => speak(readId(m), text))] as MenuItem] : []),
       ...(done ? [['check', 'Open task', close(() => openTask(done.id))] as MenuItem]
         : task ? [['plus', 'Save as task', close(() => saveDraft(task).then(t => { setSaved(s => ({ ...s, [m.id]: t })); note('Saved as a task.') }, e => tell(`Couldn't save it as a task: ${e}`)))] as MenuItem] : []),
       ...(branchable(m) ? [['branch', 'Branch from here', close(() => branchFrom(m))] as MenuItem] : []),
@@ -761,6 +825,7 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
                 {branchable(m) && <button type="button" className="msg-copy" onClick={() => branchFrom(m)} aria-label="Branch from here" title="Branch from here: a new conversation that picks up from this message"><Icon name="branch" size={13} /></button>}
                 {capture(task)}
                 <CopyButton text={text} />
+                {canSpeak && <ReadAloudButton id={readId(m)} text={text} />}
                 {keepable(m) && <button type="button" className="msg-copy" onClick={() => void keepReply(m)} aria-label="Keep in Library" title="Keep in Library: save this reply as a file"><Icon name="archive" size={13} /></button>}
                 {more(text, task)}
               </span>
@@ -967,6 +1032,12 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
                 {inDesktop && !working && (
                   <button type="button" className={'composer-btn' + (talk.state === 'listening' ? ' on' : '')} aria-label="Hold to talk" title={`Hold to talk (or hold ${talkLabel} while typing)`} {...talk.press}><Icon name="mic" size={16} /></button>
                 )}
+                {talk.web && (!working || talk.state !== 'idle') && (
+                  <button type="button" className={'composer-btn mic' + (talk.state === 'listening' ? ' on' : '')} aria-pressed={talk.state === 'listening'} data-testid="dictate"
+                    aria-label={talk.state === 'listening' ? 'Stop dictating' : 'Dictate'} title={talk.state === 'listening' ? 'Stop dictating' : 'Dictate: speak, and the words go in the box'} {...talk.press}>
+                    <Icon name={talk.state === 'listening' ? 'stop' : 'mic'} size={16} />
+                  </button>
+                )}
                 {!working && setIncognito && (
                   <button type="button" className={'incog-toggle' + (incognito ? ' on' : '')} aria-pressed={incognito} onClick={() => setIncognito(!incognito)}
                     title={incognito ? 'Back to the normal chat' : 'Incognito chat: no memory, nothing saved'}><Icon name="incognito" size={18} /></button>
@@ -976,7 +1047,8 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
                   ? <button type="button" className="send stop" aria-label="Stop" title="Stop" onClick={() => invoke('stop', { botId: replier, chatId: cid }).catch(e => setErr(`Couldn't stop it: ${e}`))}><span className="stop-square" /></button>
                   : <button className="send" aria-label="Send" disabled={!text.trim() && !photos.length}><Icon name="send" size={15} /></button>}
               </form>
-              {talk.state !== 'idle' && <p className="composer-note">{talk.state === 'listening' ? 'Listening… let go to stop' : 'Writing it out…'}</p>}
+              {!talk.web && talk.state !== 'idle' && <p className="composer-note">{talk.state === 'listening' ? 'Listening… let go to stop' : 'Writing it out…'}</p>}
+              {talk.web && <Dictation talk={talk.web} state={talk.state} openSettings={openSettings} />}
             </>
           ) : (
             <p className="composer-note">Reply from {CHANNEL[chat.channel]?.name ?? 'the app'}; this is a read-only view.</p>

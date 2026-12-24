@@ -1758,6 +1758,23 @@ impl Host {
                 );
                 ok(self.rehearse(chat, r, after.then_some(p.id)).await?)
             }
+            // Dictation in a browser or on a phone: the page records, turns it into 16 kHz mono 16-bit PCM itself
+            // (base64, at most 5 minutes) and gets the words back for the message box; nothing is sent by itself.
+            // whisper.cpp here first, else the OpenAI-compatible key. `to` is where the person agreed their voice may
+            // go ("local", or the service's host): if that changed since, nothing is transcribed and the page asks again.
+            // Nothing is kept: no database row, no log; the audio is in memory, and in an owner-only temp file only
+            // while whisper.cpp reads it. Dictations at the same time take turns (one loaded model, behind a lock).
+            // `{engine: true}`: where it would go now, for the page to say before the first recording.
+            "transcribe_dictation" => {
+                let goes = crate::transcribe::heard_by();
+                if arg::<Option<bool>>(a, "engine")?.unwrap_or(false) {
+                    return ok(json!({"goes_to": goes}));
+                }
+                crate::transcribe::dictation_goes(goes, arg::<Option<String>>(a, "to")?.as_deref())?;
+                let samples = crate::transcribe::pcm16(&arg::<String>(a, "pcm")?)?;
+                let (home, model) = (self.db.dir(), crate::transcribe::model_name(&self.db));
+                ok(json!({"text": boxed(|| crate::transcribe::transcribe_samples(&home, &model, &samples)).await?}))
+            }
             // A photo pasted or dropped into the chat: base64 in, a path under <home>/media out.
             // A PDF, Word, Excel or text file dropped into the app's chat: its text, wrapped for the bot as outside
             // content. The conversation is marked as having read outside content, like a web page. A scanned PDF
@@ -2392,6 +2409,22 @@ mod tests {
         }
         assert!(known.len() > 100 && seen > 100, "found the handlers and the calls");
         assert!(missing.is_empty(), "UI commands nothing handles: {missing:?}");
+    }
+
+    /// Dictation says where the voice goes, and transcribes nothing unless that's where the person agreed it may go
+    /// (the rule itself: transcribe::tests::dictation_goes_only_where_agreed).
+    #[tokio::test]
+    async fn dictation_asks_where_first() {
+        let home = Home::new("dictation");
+        let host = Host::new(Db::open(&home.0.join("mimir.db")).unwrap(), home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        let goes = crate::transcribe::heard_by();
+        assert_eq!(host.call("transcribe_dictation", &json!({"engine": true})).await.unwrap(), json!({"goes_to": goes}));
+        // A second of tone: speech enough to be transcribed, if it got that far.
+        let pcm: Vec<u8> = (0..16_000).flat_map(|i| (((i as f32 * 0.05).sin() * 8_000.0) as i16).to_le_bytes()).collect();
+        let pcm = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, pcm);
+        let e = host.call("transcribe_dictation", &json!({"pcm": pcm, "to": "elsewhere.example"})).await.unwrap_err().to_string();
+        assert!(if goes.is_some() { e.contains("has changed") } else { e.contains("add an OpenAI-compatible key") }, "{e}");
+        assert!(host.call("transcribe_dictation", &json!({"pcm": pcm})).await.is_err(), "no agreement, no transcription");
     }
 
     #[tokio::test]

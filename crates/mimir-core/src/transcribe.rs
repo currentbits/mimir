@@ -40,7 +40,60 @@ pub fn engine() -> Option<&'static str> {
 }
 
 fn local() -> bool {
-    cfg!(feature = "local-whisper") || whisper_bin().is_some()
+    builtin_runs() || whisper_bin().is_some()
+}
+
+/// The built-in whisper.cpp, if this build has it and this processor can run it. On x86-64 the server image builds it
+/// for AVX2 and its companions (most processors since 2013; not the build machine's own, see the Dockerfile): an older
+/// one (some NAS and mini-PC chips) gets the key or whisper-cli instead of a crash. Only whisper.cpp's CPU code uses
+/// them, and none of it runs before this says yes.
+fn builtin_runs() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::is_x86_feature_detected as has;
+        if !(has!("sse4.2") && has!("avx") && has!("avx2") && has!("fma") && has!("f16c") && has!("bmi2")) {
+            return false;
+        }
+    }
+    cfg!(feature = "local-whisper")
+}
+
+/// Where dictated speech goes to be written out: "local" (whisper.cpp here), the host name of the OpenAI-compatible
+/// service its key is for, or None when there's neither. The page asks before the first recording that leaves.
+pub fn heard_by() -> Option<String> {
+    match engine()? {
+        "local" => Some("local".into()),
+        _ => Some(url::Url::parse(&crate::provider::transcribe_base()).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "your OpenAI-compatible service".into())),
+    }
+}
+
+/// Where a dictation may be written out: where it would go now (`heard_by`), only if that's where the person agreed
+/// it may go (`to`, as the page last asked them). Otherwise nothing is sent, and the page asks again.
+pub fn dictation_goes(now: Option<String>, to: Option<&str>) -> Result<String> {
+    let Some(now) = now else {
+        bail!("dictation needs speech to text on the server: add an OpenAI-compatible key in Settings → AI keys, or install whisper.cpp there");
+    };
+    if to != Some(now.as_str()) {
+        bail!("where your voice goes has changed since you agreed to it, so it wasn't sent");
+    }
+    Ok(now)
+}
+
+/// A dictation's longest: 5 minutes (the page stops there too, with a warning a minute before).
+pub const DICTATION_SECS: usize = 300;
+
+/// A dictation as the page sends it (16 kHz mono 16-bit little-endian PCM, base64) → samples. Refused when it isn't
+/// that, or is longer than DICTATION_SECS (a second's grace for rounding).
+pub fn pcm16(b64: &str) -> Result<Vec<f32>> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).context("that recording isn't readable")?;
+    if bytes.len() % 2 != 0 {
+        bail!("that recording isn't readable");
+    }
+    if bytes.len() > (DICTATION_SECS + 1) * 16_000 * 2 {
+        bail!("that recording is over {} minutes", DICTATION_SECS / 60);
+    }
+    Ok(bytes.as_chunks::<2>().0.iter().map(|s| i16::from_le_bytes(*s) as f32 / 32768.0).collect())
 }
 
 /// A voice note's words: with the OpenAI-compatible key when there is one (as before), else whisper.cpp on this
@@ -59,9 +112,7 @@ pub async fn voice_note(db: &crate::db::Db, audio: Vec<u8>, name: &str) -> Optio
                 // Slack's clips (mp4, webm) and the rest: ffmpeg, if it's installed. It tells the format from the
                 // content; not the sender's file name, since `.m3u8` would make it a playlist that can read local files.
                 let file = temp_file("audio", &audio)?;
-                let text = transcribe_file(&home, &model, &file).await;
-                let _ = std::fs::remove_file(&file);
-                return text;
+                return transcribe_file(&home, &model, &file.0).await;
             }
             let samples = tokio::task::spawn_blocking(move || ogg_opus_16k(&audio)).await??;
             transcribe_samples(&home, &model, &samples).await
@@ -90,15 +141,24 @@ pub fn ogg_opus_16k(bytes: &[u8]) -> Result<Vec<f32>> {
 }
 
 /// A new file in the temp folder that only this account can read (on Linux it's shared): it holds what was said.
-fn temp_file(ext: &str, bytes: &[u8]) -> Result<PathBuf> {
+/// Deleted when dropped: after use, on an error, and when the request it's for is dropped halfway (the page closed).
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn temp_file(ext: &str, bytes: &[u8]) -> Result<TempFile> {
     use std::io::Write;
-    let path = std::env::temp_dir().join(format!("mimir-{}.{ext}", crate::random_hex(6)?));
+    let file = TempFile(std::env::temp_dir().join(format!("mimir-{}.{ext}", crate::random_hex(6)?)));
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    o.open(&path)?.write_all(bytes)?;
-    Ok(path)
+    o.open(&file.0)?.write_all(bytes)?;
+    Ok(file)
 }
 
 /// Transcribe 16 kHz mono samples (push-to-talk, a voice note). Empty text for silence.
@@ -107,9 +167,7 @@ pub async fn transcribe_samples(home: &Path, model: &str, samples: &[f32]) -> Re
         return Ok(String::new());
     }
     let wav = temp_file("wav", &wav_bytes(samples))?;
-    let text = transcribe_wav(home, model, &wav).await;
-    let _ = std::fs::remove_file(&wav);
-    text
+    transcribe_wav(home, model, &wav.0).await
 }
 
 /// Download whisper.cpp's model once (from its Hugging Face repo), into Mimir's home. The small voice-activity
@@ -436,13 +494,12 @@ pub async fn transcribe_wav(home: &Path, model: &str, wav: &Path) -> Result<Stri
 // ponytail: the OpenAI-compatible path gives one piece at 0 (its verbose_json has segment times, if that ever matters)
 pub async fn transcribe_segments(home: &Path, model: &str, wav: &Path) -> Result<Vec<(f64, String)>> {
     #[cfg(feature = "local-whisper")]
-    {
+    if builtin_runs() {
         let m = ensure_model(home, model).await?;
         let vad = Some(vad_path(home)).filter(|p| p.is_file());
         let wav = wav.to_path_buf();
         return tokio::task::spawn_blocking(move || builtin::transcribe(&m, vad.as_deref(), &wav)).await?;
     }
-    #[allow(unreachable_code)]
     if let Some(bin) = whisper_bin() {
         let m = ensure_model(home, model).await?;
         let vad = vad_path(home);
@@ -480,16 +537,14 @@ pub async fn transcribe_file(home: &Path, model: &str, file: &Path) -> Result<St
         .args(["-y", "-loglevel", "error", "-i"])
         .arg(file)
         .args(["-ar", "16000", "-ac", "1", "-f", "wav"])
-        .arg(&wav)
+        .arg(&wav.0)
         .kill_on_drop(true)
         .output()
         .await?;
     if !out.status.success() {
         bail!("couldn't read that file: {}", crate::tools::truncate(&String::from_utf8_lossy(&out.stderr), 300));
     }
-    let text = transcribe_wav(home, model, &wav).await;
-    let _ = std::fs::remove_file(&wav);
-    text
+    transcribe_wav(home, model, &wav.0).await
 }
 
 /// Free the built-in speech models. Call before the process exits: with them still loaded, ggml's Metal backend
@@ -505,6 +560,7 @@ mod builtin {
     use anyhow::{Context, Result, bail};
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicI64, Ordering};
     use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadContext, WhisperVadContextParams, WhisperVadParams};
 
     static LOADED: Mutex<Option<(PathBuf, WhisperContext)>> = Mutex::new(None);
@@ -528,6 +584,7 @@ mod builtin {
             let ctx = WhisperContext::new_with_params(model.to_str().context("model path")?, WhisperContextParameters::default()).context("couldn't load the speech model")?;
             *loaded = Some((model.to_path_buf(), ctx));
         }
+        free_when_idle();
         let (_, ctx) = loaded.as_ref().context("no model")?;
         let mut state = ctx.create_state()?;
         let mut out = vec![];
@@ -549,7 +606,34 @@ mod builtin {
                 (!text.is_empty()).then(|| (start + seg.start_timestamp() as f64 / 100.0, text))
             }));
         }
+        USED.store(crate::db::now(), Ordering::Relaxed);
         Ok(out)
+    }
+
+    /// When the model was last used (unix seconds).
+    static USED: AtomicI64 = AtomicI64::new(0);
+
+    /// A server frees the model after 10 minutes unused: a few hundred MB matter on a small machine, and the next
+    /// dictation or voice note loads it again in a second or two. (The desktop keeps it, for meetings' steady chunks.)
+    /// Not while it's in use: transcribing holds the lock this takes.
+    fn free_when_idle() {
+        static WATCH: std::sync::Once = std::sync::Once::new();
+        if !crate::host::is_server() {
+            return;
+        }
+        WATCH.call_once(|| {
+            std::thread::spawn(|| {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+                    if loaded.is_some() && crate::db::now() - USED.load(Ordering::Relaxed) >= 600 {
+                        *loaded = None;
+                        drop(loaded);
+                        *VAD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    }
+                }
+            });
+        });
     }
 
     /// Speech stretches in seconds, padded a little; ones less than a second apart are one stretch (fewer, longer
@@ -742,6 +826,45 @@ mod tests {
         println!("{text}");
         assert!(text.to_lowercase().contains("dentist"), "{text}");
         super::unload();
+    }
+
+    /// A dictation from the page: 16-bit PCM, at most 5 minutes; anything else is refused before it reaches whisper.
+    #[test]
+    fn dictation_pcm() {
+        use base64::Engine;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let s = super::pcm16(&b64(&[0, 0, 0, 0x40, 0, 0xc0])).unwrap();
+        assert_eq!(s, vec![0.0, 0.5, -0.5]);
+        assert!(super::pcm16(&b64(&[0, 0, 0])).is_err(), "half a sample");
+        assert!(super::pcm16("not base64!").is_err());
+        let five = vec![0u8; super::DICTATION_SECS * 32_000];
+        assert_eq!(super::pcm16(&b64(&five)).unwrap().len(), super::DICTATION_SECS * 16_000);
+        let over = vec![0u8; (super::DICTATION_SECS + 2) * 32_000];
+        assert!(super::pcm16(&b64(&over)).unwrap_err().to_string().contains("over 5 minutes"));
+    }
+
+    /// Dictated speech goes only where the person agreed: not elsewhere, not without an answer, not with no engine.
+    #[test]
+    fn dictation_goes_only_where_agreed() {
+        let api = || Some("api.openai.com".to_string());
+        assert_eq!(super::dictation_goes(api(), Some("api.openai.com")).unwrap(), "api.openai.com");
+        assert_eq!(super::dictation_goes(Some("local".into()), Some("local")).unwrap(), "local");
+        assert!(super::dictation_goes(api(), Some("local")).unwrap_err().to_string().contains("has changed"), "agreed to the server, not a service");
+        assert!(super::dictation_goes(api(), Some("elsewhere.example")).is_err());
+        assert!(super::dictation_goes(api(), None).is_err(), "never asked");
+        assert!(super::dictation_goes(None, Some("local")).unwrap_err().to_string().contains("add an OpenAI-compatible key"));
+    }
+
+    /// What was said lands on disk only owner-readable, and is gone once the file is dropped: after use, on an error,
+    /// or when the request it was for is dropped halfway.
+    #[test]
+    fn temp_audio_is_private_and_deleted() {
+        let f = super::temp_file("wav", b"RIFF").unwrap();
+        let path = f.0.clone();
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
+        drop(f);
+        assert!(!path.exists());
     }
 
     #[test]

@@ -4,6 +4,11 @@ version.workspace = true
 edition = "2024"
 license = "AGPL-3.0-only"
 
+[features]
+# whisper.cpp built in (the server image turns it on): dictation and voice notes need no key and stay on the server.
+# Needs cmake and libclang to build, so plain builds leave it out.
+local-whisper = ["mimir-core/local-whisper"]
+
 [dependencies]
 anyhow = "1.0.104"
 axum = "0.8.9"

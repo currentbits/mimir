@@ -1,6 +1,6 @@
 // The app's main flows clicked through in a browser, switching bots mid-reply too (Playwright from ui/: npm ci there, then
 // npx playwright install chromium), against a server set up as for scripts/e2e-flows.py, with MIMIR_UI_DIR=ui/dist:
-// node scripts/ui-flows.mjs
+// node scripts/ui-flows.mjs   (the server with OPENAI_BASE_URL=http://127.0.0.1:8899/v1, for dictation's speech to text)
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
 const { chromium } = createRequire(new URL('../ui/package.json', import.meta.url))('playwright')
@@ -14,7 +14,8 @@ if (!(await api('bots')).some(x => x.name === 'Search')) await api('save_bot', {
 // Put the viewer near midday, so even a CI run at midnight can exercise the rest of Today.
 const offset = new Date().getUTCHours() - 12
 const timezoneId = 'Etc/GMT' + (offset > 0 ? '+' : '') + offset
-const b = await chromium.launch(); const p = await b.newPage({ timezoneId, viewport: { width: 1280, height: 860 }, colorScheme: 'dark' })
+// The fake microphone (a beep), with no permission prompt, for dictation's checks.
+const b = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] }); const p = await b.newPage({ timezoneId, viewport: { width: 1280, height: 860 }, colorScheme: 'dark' })
 const errs = []; p.on('pageerror', e => errs.push('pageerror: ' + e.message)); p.on('console', m => m.type() === 'error' && errs.push('console: ' + m.text()))
 p.on('dialog', d => { errs.push('NATIVE DIALOG: ' + d.message()); d.dismiss() })
 await p.addInitScript(() => { localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1') })
@@ -1119,6 +1120,188 @@ check('both cancellations are recorded', await until(async () => sql(`SELECT cou
   await p.locator('textarea').first().focus()
   await p.keyboard.press('Control+k'); await box.fill('zebra'); await box.press('Escape')
   check('⌘K: Escape closes it and gives focus back', !(await box.count()) && await p.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'))
+}
+// Dictation in a browser: Chromium's fake microphone (a beep) is recorded, decoded and resampled by the page, and the
+// fake AI's speech-to-text writes it out (the server runs with OPENAI_BASE_URL at the fake AI, as in CI). The words go
+// in at the cursor and nothing is sent; the microphone is let go of every time. Then Read aloud, with a stand-in for
+// the browser's voices. (Without OPENAI_BASE_URL it would go to OpenAI itself: skipped then.)
+if ((await api('transcribe_dictation', { engine: true })).goes_to !== new URL(AI).hostname) console.log(`SKIP Dictation and Read aloud: start the server with OPENAI_BASE_URL=${AI}/v1`)
+else {
+  const vc = await b.newContext({ viewport: { width: 1280, height: 860 }, timezoneId })
+  const v = await vc.newPage()
+  v.on('pageerror', e => errs.push('voice: ' + e.message)); v.on('console', m => m.type() === 'error' && !/Failed to load resource|ERR_FAILED/.test(m.text()) && errs.push('voice console: ' + m.text()))
+  v.on('dialog', d => { errs.push('NATIVE DIALOG: ' + d.message()); d.dismiss() })
+  await v.addInitScript(() => {
+    localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1')
+    // Every microphone stream the page opens (to check each is let go of), a way to make it fail or be silent, and a
+    // clock that can be moved on.
+    window.streams = []
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    navigator.mediaDevices.getUserMedia = async c => {
+      if (window.micFails) throw new DOMException('refused', window.micFails)
+      let s
+      if (window.silent) { const ctx = new AudioContext(), g = ctx.createGain(), o = ctx.createOscillator(), out = ctx.createMediaStreamDestination(); g.gain.value = 0; o.connect(g).connect(out); o.start(); s = out.stream } else s = await open(c)
+      window.streams.push(s)
+      return s
+    }
+    const real = Date.now; window.skew = 0; Date.now = () => real() + window.skew
+    // The browser's voices: one in the cloud at first (Read aloud must not use it), on-device ones added later.
+    window.voices = [{ name: 'Cloud', lang: 'en-US', localService: false, default: true }]; window.spoken = []; window.queue = []; window.cancels = 0
+    const synth = new EventTarget()
+    synth.getVoices = () => window.voices
+    synth.speak = u => { window.spoken.push({ text: u.text, voice: u.voice?.name }); window.queue.push(u) }
+    synth.cancel = () => { window.cancels++; window.queue.splice(0).forEach(u => u.onerror?.({ error: 'canceled' })) }
+    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true })
+    window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t } }
+  })
+  let sent = 0
+  v.on('request', r => { if (r.url().endsWith('/api/transcribe_dictation') && JSON.parse(r.postData() || '{}').pcm) sent++ })
+  const mic = v.getByTestId('dictate'), vbox = v.locator('textarea').first(), say = v.locator('.dict-say')
+  const live = () => v.evaluate(() => window.streams.filter(s => s.getTracks().some(t => t.readyState === 'live')).length)
+  const pressed = async () => await mic.getAttribute('aria-pressed') === 'true'
+  const vbot = name => v.locator('.rail-item', { hasText: name }).filter({ hasNot: v.locator('text=Built-in chat') }).first()
+  const host = new URL(AI).hostname
+  await v.goto(SERVER); await vbot('Ada').click(); await mic.waitFor()
+  await vbox.fill('Hello there'); await vbox.evaluate(e => { e.focus(); e.setSelectionRange(5, 5) })
+  await mic.click()
+  check('dictation: before the first recording it says where the voice goes, and asks', await until(async () => (await v.locator('.ask-box').innerText().catch(() => '')).includes(`goes to ${host}`), 5000))
+  await v.locator('.ask-box').getByRole('button', { name: 'Cancel' }).click()
+  check('dictation: saying no records nothing', !await pressed() && await live() === 0 && await v.evaluate(() => !localStorage.getItem('mimir.dictation-to')))
+  await mic.click(); await v.locator('.ask-box').getByRole('button', { name: 'Dictate' }).click()
+  check('dictation: a click starts it, with the clock running and the microphone open', await until(pressed, 5000) && await live() === 1 && await until(async () => (await v.locator('.dict-time').innerText()) !== '0:00', 4000)
+    && await mic.getAttribute('aria-label') === 'Stop dictating')
+  await mic.click()
+  check('dictation: a second click stops; the words go in at the cursor, the microphone is let go of', await until(async () => /^Hello Fake words from \d+\.\d seconds of audio there$/.test(await vbox.inputValue()), 15000)
+    && await live() === 0 && !await pressed(), await vbox.inputValue())
+  check('dictation: nothing is sent or kept', sql(`SELECT count(*) FROM messages WHERE content LIKE '%Fake words%'`) === '0' && sql(`SELECT count(*) FROM settings WHERE value LIKE '%Fake words%'`) === '0')
+  // The keyboard: Enter starts (no question the second time), Escape drops it.
+  await vbox.fill(''); const before = sent
+  await mic.focus(); await v.keyboard.press('Enter')
+  check('dictation: Enter starts it, asked only once', await until(pressed, 5000) && !await v.locator('.ask-box').count())
+  await v.keyboard.press('Escape')
+  check('dictation: Escape drops the recording and lets go of the microphone', await until(async () => !await pressed() && await live() === 0, 3000) && await vbox.inputValue() === '' && sent === before)
+  // A minute's warning before the 5-minute cap, then it stops by itself and writes out what it has.
+  await mic.focus(); await v.keyboard.press('Space'); await until(pressed, 5000); await v.waitForTimeout(1200)
+  await v.evaluate(() => { window.skew = 241_000 })
+  check('dictation: a warning a minute before 5 minutes', await until(async () => (await say.innerText()).includes('One minute left'), 3000))
+  await v.evaluate(() => { window.skew = 301_000 })
+  check('dictation: at 5 minutes it stops by itself and writes it out', await until(async () => (await vbox.inputValue()).startsWith('Fake words from'), 15000) && await live() === 0)
+  await v.evaluate(() => { window.skew = 0 })
+  // Hidden for 30 s (another app, the screen off): stopped, and the microphone let go of.
+  await vbox.fill(''); await mic.click(); await until(pressed, 5000)
+  await v.evaluate(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); window.skew = 31_000 })
+  check('dictation: a page hidden for 30 s stops it and lets go of the microphone', await until(async () => !await pressed() && await live() === 0, 5000))
+  await v.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); window.skew = 0 })
+  await until(async () => (await vbox.inputValue()).length > 0, 15000)
+  // The network fails: the recording is kept, and Try again sends it.
+  await vbox.fill('')
+  await v.route('**/api/transcribe_dictation', r => JSON.parse(r.request().postData() || '{}').pcm ? r.abort() : r.continue())
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200); await mic.click()
+  check('dictation: a network failure keeps the recording and offers Try again', await until(() => v.getByRole('button', { name: 'Try again' }).isVisible(), 10000)
+    && (await say.innerText()).includes('Your recording is kept') && await vbox.inputValue() === '')
+  await v.unroute('**/api/transcribe_dictation')
+  await v.getByRole('button', { name: 'Try again' }).click()
+  check('dictation: Try again writes out the kept recording', await until(async () => (await vbox.inputValue()).startsWith('Fake words from'), 10000))
+  // Silence isn't sent at all.
+  await vbox.fill(''); await v.evaluate(() => { window.silent = true }); const quiet = sent
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1500); await mic.click()
+  check('dictation: silence says so and sends nothing', await until(async () => (await say.innerText()).includes('I didn’t hear anything'), 8000) && sent === quiet && await live() === 0)
+  await v.evaluate(() => { window.silent = false })
+  // The browser says no, or there's no microphone: what to do, in words.
+  await v.evaluate(() => { window.micFails = 'NotAllowedError' }); await mic.click()
+  check('dictation: a refused microphone says how to allow it', await until(async () => (await say.innerText()).includes('Microphone access is off'), 4000) && !await pressed())
+  await v.evaluate(() => { window.micFails = 'NotFoundError' }); await mic.click()
+  check('dictation: no microphone says so', await until(async () => (await say.innerText()).includes('No microphone found'), 4000))
+  await v.evaluate(() => { window.micFails = '' })
+  // Where the voice goes changed since you agreed: asked again.
+  await v.evaluate(() => localStorage.setItem('mimir.dictation-to', 'old.example')); await mic.click()
+  check('dictation: asked again when where it goes has changed', await until(() => v.locator('.ask-box').isVisible(), 4000))
+  await v.locator('.ask-box').getByRole('button', { name: 'Cancel' }).click()
+  // Switching chats while it records lets go of the microphone; while it's written out, the words land nowhere.
+  await mic.click(); await v.locator('.ask-box').getByRole('button', { name: 'Dictate' }).click(); await until(pressed, 5000)
+  await vbot('Search').click(); await v.waitForTimeout(500)
+  check('dictation: switching chats mid-recording lets go of the microphone', await until(async () => await live() === 0, 3000))
+  await vbot('Ada').click(); await mic.waitFor(); await vbox.fill('')
+  await v.route('**/api/transcribe_dictation', async r => { if (JSON.parse(r.request().postData() || '{}').pcm) await new Promise(f => setTimeout(f, 2500)); await r.continue() })
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200); await mic.click()
+  await until(async () => (await say.innerText()).includes('Writing it out'), 4000)
+  await v.getByRole('button', { name: 'Cancel' }).click(); await v.waitForTimeout(3500)
+  check('dictation: Cancel while it’s written out drops the words', await vbox.inputValue() === '')
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200); await mic.click()
+  await until(async () => (await say.innerText()).includes('Writing it out'), 4000)
+  await vbot('Search').click(); await v.waitForTimeout(3500)
+  const other = await vbox.inputValue()
+  await vbot('Ada').click(); await mic.waitFor(); await v.waitForTimeout(500)
+  check('dictation: words written out after a chat switch land in no chat’s box', !other.includes('Fake words') && !(await vbox.inputValue()).includes('Fake words'), other)
+  await v.unroute('**/api/transcribe_dictation')
+  // A server with no speech to text: the microphone stays, and says what to do, with the way to the setting.
+  await v.route('**/api/transcribe_dictation', r => r.fulfill({ json: { goes_to: null } }))
+  await mic.click()
+  check('dictation: without speech to text it says what to do', await until(async () => (await say.innerText()).includes('add an OpenAI-compatible key'), 4000) && await live() === 0)
+  await v.getByRole('button', { name: 'Open AI keys' }).click()
+  check('dictation: and opens that setting', await until(async () => await v.getByLabel('Search settings').inputValue() === 'AI keys', 4000))
+  await v.unroute('**/api/transcribe_dictation')
+  // Over plain http the browser keeps the microphone from the page: said in the same words as for notifications.
+  {
+    const insecure = await vc.newPage()
+    await insecure.addInitScript(() => Object.defineProperty(window, 'isSecureContext', { value: false }))
+    await insecure.goto(SERVER); await insecure.locator('.rail-item', { hasText: 'Ada' }).first().click()
+    await insecure.getByTestId('dictate').click()
+    check('dictation: over plain http it says it needs https', await until(() => insecure.getByText('Dictation needs Mimir to be reached over https:// (or on this computer as localhost).').isVisible(), 4000))
+    await insecure.close()
+  }
+
+  // Read aloud: on-device voices only, the reply as it reads (no marks, no file line, code and tables named), one at a
+  // time, a second tap stops it, and so do a recording and leaving the chat.
+  const now = Math.floor(Date.now() / 1000)
+  const reply = ['## 📌 Plan for **Friday**', 'Read [the guide](https://example.com/guide) first, then https://www.example.org/x.', '```js', 'const secret = 1', '```',
+    '| Day | Task |', '|---|---|', '| Fri | Pack |', '- [x] Book the train', '- [ ] Call Sam 🎉🎉🎉', '[[file:sent-1-abc-trip.pdf]]'].join('\n')
+  const ids = [reply, 'Ik heb de afspraak voor je gemaakt, en het is niet ver van de stad.'].map((c, i) =>
+    sql(`INSERT INTO messages(chat_id, bot_id, role, content, ts) VALUES (0, 1, 'assistant', '${c.replace(/'/g, "''")}', ${now + i}); SELECT last_insert_rowid();`))
+  await v.reload(); await vbot('Ada').click(); await v.locator(`#m${ids[1]}`).waitFor()
+  const read = i => v.locator(`#m${ids[i]} .msg-tools button[aria-label="Read aloud"], #m${ids[i]} .msg-tools button[aria-label="Stop reading aloud"]`)
+  const reading = async i => await read(i).getAttribute('aria-pressed') === 'true'
+  check('read aloud: hidden when the only voice is in the cloud', await read(0).count() === 0)
+  await v.evaluate(() => { window.voices.push({ name: 'Local', lang: 'en-GB', localService: true, default: false }, { name: 'Lokaal', lang: 'nl-NL', localService: true, default: false }); speechSynthesis.dispatchEvent(new Event('voiceschanged')) })
+  await v.locator(`#m${ids[0]}`).hover()
+  check('read aloud: shown once an on-device voice appears', await until(() => read(0).isVisible(), 3000))
+  await read(0).click()
+  const spoken = await v.evaluate(() => window.spoken)
+  check('read aloud: reads what the reply shows, in short pieces, with an on-device voice', spoken.map(s => s.text).join(' ') === 'Plan for Friday. Read the guide first, then a link to example.org. A code block. A table with one row. Done: Book the train. To do: Call Sam 🎉.'
+    && spoken.every(s => s.voice === 'Local' && s.text.length <= 220) && await reading(0) && await read(0).getAttribute('aria-label') === 'Stop reading aloud', JSON.stringify(spoken))
+  await read(0).click()
+  check('read aloud: a second tap stops it', !await reading(0) && await v.evaluate(() => window.queue.length === 0))
+  await read(0).click(); await v.locator(`#m${ids[1]}`).hover(); await read(1).click()
+  check('read aloud: one reply at a time, in its own language', !await reading(0) && await reading(1) && await v.evaluate(() => window.spoken.at(-1).voice === 'Lokaal'))
+  await v.evaluate(() => window.queue.splice(0).forEach(u => u.onend?.({})))
+  check('read aloud: done when the last piece has been read', await until(async () => !await reading(1), 2000))
+  await read(0).click(); await mic.click(); await until(pressed, 5000)
+  check('read aloud: a new recording stops it', !await reading(0))
+  await v.getByRole('button', { name: 'Cancel' }).click()
+  // Today covers the chat (it stays as it was underneath): reading stops, and so does a recording, its words kept.
+  await read(0).click(); const cancels = await v.evaluate(() => window.cancels)
+  await v.locator('.rail-item', { hasText: 'Today' }).first().click(); await v.waitForTimeout(400)
+  check('read aloud: leaving the chat stops it', await v.evaluate(c => window.cancels > c && window.queue.length === 0, cancels))
+  await vbot('Ada').click(); await vbox.fill(''); await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200)
+  await v.locator('.rail-item', { hasText: 'Today' }).first().click()
+  check('dictation: leaving the chat stops the recording and lets go of the microphone', await until(async () => await live() === 0, 3000))
+  await vbot('Ada').click()
+  check('dictation: its words still go in that chat’s box', await until(async () => (await vbox.inputValue()).startsWith('Fake words from'), 10000))
+  await vbox.fill('')
+  await vc.close()
+  // On a phone the reply's long-press menu has it too.
+  const pc = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, timezoneId })
+  const ph = await pc.newPage()
+  await ph.addInitScript(() => {
+    localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1')
+    const synth = new EventTarget(); synth.getVoices = () => [{ name: 'Local', lang: 'en-GB', localService: true }]; synth.speak = () => {}; synth.cancel = () => {}
+    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true })
+  })
+  await ph.goto(`${SERVER}/#bot-1`); await ph.locator(`#m${ids[0]}`).waitFor()
+  await ph.locator(`#m${ids[0]} .msg-more`).dispatchEvent('click')
+  check('read aloud: in a reply’s menu on a phone', await until(() => ph.locator('.ctx-menu [role=menuitem]', { hasText: 'Read aloud' }).isVisible(), 3000))
+  await pc.close()
+  sql(`DELETE FROM messages WHERE id IN (${ids.join(',')})`)
 }
 // Phone: every control is at least 44 px to a finger, or has a 44 px touch area that answers 21 px from its middle
 // (ui/src/touch.css; the chat, Today and the frame size their own). Links inside a sentence are exempt.

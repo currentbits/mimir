@@ -147,6 +147,19 @@ does the same with the bot's own file: an export, then an import on this compute
   speak; let go and the words appear in the box, ready to edit and send. whisper.cpp transcribes them on your computer
   (the speech model downloads once, the first time); nothing is sent until you send it. The microphone is the one
   chosen for meetings.
+- **Dictate** (web app, on a computer or a phone): the microphone button in the chat box. Tap it to start and again
+  to stop, or hold it with the mouse and let go; Enter or Space works from the keyboard. The words go in where the
+  cursor was, ready to edit and send; nothing is sent until you send it. A recording stops by itself at 5 minutes,
+  with a warning a minute before. The first time, Mimir says where your voice goes: it **stays on your server**
+  when the server transcribes it itself, or it **goes to** your OpenAI-compatible key's service, which it asks you
+  to agree to (and again if that changes). The browser needs Mimir over `https://` (or `localhost`) to use the
+  microphone, and the server needs speech to text: built into the Docker image, else an OpenAI-compatible key
+  (Settings → AI keys) or an installed `whisper-cli`. Leaving the chat or the page for long stops a recording.
+- **Read aloud**: on a bot's reply, the speaker button (on a phone, in the reply's long-press menu) reads it out with
+  a voice on your device, in the reply's language where it can tell (English, Dutch, German, French, Spanish). It
+  reads what you see, without formatting marks, and names code blocks and tables instead of reading them out. Tap
+  again to stop. It's there only when your device has a voice of its own, since the browser's online voices would
+  send the text away.
 - **Telegram, Slack, Discord.** One bot can be on all three at once. Each connects *out* (long-polling, Socket Mode,
   the Gateway), so you don't need a public address. A chat that has been quiet for 12 hours starts a new conversation
   with its next message, opening with a short "where we left off" quoted from Mimir's log. Each reply then re-sends
@@ -277,8 +290,8 @@ or Dutch so far, by default the computer's language (a server's: its `LANG`). Th
 Send a photo on Telegram, Slack or Discord (up to 4 at once there), or paste or drop one into the app's chat, and the
 bot looks at it with your own AI (big photos are shrunk to what each model accepts). Voice notes (Slack's audio clips,
 Discord's voice messages) are transcribed with your OpenAI-compatible key
-(Settings → AI keys) if you've added one, else by whisper.cpp where the bot runs (built into the desktop app; on a
-server, an installed `whisper-cli`), and echoed back ("🎙️ I heard: …"). Telegram's and Discord's voice notes need
+(Settings → AI keys) if you've added one, else by whisper.cpp where the bot runs (built into the desktop app and the
+Docker image; on another server, an installed `whisper-cli`), and echoed back ("🎙️ I heard: …"). Telegram's and Discord's voice notes need
 nothing else; Slack's audio clips need `ffmpeg` installed for whisper.cpp.
 
 Send a **PDF**, a **Word**, **Excel** or **PowerPoint** file (`.docx`, `.xlsx`, `.pptx`) or a text file (`.txt`, `.md`, `.csv`, `.json`) on any of the apps, or drop or paste one into the app's

@@ -29,7 +29,11 @@ to the services you connected.
 - **The daily tidy-up** reads a chat's recent conversation with all your bots, on the AI account of the bot that does
   the tidy-up (Settings). So a conversation with a bot on a local model reaches that account too, if it's a cloud one.
 - **Voice notes** are transcribed with your OpenAI-compatible key if you added one, else on the computer the bot runs
-  on. **Push-to-talk** in the app always transcribes on your computer.
+  on. **Push-to-talk** in the app always transcribes on your computer. **Dictation** in the web app sends the
+  recording to your server, which transcribes it itself if it can (the Docker image can), else sends it to your
+  OpenAI-compatible key's service; Mimir tells you which before the first recording, and asks first for the second.
+  The recording isn't kept: not in the database, the logs or backups (a temporary file, readable only by Mimir, is
+  deleted at once). Nothing of it is in an incognito chat either. **Read aloud** uses only voices on your own device.
 - **Scanned PDFs**: their pages go to the bot's AI account as photos, unless you set a local document model
   (Settings → Scanned PDFs). Then they go to Ollama at the address you gave (this computer by default), and only
   their text, plus any page it couldn't read, reaches the AI account.
