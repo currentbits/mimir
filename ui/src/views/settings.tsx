@@ -506,6 +506,7 @@ function LimitsSettings() {
   const [msg, setMsg] = useState<string | null>(null)
   const [models, setModels] = useState<{ kind: string; model: string }[]>([])
   const [fresh, setFresh] = useState<number | null>(null)
+  const [stall, setStall] = useState<number | null>(null)
   // Each cap saved: the forecast below loads again against it.
   const [capsSaved, setCapsSaved] = useState(0)
   useEffect(() => {
@@ -513,6 +514,7 @@ function LimitsSettings() {
     invoke<Caps>('caps').then(setCaps, () => {})
     invoke<Windows | null>('ai_windows').then(setWin, () => {})
     invoke<number>('fresh_after_hours').then(setFresh, () => {})
+    invoke<number>('stall_secs').then(setStall, () => {})
   }, [])
   const save = (k: keyof Caps, v: string) => invoke<Caps>('caps', { [k]: v.trim() ? Math.max(0, Math.round(Number(v) * 1000)) : 0 }).then(c => { setCaps(c); setMsg(null); setCapsSaved(n => n + 1) }, e => setMsg(String(e)))
   const field = (k: keyof Caps, title: string, desc: string) => (
@@ -523,7 +525,7 @@ function LimitsSettings() {
   )
   return (
     <>
-    <Group title="Limits" note={msg ?? 'Caps on what routines and the people you share bots with use in a day. After a run reaches a cap, the next routine waits until midnight or until you allow more in the Inbox. Replies to your own messages are never stopped. Tokens read back from the AI’s cache count a tenth, as they’re billed; each routine shows what it uses on average.'}>
+    <Group title="Limits" note={msg ?? 'Caps on what routines and the people you share bots with use in a day. After a run reaches a cap, the next routine waits until midnight or until you allow more in the Inbox. A cap never stops a reply to your own message. Tokens read back from the AI’s cache count a tenth, as they’re billed; each routine shows what it uses on average.'}>
       {field('routine', 'Each routine', 'What one routine may use in a day.')}
       {field('bot', 'Each bot', 'What one bot may use in a day, replies included; only its routines pause.')}
       {field('day', 'All bots together', 'Everything, every bot, in a day.')}
@@ -532,6 +534,13 @@ function LimitsSettings() {
         desc="When a Telegram, Slack or Discord chat has been quiet this long, the next message starts a new conversation with a short note on where you left off. Each reply re-sends less. 0: never.">
         {fresh !== null && <><input className="input mono" type="number" min={0} max={720} aria-label="Fresh start after" style={{ width: 72 }} defaultValue={fresh}
           onBlur={e => invoke<number>('fresh_after_hours', { hours: Math.max(0, Math.round(Number(e.target.value) || 0)) }).then(setFresh, er => setMsg(String(er)))} /><span className="hint">hours</span></>}
+      </Row>
+      <Row icon={<Icon name="clock" size={15} />} title="Stop a reply when nothing happens for"
+        desc="A reply that shows no sign of work this long (no text, no step, no tool) is stopped, keeping what it wrote. Never while it waits for your OK or a tool is still within its own time. Wait on a long reply holds it off.">
+        {stall !== null && <select className="select" style={{ width: 'auto' }} aria-label="Stop a reply when nothing happens for" value={stall}
+          onChange={e => invoke<number>('stall_secs', { secs: Number(e.target.value) }).then(setStall, er => setMsg(String(er)))}>
+          {[...new Set([0, 300, 600, 900, 1800, stall])].sort((a, b) => a - b).map(v => <option key={v} value={v}>{v === 0 ? 'Off' : v < 60 ? `${v} s` : `${Math.round(v / 60)} min`}</option>)}
+        </select>}
       </Row>
       {models.map(m => (
         <Row key={m.kind} icon={<Icon name="wand" size={15} />} title={models.length > 1 ? `Model for routines (${KIND_NAME[m.kind] ?? m.kind})` : 'Model for routines'}

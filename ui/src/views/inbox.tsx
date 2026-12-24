@@ -528,6 +528,8 @@ export function failure(error: string | null, status?: Run['status'], delivered?
   if (/failed to start|not installed|no such file|not found/.test(e)) return { title: 'Couldn\'t start the AI', fix: 'bot', fixLabel: 'Check the AI account' }
   if (/error sending request|connect|connection refused|dns|unreachable/.test(e)) return { title: 'Couldn\'t reach the AI. Is it running?', fix: 'bot', fixLabel: 'Check the AI account' }
   if (/pick a model/.test(e)) return { title: 'No model chosen', fix: 'bot', fixLabel: 'Choose a model' }
+  // A reply Mimir stopped at its time limit, or when nothing happened: said as the run log says it.
+  if (/^stopped(: nothing happened| at the time limit)/.test(e)) return { title: error!.trim(), fix: 'chat', fixLabel: 'Open the chat' }
   if (/timed out|timeout/.test(e)) return { title: 'Took too long and was stopped', fix: 'chat', fixLabel: 'Open the chat' }
   return { title: 'Something went wrong', fix: 'chat', fixLabel: 'Open the chat' }
 }

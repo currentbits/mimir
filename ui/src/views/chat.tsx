@@ -26,6 +26,10 @@ type UsedMemory = { created_at?: number; origin?: string; for_bot?: number; tain
 
 type Used = { memories: UsedMemory[]; skills: [number, string][]; pages: string[] }
 
+/** A reply's clock from the server (unix seconds, moved to this one's clock; `key`: when it started on the server's):
+ * when it started, when the long-reply line shows, when it's stopped unless you press Wait, and whether Wait can still
+ * buy time. */
+type ReplyClock = { key?: number; started_at: number; notice_at: number; stops_at: number; waits: number; can_wait: boolean; more: number; most: number; run: number | null }
 type Message = { id: number; bot_id: number; role: string; content: string; ts: number; actions?: Action[]; run_id?: number; routine_id?: number; used?: Used; cards?: ToolCardData[]; retry?: string }
 
 /** What a reply did, in a few words: ["memory", "Saved to memory · Dentist"]. Lookups and listings aren't worth a line. */
@@ -533,32 +537,54 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
     asked.current = askIds
   }, [askIds.join()]) // eslint-disable-line react-hooks/exhaustive-deps
   // While a reply is being written, show it as it streams in.
-  // How long it's been working (shown after a few seconds).
-  const [started, setStarted] = useState(0)
+  // How long it's been working (shown after a few seconds): from when the server started it once it says, so the timer
+  // survives leaving the chat and coming back.
+  const [since, setSince] = useState(0)
   const [now, setNow] = useState(0)
+  const [clock, setClock] = useState<ReplyClock | null>(null)
   useEffect(() => {
     if (!working) return
     const from = Math.floor(Date.now() / 1000)
-    setStarted(from); setNow(from)
+    setSince(from); setNow(from)
     const tick = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000)
     return () => clearInterval(tick)
   }, [working])
+  const started = clock ? clock.started_at : since
   useEffect(() => {
     if (!working) return
     // The next look is 150 ms after the last answer, so a slow server doesn't get them stacked up.
     let t = 0, off = false
-    const poll = () => invoke<{ draft: string | null; step: string | null; done: { summary: string; ok: boolean; decision: string }[]; checklist?: { step: string; done: boolean }[]; computer?: ComputerNow | null }>('live', { botId: replier, chatId: cid })
+    const poll = () => invoke<{ draft: string | null; step: string | null; done: { summary: string; ok: boolean; decision: string }[]; checklist?: { step: string; done: boolean }[]; computer?: ComputerNow | null; clock?: ReplyClock | null; now?: number }>('live', { botId: replier, chatId: cid })
       // done and checklist are new arrays every time: set them only when they say something new.
       .then(l => {
         setDraft(l?.draft ?? ''); setStep(l?.step ?? null)
+        // The server's clock in this one's terms (they may differ by a few seconds).
+        const skew = l?.now ? l.now - Math.floor(Date.now() / 1000) : 0
+        const k0 = l?.clock ? { ...l.clock, key: l.clock.started_at, started_at: l.clock.started_at - skew, notice_at: l.clock.notice_at - skew, stops_at: l.clock.stops_at - skew } : null
+        setClock(o => JSON.stringify(o) === JSON.stringify(k0) ? o : k0)
         const d = l?.done ?? []; setDone(o => JSON.stringify(o) === JSON.stringify(d) ? o : d)
         const c = l?.checklist ?? []; setChecklist(o => JSON.stringify(o) === JSON.stringify(c) ? o : c)
         const k = l?.computer ?? null; setComputer(o => JSON.stringify(o) === JSON.stringify(k) ? o : k)
       }, () => {})
       .finally(() => { if (!off) t = window.setTimeout(poll, 150) })
     t = window.setTimeout(poll, 150)
-    return () => { off = true; clearTimeout(t); setDraft(''); setStep(null); setDone([]); setChecklist([]); setComputer(null) }
+    return () => { off = true; clearTimeout(t); setDraft(''); setStep(null); setDone([]); setChecklist([]); setComputer(null); setClock(null) }
   }, [working, replier, cid])
+  // A long reply: a slim line above the composer once it passes twice the bot's usual time, with Stop and Wait.
+  // What a Wait gave (for this reply), said until the limit comes up again.
+  const [waited, setWaited] = useState<{ n: number; of: number } | null>(null)
+  const long = working && clock && now >= clock.notice_at ? clock : null
+  // Coming up to its limit: from a fifth of what a Wait gives before it (2 minutes).
+  const near = !!long && long.stops_at - now <= Math.max(1, Math.floor(long.more / 5))
+  const said = !long ? '' : near && !long.can_wait ? `I'll stop at ${time(new Date(long.stops_at * 1000))}: that's the longest a reply can take.`
+    : near ? `I'll stop at ${time(new Date(long.stops_at * 1000))} unless you press Wait.`
+    : waited && waited.of === long.key ? `OK, up to ${waited.n} more minute${waited.n === 1 ? '' : 's'}.` : ''
+  // For a screen reader, said once when the line shows and then only when it says something new (a Wait took, the
+  // limit is near): never the minutes ticking by.
+  const heard = !long ? '' : said || `${botOf(replier).name} is still working on it.`
+  const stopLong = () => (long?.run != null && !incognito ? invoke('stop_run', { id: long.run }) : invoke('stop', { botId: replier, chatId: cid })).catch(e => setErr(`Couldn't stop it: ${e}`))
+  const waitLong = () => (long?.run != null && !incognito ? invoke<number | false>('wait_run', { id: long.run }) : invoke<number | false>('wait_run', { botId: replier, chatId: INCOGNITO }))
+    .then(n => n === false ? note('Already finished.') : setWaited({ n, of: long?.key ?? 0 }), e => setErr(`Couldn't give it more time: ${e}`))
   useLayoutEffect(() => {
     const t = box.current
     if (t) { t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, 160)}px` }
@@ -639,7 +665,9 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
     if (read === null) { setPending(null); return }
     const [message, pages] = typeof read === 'string' ? [read, []] : [read.text, read.images]
     invoke<string>('send_local', { botId: to, text: message, images: [...images, ...pages] })
-      .then(() => flash('happy'), e => { if (/stopped/i.test(String(e))) flash('surprised', 900); else { setErr(String(e)); setFailed(t) } })
+      // Cut off by Mimir (its time limit, nothing happening): the thread has what it wrote and why, so no error and no
+      // surprised face (that's for your own Stop).
+      .then(() => flash('happy'), e => { if (/^(Error: )?cut off:/.test(String(e))) return; if (/stopped/i.test(String(e))) flash('surprised', 900); else { setErr(String(e)); setFailed(t) } })
       // Swap the pending bubbles for the saved messages in one frame: no flash in between.
       .finally(() => { ownSend.current = true; log.reload().finally(() => { setPending(null); setTo(null) }); conv.reload(); onTurn(); if (only && to !== botId) onBot?.(to) })
   }
@@ -900,6 +928,15 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
                 {openBot && <button className="btn btn-sm btn-ghost" onClick={() => openBot(me.id)}>Settings</button>}</div>
             )
           })()}
+          {long && (
+            <div className="guarded long" data-testid="long-reply">
+              <Icon name="clock" size={14} />
+              <span>Still working, {Math.max(1, Math.floor((now - started) / 60))} min.{step && !near && !said ? ` ${step}` : ''}{said && <> {said}</>}</span>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={stopLong}>Stop</button>
+              {long.can_wait && <button type="button" className="btn btn-sm" onClick={waitLong}>Wait</button>}
+            </div>
+          )}
+          <div className="sr-only" role="status" aria-live="polite">{heard}</div>
           {fresh && <div className="guarded ok" role="status"><Icon name="check" size={14} /><span>{fresh}</span></div>}
           {kept && <div className="guarded ok" role="status" data-testid="kept-note"><Icon name="check" size={14} /><span>Kept in the Library as {kept.path}.</span>
             <button className="btn btn-sm btn-ghost" onClick={() => { openLibrary?.(kept.item); setKept(null) }}>Open it</button></div>}

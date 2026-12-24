@@ -303,6 +303,26 @@ check('a reply in progress shows after coming back', await until(async () => (aw
 check('and it arrives', await until(async () => (await main()).includes('OK: SLOW are you there')))
 check('the composer is back to a new message after it', await until(async () => (await placeholder())?.startsWith('Message Ada'), 5000))
 
+// A long reply (#322), on a debug build's short test limits: a slim line with Stop and Wait once it runs long; its timer
+// comes from the server, so it survives leaving the chat; Wait buys it time past its limit, so it finishes.
+sql(`INSERT OR REPLACE INTO settings(key, value) VALUES ('test:reply_limits', '{"turn":6,"more":10,"most":30,"notice_min":2,"notice_max":2,"tick_ms":200}')`)
+const longLine = p.getByTestId('long-reply')
+await say('TRICKLE 11 a long one')
+const longAt = Date.now()
+check('a long reply gets its line, with Stop and Wait', await until(async () => await longLine.isVisible() && (await longLine.innerText()).includes('Still working'), 6000)
+  && await longLine.getByRole('button', { name: 'Stop' }).isVisible() && await longLine.getByRole('button', { name: 'Wait' }).isVisible())
+check('it sits above the composer, not over the messages', await longLine.evaluate(el => !!el.closest('.composer-wrap') && !el.closest('.thread')))
+check('it isn\'t announced on every tick (the polite announcement is separate)', await longLine.getAttribute('role') === null && await p.locator('.composer-wrap .sr-only[aria-live=polite]').count() === 1)
+await bot('Search').click(); await p.waitForTimeout(1500)
+await bot('Ada').click()
+const elapsed = async () => Number((await p.locator('.msg-bot .elapsed').innerText().catch(() => '')).replace(/s$/, '')) || 0
+check('its timer survives leaving the chat', await until(async () => await elapsed() >= Math.floor((Date.now() - longAt) / 1000) - 1, 3000), String(await elapsed()))
+await longLine.getByRole('button', { name: 'Wait' }).click()
+check('Wait says how long it now has', await until(async () => /OK, up to \d+ more minute/.test(await longLine.innerText()), 3000), await longLine.innerText().catch(() => ''))
+check('Wait took it past its limit: it finishes', await until(async () => (await main()).includes('word40'), 15000) && !(await main()).includes('the time limit for a reply'))
+check('the line goes with the reply', await until(async () => !await longLine.count(), 3000))
+sql("DELETE FROM settings WHERE key='test:reply_limits'")
+
 // Delegation from the app
 await say('please ASK SEARCH')
 check('delegation answer shows', await until(async () => (await main()).includes('DONE ask_bot')))

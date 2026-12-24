@@ -38,8 +38,11 @@ pub struct Reply {
     pub usage: Usage,
 }
 
-// Long enough to wait out an approval (tools::APPROVAL_TTL_SECS) mid-turn.
-const TURN_TIMEOUT: Duration = Duration::from_secs(600);
+/// One tool call, as the AI's programs are told (long enough to wait out an approval, tools::APPROVAL_TTL_SECS). A
+/// whole reply's limit is its deadline instead (`live::in_time`), which Wait moves.
+const TOOL_TIMEOUT: Duration = Duration::from_secs(600);
+/// An HTTP request to an AI service may take as long as the longest reply: the reply's deadline is what stops it.
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(crate::db::LONGEST as u64);
 pub(crate) const MAX_TOOL_ROUNDS: usize = 8;
 pub const OLLAMA: &str = "http://localhost:11434/v1";
 const LM_STUDIO: &str = "http://localhost:1234/v1";
@@ -241,9 +244,11 @@ impl Provider {
                 r
             }
             // One deadline for the whole reply, however many tool rounds it takes.
-            Provider::OpenAi { base, key, model } => tokio::time::timeout(TURN_TIMEOUT, openai(ctx, base, key, model, system, history, user)).await.context("the AI service took too long")?,
+            Provider::OpenAi { base, key, model } => {
+                crate::live::in_time(&ctx.db, ctx.stream, openai(ctx, base, key, model, system, history, user)).await.context("the AI service took too long")?
+            }
             Provider::ChatGpt { model } => {
-                tokio::time::timeout(TURN_TIMEOUT, crate::chatgpt::respond(ctx, model.as_deref(), system, history, user)).await.context("ChatGPT took too long")?
+                crate::live::in_time(&ctx.db, ctx.stream, crate::chatgpt::respond(ctx, model.as_deref(), system, history, user)).await.context("ChatGPT took too long")?
             }
         }
     }
@@ -318,7 +323,7 @@ async fn claude(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str
         // With a photo attached, Read is allowed for exactly this turn's photos (nothing else on disk).
         .args(["--allowedTools", &if ctx.tools_off { String::new() } else { format!("mcp__mimir,WebSearch{read}") }])
         // Our tools can legitimately take minutes (waiting on an approval, a handed-over task).
-        .env("MCP_TOOL_TIMEOUT", (TURN_TIMEOUT.as_millis() as u64).to_string())
+        .env("MCP_TOOL_TIMEOUT", (TOOL_TIMEOUT.as_millis() as u64).to_string())
         // No fork subagents (on by default since 2.1.302): one process per turn, and the turn's usage is what it shows.
         .env("CLAUDE_CODE_FORK_SUBAGENT", "0")
         .stdin(Stdio::piped())
@@ -385,7 +390,10 @@ async fn claude(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str
                 }
             };
             let Some(line) = line? else { break };
+            // Every line is the program at work (text, thinking, a tool starting or done): the reply isn't stuck.
+            crate::live::stirred();
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            cli_tool(&v);
             match v["type"].as_str() {
                 Some("result") => {
                     let u = claude_usage(&v);
@@ -421,7 +429,7 @@ async fn claude(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str
         }
         anyhow::Ok(result)
     };
-    let result = tokio::time::timeout(TURN_TIMEOUT, read).await.context("claude timed out")??;
+    let result = crate::live::in_time(&ctx.db, ctx.stream, read).await.context("claude timed out")??;
     drop(stdin);
     let status = child.wait().await?;
     let Some((v, usage)) = result else {
@@ -582,8 +590,11 @@ async fn grok_turn(ctx: &ToolCtx, home: &std::path::Path, model: Option<&str>, s
     if let Some(s) = session {
         cmd.args(["--resume", s]);
     }
+    // Its own wait as long as the longest reply may take: the reply's deadline stops it sooner (routines: 10 minutes).
     if grok_bounds_background(home).await {
-        cmd.arg(format!("--background-wait-timeout={}", TURN_TIMEOUT.as_secs()));
+        let limits = crate::live::Limits::of(&ctx.db);
+        let wait = if ctx.stream { limits.most } else { limits.turn };
+        cmd.arg(format!("--background-wait-timeout={wait}"));
     }
     let mut child = cmd.spawn().context("failed to start `grok` — is Grok Build installed?")?;
     let mut lines = tokio::io::BufReader::new(child.stdout.take().context("no stdout")?).lines();
@@ -598,7 +609,9 @@ async fn grok_turn(ctx: &ToolCtx, home: &std::path::Path, model: Option<&str>, s
     let read = async {
         let (mut result, mut checked) = (None, false);
         while let Some(line) = lines.next_line().await? {
+            crate::live::stirred();
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            cli_tool(&v);
             grok_tools_checked(&mut checked, &v, ctx.tools_off)?;
             match v["type"].as_str() {
                 Some("result") => result = Some(v),
@@ -614,7 +627,7 @@ async fn grok_turn(ctx: &ToolCtx, home: &std::path::Path, model: Option<&str>, s
         }
         anyhow::Ok(result)
     };
-    let result = tokio::time::timeout(TURN_TIMEOUT, read).await.context("grok timed out")??;
+    let result = crate::live::in_time(&ctx.db, ctx.stream, read).await.context("grok timed out")??;
     let status = child.wait().await?;
     let sid = result.as_ref().and_then(|v| v["session_id"].as_str()).map(String::from);
     let Some(v) = result else {
@@ -936,6 +949,20 @@ fn on_claude_event(bot: i64, chat: i64, e: &Value) {
     }
 }
 
+/// A tool starting or done in Claude's or grok's stream (it runs in the tools server, another process): while one runs
+/// within its own time limit, the reply isn't taken for stuck.
+fn cli_tool(v: &Value) {
+    match v["type"].as_str() {
+        // A block that isn't a call (text, thinking, a search's results) means the model has moved on.
+        Some("stream_event") if v["event"]["type"] == "content_block_start" => {
+            crate::live::tool(matches!(v["event"]["content_block"]["type"].as_str(), Some("tool_use" | "server_tool_use")))
+        }
+        // A tool's result comes back as the next user message; the run's end closes any.
+        Some("user" | "result") => crate::live::tool(false),
+        _ => {}
+    }
+}
+
 fn claude_usage(v: &Value) -> Usage {
     let u = &v["usage"];
     let n = |k: &str| u[k].as_i64().unwrap_or(0);
@@ -1212,7 +1239,7 @@ async fn codex(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str,
         format!("mcp_servers.mimir.args={}", serde_json::to_string(&ctx.mcp_args())?),
         format!("mcp_servers.mimir.env={{MIMIR_HOME={home_s}}}"),
         codex_env_vars(),
-        format!("mcp_servers.mimir.tool_timeout_sec={}", TURN_TIMEOUT.as_secs()),
+        format!("mcp_servers.mimir.tool_timeout_sec={}", TOOL_TIMEOUT.as_secs()),
         // Mimir's own gate decides (allow / ask / deny, outside content): Codex hands every call through instead of
         // refusing ones it would otherwise want approved (with approval_policy=never it rejects them outright).
         r#"mcp_servers.mimir.default_tools_approval_mode="approve""#.to_string(),
@@ -1242,8 +1269,16 @@ async fn codex(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str,
     let read = async {
         let mut all = String::new();
         while let Some(line) = lines.next_line().await? {
-            if serde_json::from_str::<Value>(&line).is_ok_and(|v| v["item"]["type"] == "web_search") {
+            crate::live::stirred();
+            let v = serde_json::from_str::<Value>(&line).unwrap_or_default();
+            if v["item"]["type"] == "web_search" {
                 ctx.taint();
+            }
+            // A tool starting, or done (its result, or the next thing it does).
+            match v["type"].as_str() {
+                Some("item.started") if matches!(v["item"]["type"].as_str(), Some("mcp_tool_call" | "web_search" | "command_execution")) => crate::live::tool(true),
+                Some("item.completed" | "turn.completed" | "turn.failed") => crate::live::tool(false),
+                _ => {}
             }
             all.push_str(&line);
             all.push('\n');
@@ -1254,7 +1289,7 @@ async fn codex(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str,
         let mut e = String::new();
         let _ = tokio::io::AsyncReadExt::read_to_string(&mut stderr, &mut e).await;
     };
-    let (stdout, ()) = tokio::time::timeout(TURN_TIMEOUT, async { tokio::join!(read, drain) }).await.context("codex timed out")?;
+    let (stdout, ()) = crate::live::in_time(&ctx.db, ctx.stream, async { tokio::join!(read, drain) }).await.context("codex timed out")?;
     child.wait().await?;
     parse_codex_jsonl(&stdout?)
 }
@@ -1354,7 +1389,7 @@ async fn openai(ctx: &ToolCtx, base: &str, key: &Key, model: &str, system: &str,
         .into_iter()
         .map(|(name, description, parameters)| json!({"type":"function","function":{"name":name,"description":description,"parameters":parameters}}))
         .collect();
-    let http = reqwest::Client::builder().timeout(TURN_TIMEOUT).build()?;
+    let http = reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build()?;
     let url = format!("{}/chat/completions", base.trim_end_matches('/'));
     let openrouter = base.contains("openrouter.ai");
 
@@ -1395,16 +1430,21 @@ async fn openai(ctx: &ToolCtx, base: &str, key: &Key, model: &str, system: &str,
         if !bearer.is_empty() {
             req = req.bearer_auth(bearer);
         }
+        // Until its answer starts streaming, the service gives no signs it's at work.
+        crate::live::blind(true);
         let mut resp = req.send().await?;
         let status = resp.status();
         let sse = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("event-stream"));
         let v: Value = if sse && status.is_success() {
             // Streamed: fold SSE chunks into the same shape as a non-streamed response.
+            crate::live::blind(false);
             crate::live::reset(ctx.bot_id, ctx.chat_id);
             let mut acc = Acc::default();
             // Bytes until a whole line is in: a character split across two network chunks stays whole.
             let mut bytes: Vec<u8> = vec![];
             while let Some(chunk) = resp.chunk().await? {
+                // Anything it sends (a keep-alive too) says it's at work.
+                crate::live::stirred();
                 bytes.extend_from_slice(&chunk);
                 if bytes.len() > 32 * 1024 * 1024 {
                     bail!("the AI service sent a reply too big to read");
@@ -1423,6 +1463,7 @@ async fn openai(ctx: &ToolCtx, base: &str, key: &Key, model: &str, system: &str,
             acc.into_response()
         } else {
             let v: Value = resp.json().await.context("provider returned non-JSON")?;
+            crate::live::blind(false);
             if !status.is_success() {
                 let msg = v["error"]["message"].as_str().map(String::from).unwrap_or_else(|| v.to_string());
                 // Plenty of local (and some OpenRouter) models can't call tools: answer without them, honestly.
@@ -1468,7 +1509,9 @@ async fn openai(ctx: &ToolCtx, base: &str, key: &Key, model: &str, system: &str,
         for c in calls {
             let name = c["function"]["name"].as_str().unwrap_or("");
             let args: Value = serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or(json!({}));
+            crate::live::tool(true);
             let out = tools::call(ctx, name, &args).await.unwrap_or_else(|e| format!("error: {e}"));
+            crate::live::tool(false);
             match crate::computer::tool_image(name, &out, &ctx.db.dir()) {
                 (Some(path), text) => {
                     messages.push(json!({"role":"tool","tool_call_id":c["id"],"content":text}));

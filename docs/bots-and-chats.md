@@ -132,10 +132,17 @@ does the same with the bot's own file: an export, then an import on this compute
   ("Searching memory…", "Reading a web page…", "Waiting for your OK…") and, after a few seconds, how long it's been
   working. You can keep typing while it works: what you send then ("actually, only this week") reaches the reply in
   progress, which says *Changing course…* and answers with it in mind, instead of finishing the old answer first.
-  **Stop** cuts a reply off; what was written so far stays, marked *Stopped*. If Mimir itself stops mid-reply (a crash,
-  a quit, an update, a flat battery), your message stays in the chat with a note that the reply was cut off and that
-  some steps may already have happened, naming any it had done (an email sent, an event added). It isn't run again on
-  its own; **Try again** under the note sends your message again. A reply still being written in
+  **Stop** cuts a reply off; what was written so far stays, marked *Stopped*. A reply that runs long (twice the bot's
+  usual time, at least 2 and at most 5 minutes) gets a slim line above the message box: "Still working, 6 min" and what
+  it's doing, with **Stop** and **Wait**. A reply has 10 minutes; each **Wait** gives it 10 more from when you press it,
+  up to an hour in all, and the line says when it will stop if you don't. At its limit it stops and says so, keeping
+  what it wrote and listing what it had already done. It's also stopped when nothing at all happens for 5 minutes (no
+  text, no step, no tool; change or turn this off under **Settings → Limits**, "Stop a reply when nothing happens
+  for"), but never while it waits for your OK or a tool is still within its own time, and a Wait holds that off too.
+  Routines and other runs nobody watches keep 10 minutes. If Mimir itself stops mid-reply (a crash, a quit, an update,
+  a flat battery), your message stays in the chat with a note that the reply was cut off, about when, and that some
+  steps may already have happened, naming any it had done (an email sent, an event added). It isn't run again on its
+  own; **Try again** under the note sends your message again. A reply still being written in
   Telegram, Slack or Discord can be stopped from the app too: open it under **Activity**. "Start fresh" (or `/new`)
   begins a new conversation. When a reply saved a memory, its "Saved to memory" chip has **Undo**.
   A chat opens on its newest 200 messages; **Show earlier messages** at the top pages back. **Search this chat**
@@ -230,7 +237,7 @@ chats use Telegram's own streaming, with a native stop button). A message answer
 asleep) starts with "Sorry for the slow reply". Messages sent while Mimir was off are picked up when it reconnects,
 up to a day back: Telegram keeps them for it; on Slack your DMs and @-mentions in paired channels (with the
 `channels:history` and `groups:history` scopes; not replies inside threads), on Discord your paired DMs and channels. Slack reconnects by itself when its connection has been silent for two minutes (after the computer slept, or the network changed). A failed reply says why in plain words and what to do.
-If Mimir stops in the middle of a reply, it says so in that chat once it's back: the message it was answering, that
+If Mimir stops in the middle of a reply, it says so in that chat once it's back: the message it was answering, about when it stopped, that
 some steps may already have happened (and which, if it had sent or booked something), and to send it again if you
 still need it. It doesn't answer it again by itself. A half-written streamed draft stays above that note. On Telegram,
 a message still waiting its turn when Mimir stopped (behind another reply or a routine) is answered after the restart,
@@ -244,7 +251,13 @@ that run stops and starts over with your new message added (anything it already 
 A message that arrives while a routine runs there, or with a photo or file, waits instead: typing at once, and after a
 few seconds one note: "Finishing a routine first…" or "Finishing my last reply first…". Its reply follows.
 
-Chat commands: `/tasks` (tasks added in your private chat), `/memory`, `/why` (what the last reply used: memories, skills, pages), `/routines`, `/new`, `/branch`, `/stop` (a bare "stop" works too while it's writing), `/undo <n>`
+A reply that runs long says so once in the chat: "Still working, 6 min" and what it's doing, with **Stop** and **Wait**
+buttons for the person who paired the chat (Telegram, Slack, Discord, WhatsApp; each button works once). After Wait the
+same message says "OK, up to 10 more minutes" with fresh buttons where the app can edit it, and at the end it becomes
+"Done after 7 min". On Signal and iMessage it says to send `/stop` or `/wait` instead. Nothing more is sent until the
+time limit comes up (not in quiet hours). It shows only what the bot is doing, never what a tool was given or found.
+
+Chat commands: `/tasks` (tasks added in your private chat), `/memory`, `/why` (what the last reply used: memories, skills, pages), `/routines`, `/new`, `/branch`, `/stop` (a bare "stop" works too while it's writing), `/wait` (more time for the reply it's writing; a bare "wait" is words for the bot, so "wait, Friday" changes the reply), `/undo <n>`
 (take back something it learned; see [Memory](memory.md#learned-this-week)), and `/<skill>` for each of the bot's
 skills (see [Skills](skills.md)). Everything else is plain language.
 

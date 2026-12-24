@@ -749,7 +749,9 @@ impl Db {
     /// Closes out runs a crash left 'running'. Once at startup, before the scheduler's first pass, not on every open.
     pub fn close_interrupted(&self) -> Result<()> {
         self.note_interrupted()?;
-        self.c().execute("UPDATE runs SET status='error', error='interrupted', ended_at=started_at WHERE status='running'", [])?;
+        // Ended about when the last reply's watch noted the time (`live::guard`), never before it started.
+        let alive: i64 = self.setting(crate::live::ALIVE_AT)?.and_then(|v| v.parse().ok()).unwrap_or(0);
+        self.c().execute("UPDATE runs SET status='error', error='interrupted', ended_at=max(started_at, min(?1, ?2)) WHERE status='running'", [alive, now()])?;
         // A one-off still parked at IDLE (routine_advance) was cut off mid-run. It may have done part of it (sent an
         // email), so it isn't run again on its own: it waits in Needs you for the person to say run it again.
         let cut: Vec<i64> = {
@@ -1716,7 +1718,7 @@ mod tests {
             std::future::pending::<()>().await
         });
         started.await.unwrap();
-        d.run_stop_runs(bot, chat, "Find me a padel court", &[reply]).unwrap();
+        d.run_stop_runs(bot, chat, "Find me a padel court", &[reply], None).unwrap();
         background.abort();
         assert!(background.await.unwrap_err().is_cancelled());
 

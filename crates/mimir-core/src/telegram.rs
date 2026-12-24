@@ -242,6 +242,17 @@ impl Tg {
         Ok(m["message_id"].as_i64().map(|id| id.to_string()))
     }
 
+    /// A long reply's notice, plain text with its buttons: its message id, to edit.
+    pub(crate) async fn notice(&self, chat: &str, text: &str, rows: &[Row]) -> Result<Option<String>> {
+        let m = self.call("sendMessage", json!({"chat_id": chat, "text": text, "reply_markup": keyboard(rows)})).await?;
+        Ok(m["message_id"].as_i64().map(|id| id.to_string()))
+    }
+
+    /// A notice's new text and buttons (none: they go).
+    pub(crate) async fn notice_edit(&self, chat: &str, id: &str, text: &str, rows: &[Row]) -> Result<()> {
+        self.call("editMessageText", json!({"chat_id": chat, "message_id": id.parse::<i64>().unwrap_or(0), "text": text, "reply_markup": keyboard(rows)})).await.map(drop)
+    }
+
     /// For `mimir doctor`: the token works. The bot's @name.
     pub(crate) async fn check(&self) -> Result<String> {
         let bot = self.call("getMe", json!({})).await.context("Telegram rejected the bot token")?;
@@ -530,11 +541,11 @@ impl Tg {
             None => match core.tap(me, &chat, who, data).await {
                 Err(e) => e.to_string(),
                 Ok(Some(did)) => {
-                    // The buttons go; the message stays as it was.
-                    if let Some(mid) = mid {
+                    // The buttons go; the message stays as it was (unless what put them up changes it: `leave`).
+                    if let (Some(mid), false) = (mid, did.leave) {
                         let _ = self.call("editMessageReplyMarkup", json!({"chat_id": chat, "message_id": mid, "reply_markup": {"inline_keyboard": []}})).await;
                     }
-                    did
+                    did.said
                 }
                 Ok(None) => tr("Unknown button.").into(),
             },

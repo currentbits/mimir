@@ -178,7 +178,7 @@ pub(crate) async fn choose(me: &Chan, core: &Arc<Core>, chat: &str, from: Sender
         },
         None => match core.tap(me, chat, from, data).await {
             // "Something else" has already asked them to type it.
-            Ok(Some(did)) if did != tr("Type your answer.") => did,
+            Ok(Some(did)) if did.said != tr("Type your answer.") => did.said,
             Ok(_) => return Ok(()),
             Err(e) => e.to_string(),
         },

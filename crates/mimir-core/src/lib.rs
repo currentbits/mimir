@@ -1985,8 +1985,9 @@ echo '{{"type":"result","result":"ok","session_id":"s1","usage":{{"input_tokens"
             let first = say("hello").await;
             assert!(read(first, "system").contains("Zebrafish") && read(first, "resume").is_empty(), "{kind}: {}", read(first, "system"));
             assert!(read(first, "user").contains("Now: ") && !read(first, "system").contains("Now: "), "{kind}: the time is in the message");
-            // #302: grok's wait for background work is bounded by the turn's; claude doesn't fork subagents.
-            let (wait, fork) = if kind == "grok" { ("600", "") } else { ("", "0") };
+            // #302: grok's wait for background work is bounded by the turn's (#322: the longest a reply may take, with
+            // every Wait); claude doesn't fork subagents.
+            let (wait, fork) = if kind == "grok" { ("3600", "") } else { ("", "0") };
             assert_eq!((read(first, "wait").as_str(), read(first, "fork").as_str()), (wait, fork), "{kind}");
             let same = say("and again").await;
             assert_eq!(read(same, "resume"), "s1", "{kind}");
