@@ -52,7 +52,7 @@ to the services you connected.
   sends through your outgoing server what you approve, to the people it's addressed to. An email a bot reads goes to
   its AI account like any other text it reads.
 - **Calendar**. Signing in lets Mimir read timed events and invitees from Google or Microsoft. [Connection details](connect.md#calendar).
-- **Browser notifications**. If enabled, the browser's push service receives empty approval alerts and the configured server contact. See [self-hosting](self-hosting.md#install-on-a-phone-and-get-approval-notifications).
+- **Browser notifications**. If enabled, the browser's push service carries each notification encrypted for that device alone: it sees when one is sent and how big it is, and the configured server contact, never what it says. What the phone shows is up to you (a generic line, or with details the bot and first words, readable on the lock screen). See [self-hosting](self-hosting.md#install-on-a-phone-and-get-notifications).
 - **Web search**, once set up: the queries go to Brave Search or your own SearXNG.
 - **Add-to-calendar links**: nothing is sent until you open one; then Google Calendar or Outlook gets the event in it.
 - **Events you approve** go to the calendar server you connected in Settings → Calendar, and nowhere else.

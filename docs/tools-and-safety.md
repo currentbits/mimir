@@ -94,6 +94,15 @@ number still picks a button. In the app, **Deny…** takes an optional reason. T
 words and carries on with that, instead of only saying it wasn't done. A routine's ask has moved on by the time you
 answer, so your reason goes into that chat's conversation for the bot's next turn there.
 
+**From a lock screen.** A phone notification with details on shows **Allow** and **Deny** only for a plain ask of
+your own, with nothing to edit, short enough to show whole (120 characters, one line, nothing that hides or reorders
+text, nothing masked), for a tool on a short list of things that only add to your own stuff and are easy to put back:
+today only adding an event to your own calendar. Never for sending or posting, deleting, commands, files, sign-ins,
+saved logins, the browser or the computer, tool servers, a new bot or a guest's or incognito chat. The button carries
+a token for that one request, that answer and that phone; Mimir checks it, that the phone still gets notifications,
+and that the request still waits, unchanged and still on the list, then answers it just this once, the way the app
+does. Signing out, turning details off or a new admin token makes old buttons useless.
+
 **Edit before it goes.** An email's card (to send, or to draft after outside content) shows who it's from and to, the
 cc and the subject as lines of their own, and the whole text with its line breaks, under any note about why it asks. It
 has **Edit** in the app: change

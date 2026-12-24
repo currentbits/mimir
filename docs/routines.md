@@ -343,6 +343,13 @@ that, the result waits as usual and says it matched. You set the rule in the Rou
 change it, so nothing it reads on a web page can widen it. A page can still try to make the AI think your rule holds,
 which is what the daily cap is for. Rehearsals and **Run now** don't use it.
 
+**On your phone** (on a Mimir server): **Like my phone settings** follows each phone's own **Failures** and
+**Finished work** switches ([Browser notifications](self-hosting.md#install-on-a-phone-and-get-notifications)); a
+digest or log-only routine's results stay off the phone unless you choose **Always tell me**, which sends its results
+and failures to every phone with notifications on, whatever its switches. **Never** keeps them off. Quiet hours still
+hold them. What a routine asks you to approve always follows each phone's **Approvals** switch. Only you set this, in
+the routine's editor; a bot can't, and a copy of the routine (an exported bot) starts as the phones are set.
+
 **Only tell me when** is available when you create or edit a routine. It controls whether a result is worth
 reporting. The routine still runs. While editing you can try a numeric condition against up to 20 past results.
 For example, “at most $80” includes $80 and “below $80” excludes it. The preview compares numbers with matching

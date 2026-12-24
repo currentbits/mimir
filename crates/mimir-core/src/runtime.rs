@@ -2451,8 +2451,9 @@ impl Core {
         {
             for mut a in self.db.approvals_to_mirror(self.bot, to).unwrap_or_default() {
                 let id = a.id;
-                // Waiting to try again, or given up on in this process: not marked sent, as it wasn't.
-                if CardTries::waiting(&tries.mirrors, id) || tries.mirrors_lost.contains(&id) {
+                // Waiting to try again, or given up on in this process: not marked sent, as it wasn't. Not yet while
+                // you're looking at Mimir (a minute at most): answered there, it never needs to go.
+                if CardTries::waiting(&tries.mirrors, id) || tries.mirrors_lost.contains(&id) || self.db.hold_for_app(a.created_at) {
                     continue;
                 }
                 a.edit_link = edit_link(&self.db, &a);
@@ -2980,6 +2981,38 @@ mod tests {
             core.approvals_pass(&chans, &mut tries).await;
         }
         assert!(!pending(lost) && db.approval(lost).unwrap().unwrap().delivery.unwrap().starts_with("failed:telegram"));
+    }
+
+    #[tokio::test]
+    async fn a_decisions_chat_copy_waits_a_minute_while_you_look_at_mimir() {
+        use std::sync::atomic::AtomicBool;
+        let p = std::env::temp_dir().join(format!("mimir-mirror-hold-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let core = core_on(&db, "http://127.0.0.1:9");
+        let (api, _, cards) = flaky_telegram(Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))).await;
+        let chans = vec![Chan::Telegram(Tg::at(&api, "t").unwrap())];
+        let chat = db.pair_external("telegram", "42", "42").unwrap();
+        db.chat_set_owner(chat, "42").unwrap();
+        db.pair(crate::host::LOCAL_CHAT, "This computer").unwrap();
+        db.set_setting("decisions_chat", &chat.to_string()).unwrap();
+        let mut tries = CardTries::default();
+        let parked = |what: &str| {
+            let id = db.approval_create(1, crate::host::LOCAL_CHAT, "email_send", what, 3600, "rule", None).unwrap();
+            db.approval_park(id, "{}", false).unwrap();
+            id
+        };
+        db.app_seen();
+        let (held, answered) = (parked("send it"), parked("send that"));
+        core.approvals_pass(&chans, &mut tries).await;
+        assert!(db.approval_mirror(held).unwrap().is_none() && cards.load(std::sync::atomic::Ordering::SeqCst) == 0, "held while you look");
+        // Answered in the app meanwhile: it never goes. A minute on, the other goes even though you're still there.
+        crate::tools::answer(&db, answered, false, None, crate::db::Surface::App, None).unwrap();
+        db.c().execute("UPDATE approvals SET created_at = created_at - ?1", [crate::db::HOLD_SECS]).unwrap();
+        db.app_seen();
+        core.approvals_pass(&chans, &mut tries).await;
+        assert_eq!(db.approval_mirror(held).unwrap(), Some(chat));
+        assert!(db.approval_mirror(answered).unwrap().is_none());
     }
 
     #[tokio::test]

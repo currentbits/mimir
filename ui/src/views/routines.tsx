@@ -78,7 +78,9 @@ function toCron(w: When): string {
     : w.mode === 'github' ? `github:${w.rule.trim()}` : w.mode === 'webhook' ? 'webhook' : w.cron
 }
 
-type RoutineDraft = { prompt: string; botId: number; quiet: boolean; when: When; delivery: Delivery; watch: string; urgent: string; onlyWhen: string; firstOnly?: boolean; until: string }
+/** Its finishes and failures on your phone: '' as each phone is set, or always, or never. */
+type Phone = '' | 'always' | 'never'
+type RoutineDraft = { prompt: string; botId: number; quiet: boolean; when: When; delivery: Delivery; watch: string; urgent: string; onlyWhen: string; firstOnly?: boolean; until: string; phone?: Phone }
 
 /** A date input's day as the routine's end (through that day), and back; '' and 0 are none. */
 const endOf = (day: string) => day ? Math.floor(new Date(`${day}T23:59:59`).getTime() / 1000) : 0
@@ -90,7 +92,7 @@ function formValues(d: RoutineDraft) {
   return {
     cron: toCron(d.when), prompt: d.prompt, quiet: d.quiet, delivery: d.delivery,
     watch: d.quiet ? d.watch.trim() : '', urgent: d.urgent, onlyWhen: d.onlyWhen,
-    ends: once(d) ? 0 : endOf(d.until),
+    ends: once(d) ? 0 : endOf(d.until), phone: d.phone ?? '',
   }
 }
 
@@ -310,6 +312,13 @@ function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills =
           <option value="card">Update a card</option><option value="log">Just log it</option>
         </select>
         <span className="hint" id={`${id}-send`}>{deliveryHint}</span>
+        {/* Phone notifications come from a Mimir server: not the desktop app on its own. */}
+        {(!inDesktop || remoteServer()) && <label className="field-label"><span>On your phone</span>
+          <select className="select rf-fit" aria-describedby={`${id}-phone`} value={draft.phone ?? ''} onChange={e => setDraft({ ...draft, phone: e.target.value as Phone })}>
+            <option value="">Like my phone settings</option><option value="always">Always tell me</option><option value="never">Never</option>
+          </select>
+          <span className="hint" id={`${id}-phone`}>When it has something to tell you, or starts failing. What it asks you to approve follows each phone’s Approvals switch.</span>
+        </label>}
       </fieldset>
 
       <details className="rf-advanced" open={advanced} onToggle={e => setAdvanced(e.currentTarget.open)}>
@@ -379,7 +388,7 @@ function WebhookAddress({ chatId, id }: { chatId: number; id: number }) {
 }
 
 /** A saved routine as an editor draft. */
-const draftOf = (r: Routine): RoutineDraft => ({ prompt: r.prompt, quiet: r.quiet, botId: r.bot_id, when: toWhen(r.cron), delivery: r.delivery ?? 'now', watch: r.watch ?? '', urgent: r.urgent ?? '', onlyWhen: r.only_when ?? '', until: dayOf(r.ends) })
+const draftOf = (r: Routine): RoutineDraft => ({ prompt: r.prompt, quiet: r.quiet, botId: r.bot_id, when: toWhen(r.cron), delivery: r.delivery ?? 'now', watch: r.watch ?? '', urgent: r.urgent ?? '', onlyWhen: r.only_when ?? '', until: dayOf(r.ends), phone: (r.phone ?? '') as Phone })
 
 /** A suggestion's change on top of a routine's draft (nothing is saved here). */
 function patched(r: Routine, p: RoutinePatch): RoutineDraft {
