@@ -55,7 +55,8 @@ to the services you connected.
 - **Browser notifications**. If enabled, the browser's push service receives empty approval alerts and the configured server contact. See [self-hosting](self-hosting.md#install-on-a-phone-and-get-approval-notifications).
 - **Web search**, once set up: the queries go to Brave Search or your own SearXNG.
 - **Add-to-calendar links**: nothing is sent until you open one; then Google Calendar or Outlook gets the event in it.
-- **Events you approve** go to the calendar server you connected in Settings → Calendar, and nowhere else.
+- **Events you approve** go to the calendar you connected for adding (CalDAV in Settings → Calendar, or Google
+  Calendar), and nowhere else; people you share that calendar with see them, as they see any event of yours.
 - **Updates**: the desktop app asks GitHub for the newest release a minute after it starts and every 6 hours (GitHub
   sees your address and the request, nothing else), and downloads an update from there. Switch it off in
   Settings → Updates.

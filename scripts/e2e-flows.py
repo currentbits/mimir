@@ -63,19 +63,29 @@ check("second bot made", isinstance(search_id, int) and search_id > 1, search_id
 
 # Inspect the links the server gives the browser. Do not visit any provider or exchange a code.
 client = {"clientId": "123-example.apps.googleusercontent.com", "clientSecret": "GOCSPX-test-only"}
+read_cal, add_cal = "https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar.events.owned"
 for service, command, args, host, permission in [
-    ("Gmail", "gmail_sign_in", client, "accounts.google.com", "https://mail.google.com/"),
-    ("Google Calendar", "calendar_cloud_sign_in", dict(client, provider="google"), "accounts.google.com", "https://www.googleapis.com/auth/calendar.readonly"),
-    ("Outlook Calendar", "calendar_cloud_sign_in", {"provider": "microsoft", "clientId": "abcd-12"}, "login.microsoftonline.com", "https://graph.microsoft.com/Calendars.Read"),
+    ("Gmail", "gmail_sign_in", client, "accounts.google.com", {"https://mail.google.com/"}),
+    ("Google Calendar", "calendar_cloud_sign_in", dict(client, provider="google"), "accounts.google.com", {read_cal}),
+    ("Google Calendar with adding unticked", "calendar_cloud_sign_in", dict(client, provider="google", write=False), "accounts.google.com", {read_cal}),
+    # Adding asks for events on calendars you own, next to reading (so unticking it on Google's screen still reads).
+    ("Google Calendar with adding ticked", "calendar_cloud_sign_in", dict(client, provider="google", write=True), "accounts.google.com", {read_cal, add_cal}),
+    ("Outlook Calendar", "calendar_cloud_sign_in", {"provider": "microsoft", "clientId": "abcd-12"}, "login.microsoftonline.com", {"https://graph.microsoft.com/Calendars.Read"}),
 ]:
     start = api(command, args)
     link = urllib.parse.urlparse(start["url"])
     params = urllib.parse.parse_qs(link.query)
     scopes = set(params["scope"][0].split()) - {"openid", "email", "offline_access"}
-    check(f"{service} requests its own access", start["paste"] and link.hostname == host and scopes == {permission}
-          and params["code_challenge_method"] == ["S256"] and client["clientSecret"] not in start["url"])
+    check(f"{service} requests its own access", start["paste"] and link.hostname == host and scopes == permission
+          and params["code_challenge_method"] == ["S256"] and client["clientSecret"] not in start["url"], scopes)
     api("sign_in_cancel")
-check("opening the sign-in links connects nothing", not api("calendar_cloud")["connected"] and not api("email_accounts")["accounts"])
+try:
+    api("calendar_cloud_sign_in", {"provider": "microsoft", "clientId": "abcd-12", "write": True})
+    check("adding events is offered for Google only", False)
+except RuntimeError as e:
+    check("adding events is offered for Google only", "Google Calendar" in str(e), e)
+cal = api("calendar_cloud")
+check("opening the sign-in links connects nothing", not cal["connected"] and cal["adds_to"] is None and not api("email_accounts")["accounts"])
 
 r = send(1, "please ASK SEARCH about the title tag")
 check("delegation: the answer comes back", "SEARCH-ANSWER" in json.dumps(r), r)

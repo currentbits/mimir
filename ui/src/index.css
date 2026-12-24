@@ -307,6 +307,7 @@ a.btn { text-decoration: none; }
 .row-desc { font-size: 13px; color: var(--text-3); margin-top: 2px; line-height: 1.45; }
 .row-ctl { display: flex; align-items: center; gap: 8px; flex: none; }
 .row-block { padding: 12px 14px; display: grid; gap: 10px; }
+.check-row { display: flex; gap: 8px; align-items: baseline; font-size: 14px; cursor: pointer; }
 
 .empty { display: grid; justify-items: center; text-align: center; padding: 64px 24px; gap: 6px; }
 .empty-icon { width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; background: var(--surface); box-shadow: var(--shadow-md); color: var(--text-2); margin-bottom: 8px; }

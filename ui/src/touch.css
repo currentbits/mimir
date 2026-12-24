@@ -67,5 +67,5 @@
   /* A setting whose control is wide (a time, a number and a switch) puts it under the words, not the words in a sliver. */
   :is(.place-scroll, .side-panel-scroll) .row { flex-wrap: wrap; row-gap: 8px; }
   :is(.place-scroll, .side-panel-scroll) .row > .row-main { flex: 1 1 170px; }
-  :is(.place-scroll, .side-panel-scroll) .row > .row-ctl { margin-left: auto; max-width: 100%; }
+  :is(.place-scroll, .side-panel-scroll) .row > .row-ctl { margin-left: auto; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
 }
