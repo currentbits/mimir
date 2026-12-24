@@ -41,7 +41,7 @@ steps:
     run: |
       exec 9>"$HOME/.cache/mimir-ci/channels.lock"
       flock 9
-      for s in telegram-faults slack discord; do
+      for s in telegram-faults slack discord busy-chat; do
         d="$PWD/e2e-$s"
         mkdir -p "$d"
         cp target/debug/mimir "$d/"
