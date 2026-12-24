@@ -82,8 +82,9 @@ for service, command, args, host, permission in [
 try:
     api("calendar_cloud_sign_in", {"provider": "microsoft", "clientId": "abcd-12", "write": True})
     check("adding events is offered for Google only", False)
-except RuntimeError as e:
-    check("adding events is offered for Google only", "Google Calendar" in str(e), e)
+except urllib.error.HTTPError as e:
+    why = e.read().decode()
+    check("adding events is offered for Google only", e.code == 400 and "Google Calendar" in why, why)
 cal = api("calendar_cloud")
 check("opening the sign-in links connects nothing", not cal["connected"] and cal["adds_to"] is None and not api("email_accounts")["accounts"])
 
