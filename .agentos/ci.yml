@@ -29,7 +29,7 @@ steps:
       mkdir -p /tmp/ss
       python3 scripts/fake-ai.py 8899 > fake-ai.log 2>&1 &
       ai=$!
-      MIMIR_CHATGPT_AUTH=http://127.0.0.1:8899 MIMIR_CHATGPT_API=http://127.0.0.1:8899/v1 \
+      MIMIR_CHATGPT_AUTH=http://127.0.0.1:8899 MIMIR_CHATGPT_API=http://127.0.0.1:8899/v1 OPENAI_BASE_URL=http://127.0.0.1:8899/v1 \
         MIMIR_XAI_AUTH=http://127.0.0.1:8899 MIMIR_XAI_API=http://127.0.0.1:8899/v1 \
         target/debug/mimir server --listen 127.0.0.1:8789 > server.log 2>&1 &
       server=$!
