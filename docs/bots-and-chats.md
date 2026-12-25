@@ -252,10 +252,11 @@ A message that arrives while a routine runs there, or with a photo or file, wait
 few seconds one note: "Finishing a routine first…" or "Finishing my last reply first…". Its reply follows.
 
 A reply that runs long says so once in the chat: "Still working, 6 min" and what it's doing, with **Stop** and **Wait**
-buttons for the person who paired the chat (Telegram, Slack, Discord, WhatsApp; each button works once). After Wait the
-same message says "OK, up to 10 more minutes" with fresh buttons where the app can edit it, and at the end it becomes
-"Done after 7 min". On Signal and iMessage it says to send `/stop` or `/wait` instead. Nothing more is sent until the
-time limit comes up (not in quiet hours). It shows only what the bot is doing, never what a tool was given or found.
+buttons for the person who paired the chat (Telegram, Slack, Discord, WhatsApp). After Wait the same message says "OK,
+up to 10 more minutes" with fresh buttons where the app can edit it (on WhatsApp the same buttons keep working), and at
+the end it becomes "Done after 7 min". Wait goes once the reply has had an hour. On Signal and iMessage it says to send
+`/stop` or `/wait` instead. Nothing more is sent until the time limit comes up (not in quiet hours). It shows only what
+the bot is doing, and only when Mimir speaks English (Settings → Language), never what a tool was given or found.
 
 Chat commands: `/tasks` (tasks added in your private chat), `/memory`, `/why` (what the last reply used: memories, skills, pages), `/routines`, `/new`, `/branch`, `/stop` (a bare "stop" works too while it's writing), `/wait` (more time for the reply it's writing; a bare "wait" is words for the bot, so "wait, Friday" changes the reply), `/undo <n>`
 (take back something it learned; see [Memory](memory.md#learned-this-week)), and `/<skill>` for each of the bot's

@@ -272,9 +272,10 @@ pub fn cut_error(why: crate::live::Cut) -> String {
     }
 }
 
-/// "5 min", "1 min", "40 s" (seconds below a minute: the tests' limits).
+/// "5 min", "1 min", "40 s" (seconds below a minute: the tests' limits). Whole minutes gone by, never rounded up: at
+/// 2:59 it has been 2 min, as the app's line says too.
 pub fn minutes(secs: u64) -> String {
-    if secs < 60 { format!("{secs} s") } else { format!("{} min", secs.div_ceil(60).max(1)) }
+    if secs < 60 { format!("{secs} s") } else { format!("{} min", secs / 60) }
 }
 
 /// What a reply cut off before it finished says in its chat: what it had written so far (secrets hidden: redact.rs),
@@ -497,8 +498,10 @@ impl Db {
     }
 
     /// Close the runs a stopped reply left unfinished and deny their pending requests.
-    /// Approvals with no run noted (older tool processes) still go by chat. `why`: Mimir cut it off (its time limit,
-    /// nothing happening), so it's logged as that, and isn't a sign for the tidy-up that you stop such replies.
+    /// When you stop it, approvals with no run noted (older tool processes) still go by chat. `why`: Mimir cut it off
+    /// (its time limit, nothing happening), so it's logged as that, isn't a sign for the tidy-up that you stop such
+    /// replies, and turns down only what its own runs asked: a card in the chat from something else (a routine, a
+    /// sign-in) is yours to answer.
     pub fn run_stop_runs(&self, bot: i64, chat: i64, asked: &str, runs: &[i64], why: Option<crate::live::Cut>) -> Result<()> {
         let error = why.map_or_else(|| STOPPED_BY_YOU.to_string(), cut_error);
         if why.is_none() {
@@ -528,7 +531,9 @@ impl Db {
             c.execute("UPDATE runs SET status='error', error=?3, ended_at=?2 WHERE id=?1 AND status='running'", params![r, at, error])?;
             c.execute("UPDATE approvals SET status='denied' WHERE run_id=?1 AND status='pending' AND parked_args IS NULL", [r])?;
         }
-        c.execute("UPDATE approvals SET status='denied' WHERE bot_id=?1 AND chat_id=?2 AND run_id IS NULL AND status='pending' AND parked_args IS NULL", [bot, chat])?;
+        if why.is_none() {
+            c.execute("UPDATE approvals SET status='denied' WHERE bot_id=?1 AND chat_id=?2 AND run_id IS NULL AND status='pending' AND parked_args IS NULL", [bot, chat])?;
+        }
         c.commit()?;
         Ok(())
     }
@@ -1008,6 +1013,8 @@ mod tests {
         let since = now() - 1;
         let (by_you, idle, limit) = (d.run_start(1, 5, "message", None, "test").unwrap(), d.run_start(1, 6, "message", None, "test").unwrap(), d.run_start(1, 7, "message", None, "test").unwrap());
         let ask = d.approval_for_run(1, 6, "email_send", "Send it?", 600, "tool", None, Some(idle)).unwrap();
+        // Cards with no run noted: what you stop takes its chat's along; what Mimir stops leaves them for you.
+        let (yours, not_its) = (d.approval_create(1, 5, "email_send", "Send it?", 600, "tool", None).unwrap(), d.approval_create(1, 7, "browser_signin", "Sign in", 600, "signin", None).unwrap());
         d.run_stop_runs(1, 5, "book padel", &[by_you], None).unwrap();
         d.run_stop_runs(1, 6, "book padel", &[idle], Some(Cut::Idle(300))).unwrap();
         d.run_stop_runs(1, 7, "book padel", &[limit], Some(Cut::Limit(1200))).unwrap();
@@ -1016,6 +1023,8 @@ mod tests {
         assert_eq!(error(idle).as_deref(), Some("Stopped: nothing happened for 5 min"));
         assert_eq!(error(limit).as_deref(), Some("Stopped at the time limit (20 min)"));
         assert_eq!(d.approval_status(ask).unwrap(), "denied", "what it waited on is turned down as before");
+        assert_eq!((d.approval_status(yours).unwrap().as_str(), d.approval_status(not_its).unwrap().as_str()), ("denied", "pending"));
+        assert_eq!((minutes(119), minutes(120), minutes(179), minutes(45)), ("1 min".into(), "2 min".into(), "2 min".into(), "45 s".into()), "time gone by, rounded down");
         assert_eq!(d.signals_since(5, since).unwrap(), [("stopped".to_string(), "book padel".to_string())]);
         assert!(d.signals_since(6, since).unwrap().is_empty() && d.signals_since(7, since).unwrap().is_empty(), "no sign you stop such replies");
         // What the chat says: what was written, why it stopped, what was done.

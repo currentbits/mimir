@@ -588,8 +588,9 @@ enum TapFor {
     Routine { id: i64, prompt: String, said: String, outside: bool },
     /// A message that hit the plan's usage limit: Answer at <reset>, and Answer now with <fallback account> if set.
     Later { asked: String, reset: i64, tainted: bool, with: Option<String> },
-    /// A long reply's notice: Stop, Wait. For exactly this run, never a newer reply in the chat.
-    Long { run: i64 },
+    /// A long reply's notice: Stop, and Wait while it can still buy time. For exactly this run, never a newer reply in
+    /// the chat.
+    Long { run: i64, wait: bool },
 }
 
 /// What a tap did, said back to whoever tapped. `leave`: the message and its buttons stay as they are, for what put them
@@ -611,6 +612,11 @@ impl From<&str> for Tapped {
     }
 }
 
+/// What a Wait gave: "OK, up to 10 more minutes." (one: "minute").
+fn more_minutes(n: u64) -> String {
+    if n == 1 { tr("OK, up to 1 more minute.").into() } else { trf("OK, up to {n} more minutes.", &[("n", &n.to_string())]) }
+}
+
 /// The buttons for `what`, kept so a tap can be told apart (empty when that can't be saved: the message goes without).
 fn tap_rows(db: &Db, bot: i64, chat: i64, what: TapFor) -> Vec<Row> {
     let labels: Vec<Vec<String>> = match &what {
@@ -622,7 +628,7 @@ fn tap_rows(db: &Db, bot: i64, chat: i64, what: TapFor) -> Vec<Row> {
                 .chain(with.iter().map(|w| trf("Answer now with {account}", &[("account", w)])))
                 .collect(),
         ],
-        TapFor::Long { .. } => vec![vec![tr("Stop").into(), tr("Wait").into()]],
+        TapFor::Long { wait, .. } => vec![std::iter::once(tr("Stop").into()).chain(wait.then(|| tr("Wait").into())).collect()],
     };
     let Ok(token) = crate::random_hex(4) else { return vec![] };
     let tap = Tap { bot, chat, at: crate::db::now(), what };
@@ -1295,7 +1301,7 @@ impl Core {
                 let said = if self.db.chat_owner(chat)? != from.id {
                     tr("Only the person who paired me here can answer this.").to_string()
                 } else {
-                    reply.map_or_else(|| tr("Nothing to wait for: I'm not writing anything right now.").to_string(), |r| Self::wait_said(&r))
+                    reply.map_or_else(|| tr("Nothing to wait for: I'm not writing anything right now.").to_string(), |r| Self::wait_said(&r).0)
                 };
                 // A note: a number sent to an approval card still answers that card (signal.rs `Picks`).
                 chan.note(ext, &said).await;
@@ -1467,9 +1473,10 @@ impl Core {
     /// working, 6 min. Reading your email", with Stop and Wait for the person who paired the chat (where the app has no
     /// buttons it says to send /stop or /wait; never numbers, which could answer an approval card sent after it). Edited
     /// at most once a minute where the app can edit; elsewhere nothing more is sent until it matters: the time limit
-    /// coming up. After each Wait fresh buttons (a button works once). At the end, "Done after 7 min" where it can be
-    /// edited. Only the step's label shows (never what a tool was given or found), hidden as drafts are (redact.rs).
-    /// Not in quiet hours.
+    /// coming up. After each Wait fresh buttons (a button works once; where the app can't edit, the same ones keep
+    /// working: `long_tap`), without Wait once it can't buy more time. At the end, "Done after 7 min" where it can be
+    /// edited. Only the step's label shows (never what a tool was given or found), hidden as drafts are (redact.rs), and
+    /// only in English. Not in quiet hours.
     fn long_notice(self: Arc<Self>, chan: Chan, ext: String, chat: i64, watch: crate::live::ReplyWatch) -> JoinHandle<()> {
         tokio::spawn(async move {
             let tick = Duration::from_millis(crate::live::Limits::of(&self.db).tick_ms.max(50));
@@ -1508,7 +1515,7 @@ impl Core {
                 if (!posted || !chan.edits()) && quiet(&self.db) {
                     continue;
                 }
-                let step = crate::live::step(self.bot, chat).map(|s| crate::redact::draft(&self.db, &s)).filter(|s| !s.trim().is_empty());
+                let step = self.notice_step(chat, crate::say::english());
                 let mut text = match &step {
                     Some(step) => trf("Still working, {time}. {step}", &[("time", &took), ("step", step)]),
                     None => trf("Still working, {time}.", &[("time", &took)]),
@@ -1519,8 +1526,7 @@ impl Core {
                 } else if near {
                     text = format!("{text}\n{}", if chan.buttons() { trf("I'll stop at {at} unless you press Wait.", &[("at", &at)]) } else { trf("I'll stop at {at} unless you send /wait.", &[("at", &at)]) });
                 } else if waited || acked {
-                    let left = ((c.stops_at - now).max(0) as u64).div_ceil(60);
-                    text = format!("{text}\n{}", trf("OK, up to {n} more minutes.", &[("n", &left.to_string())]));
+                    text = format!("{text}\n{}", more_minutes(((c.stops_at - now).max(0) as u64).div_ceil(60)));
                 } else if !chan.buttons() {
                     text = format!("{text}\n{}", tr("Send /stop to stop, or /wait to give it more time."));
                 }
@@ -1533,13 +1539,13 @@ impl Core {
                     if posted && !warn {
                         continue;
                     }
-                    rows = if chan.buttons() { tap_rows(&self.db, self.bot, chat, TapFor::Long { run }) } else { vec![] };
+                    rows = if chan.buttons() { tap_rows(&self.db, self.bot, chat, TapFor::Long { run, wait: c.can_wait }) } else { vec![] };
                     id = chan.notice(&ext, &text, &rows).await;
                     posted = true;
                 } else if let Some(id) = &id {
-                    // A Wait used up its button: fresh ones.
+                    // A Wait used up its button: fresh ones (without Wait once it can't buy more time).
                     if waited && chan.buttons() {
-                        rows = tap_rows(&self.db, self.bot, chat, TapFor::Long { run });
+                        rows = tap_rows(&self.db, self.bot, chat, TapFor::Long { run, wait: c.can_wait });
                     }
                     if text != said || waited {
                         chan.notice_edit(&ext, id, &text, &rows).await;
@@ -1598,6 +1604,12 @@ impl Core {
         Ok(running.map(|h| crate::live::reply_of(h.id()).is_none_or(|r| r.claim()).then(|| h.abort())).is_some())
     }
 
+    /// What a long reply's notice says it's doing: the step's label only, hidden as a draft is. Its words are English
+    /// (as in the app), so not when Mimir speaks another language.
+    fn notice_step(&self, chat: i64, english: bool) -> Option<String> {
+        crate::live::step(self.bot, chat).filter(|_| english).map(|s| crate::redact::draft(&self.db, &s)).filter(|s| !s.trim().is_empty())
+    }
+
     /// The reply exactly this run is, and its task, while it's the one being written in this chat: never a newer one.
     fn reply_of_run(&self, chat: i64, run: i64) -> Option<(crate::live::ReplyWatch, tokio::task::AbortHandle)> {
         let task = crate::live::run_task(run)?;
@@ -1605,23 +1617,25 @@ impl Core {
         Some((crate::live::reply_of(task).filter(|r| r.run() == Some(run))?, h))
     }
 
-    /// Wait for a reply: what it's told back (`ReplyWatch::wait`).
-    fn wait_said(reply: &crate::live::ReplyWatch) -> String {
+    /// Wait for a reply: what it's told back (`ReplyWatch::wait`), and whether it got more time.
+    fn wait_said(reply: &crate::live::ReplyWatch) -> (String, bool) {
         let c = reply.clock();
         if !c.can_wait {
-            return trf("I can't take longer than {time}.", &[("time", &crate::db::minutes(c.most))]);
+            return (trf("I can't take longer than {time}.", &[("time", &crate::db::minutes(c.most))]), false);
         }
         match reply.wait() {
-            Some(n) => trf("OK, up to {n} more minutes.", &[("n", &n.to_string())]),
-            None => tr("Already finished.").into(),
+            Some(n) => (more_minutes(n), true),
+            None => (tr("Already finished.").into(), false),
         }
     }
 
     /// Stop or Wait on a long reply's notice, for exactly the run it was shown for: a reply since then in the chat is
-    /// never stopped or given more time. The notice itself changes (`long_notice`).
-    fn long_tap(&self, chat: i64, run: i64, n: usize) -> Tapped {
-        let said = match self.reply_of_run(chat, run) {
-            None => tr("Already finished.").into(),
+    /// never stopped or given more time. The notice itself changes (`long_notice`). `keep`: the buttons still work, as
+    /// the reply runs on and nothing puts up fresh ones (a Wait that couldn't buy time, or any Wait where the app can't
+    /// change a message): never dead buttons that answer "Already done." while it's still at work.
+    fn long_tap(&self, chat: i64, run: i64, n: usize, edits: bool) -> (Tapped, bool) {
+        let (said, keep) = match self.reply_of_run(chat, run) {
+            None => (tr("Already finished.").into(), false),
             Some((reply, h)) if n == 0 => {
                 if reply.claim() {
                     let mut turns = TURNS.lock().unwrap();
@@ -1630,11 +1644,14 @@ impl Core {
                     }
                     h.abort();
                 }
-                tr("Stopping…").into()
+                (tr("Stopping…").into(), false)
             }
-            Some((reply, _)) => Self::wait_said(&reply),
+            Some((reply, _)) => {
+                let (said, more) = Self::wait_said(&reply);
+                (said, !more || !edits)
+            }
         };
-        Tapped { said, leave: true }
+        (Tapped { said, leave: true }, keep)
     }
 
     /// An Approve/Deny button press. Only the chat the request belongs to can decide it (or the decisions chat it was
@@ -1739,8 +1756,12 @@ impl Core {
         if now - tap.at > 7 * 86_400 {
             return Ok(Some(tr("These buttons have expired. Ask me again if you still need it.").into()));
         }
-        if let TapFor::Long { run } = tap.what {
-            return Ok(Some(self.long_tap(chat, run, n)));
+        if let TapFor::Long { run, .. } = tap.what {
+            let (did, keep) = self.long_tap(chat, run, n, chan.edits());
+            if keep {
+                serde_json::to_string(&tap).map_err(anyhow::Error::from).and_then(|v| self.db.set_setting(&key, &v))?;
+            }
+            return Ok(Some(did));
         }
         Ok(Some(Tapped::from(match tap.what {
             TapFor::Choice { question, options } => match options.get(n) {
@@ -2850,7 +2871,7 @@ pub async fn serve(db: Db, bot: i64, provider: Arc<Provider>, channels: Channels
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -4450,7 +4471,7 @@ mod tests {
     }
 
     /// An AI service that starts streaming its answer ("Checking courts") and then goes quiet, connection open.
-    async fn stalling_ai() -> String {
+    pub(crate) async fn stalling_ai() -> String {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         tokio::spawn(async move {
@@ -4496,6 +4517,79 @@ mod tests {
             }
         });
         (format!("http://{addr}"), seen)
+    }
+
+    /// A core (bot `bot`, run ids from `runs`) with a WhatsApp chat ("31600") and a Telegram one ("4301"), each paired by
+    /// its owner, for the buttons on a long reply's notice. Nothing is sent: taps only answer.
+    fn taps_core(bot: i64, runs: i64) -> (Db, Arc<Core>, i64, i64) {
+        let p = std::env::temp_dir().join(format!("mimir-long-taps-{bot}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        db.c().execute("INSERT INTO runs(id, bot_id, chat_id, trigger, provider, started_at, ended_at, status) VALUES (?1, 0, 0, 'message', 'test', 0, 0, 'ok')", [runs]).unwrap();
+        db.c().execute("INSERT INTO bots(id, name, persona, created_at) VALUES (?1, 'Taps', '', 1)", [bot]).unwrap();
+        db.set_setting("stall_secs", "0").unwrap();
+        let mut c = core_on(&db, "http://127.0.0.1:9/v1");
+        c.bot = bot;
+        let (w, t) = (db.pair_external("whatsapp", "31600", "W").unwrap(), db.pair_external("telegram", "4301", "T").unwrap());
+        db.chat_set_owner(w, "31600").unwrap();
+        db.chat_set_owner(t, "4301").unwrap();
+        (db, Arc::new(c), w, t)
+    }
+
+    /// A reply running as `answer` runs one, on these limits: its run and its watch.
+    async fn long_reply(db: &Db, bot: i64, chat: i64, limits: &str) -> (i64, crate::live::ReplyWatch) {
+        db.set_setting(crate::live::TEST_LIMITS, limits).unwrap();
+        let (d, (tx, rx)) = (db.clone(), tokio::sync::oneshot::channel());
+        let (task, watch) = crate::live::spawn_reply(async move {
+            let run = d.run_start(bot, chat, "message", None, "test").unwrap();
+            let _r = crate::live::run_begin(run, true);
+            tx.send(run).unwrap();
+            std::future::pending::<()>().await
+        });
+        crate::live::guard(db.clone(), bot, chat, &watch);
+        TURNS.lock().unwrap().insert((bot, chat), task.abort_handle());
+        (rx.await.unwrap(), watch)
+    }
+
+    async fn tap_as_owner(core: &Arc<Core>, chan: &Chan, ext: &str, data: &str) -> Option<String> {
+        core.tap(chan, ext, Sender { id: ext, dm: true }, data).await.unwrap().map(|t| t.said)
+    }
+
+    fn labels_of(rows: &[Row]) -> Vec<String> {
+        rows.iter().map(|r| r.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>().join("|")).collect()
+    }
+
+    /// Where the app can't change the notice (WhatsApp: no fresh buttons come), its buttons keep working after Wait, so
+    /// Stop still stops the reply rather than answering "Already done." while it runs.
+    #[tokio::test]
+    async fn a_long_replys_buttons_stay_alive_after_wait_where_the_notice_cant_change() {
+        let (db, core, w, _) = taps_core(7302, 955_000);
+        let wa = Chan::WhatsApp(WhatsApp::new("1", "t", "s").unwrap());
+        let (run, watch) = long_reply(&db, 7302, w, r#"{"turn":20,"more":5,"most":30,"tick_ms":100}"#).await;
+        let rows = tap_rows(&db, 7302, w, TapFor::Long { run, wait: watch.clock().can_wait });
+        assert_eq!(labels_of(&rows), ["Stop|Wait"]);
+        assert_eq!(tap_as_owner(&core, &wa, "31600", &rows[0][1].1).await.as_deref(), Some("OK, up to 1 more minute."));
+        assert_eq!(tap_as_owner(&core, &wa, "31600", &rows[0][0].1).await.as_deref(), Some("Stopping…"), "not dead after Wait");
+        assert!(watch.ended().await.stopped);
+        assert_eq!(tap_as_owner(&core, &wa, "31600", &rows[0][0].1).await.as_deref(), Some("Already done."), "once it has acted, once");
+    }
+
+    /// At the longest a reply may take: no Wait on its buttons, and a Wait already shown says so and leaves Stop working.
+    /// What it's doing shows in English only: those words aren't translated.
+    #[tokio::test]
+    async fn a_long_replys_buttons_drop_wait_at_the_longest_and_never_go_dead() {
+        let (db, core, _, t) = taps_core(7303, 956_000);
+        let tg = Chan::Telegram(Tg::at("http://127.0.0.1:9", "t").unwrap());
+        crate::live::set_step(7303, t, Some("Looking through your email".into()));
+        assert_eq!((core.notice_step(t, true).as_deref(), core.notice_step(t, false)), (Some("Looking through your email"), None));
+        crate::live::set_step(7303, t, None);
+        let (run, watch) = long_reply(&db, 7303, t, r#"{"turn":30,"more":5,"most":30,"tick_ms":100}"#).await;
+        assert!(!watch.clock().can_wait);
+        assert_eq!(labels_of(&tap_rows(&db, 7303, t, TapFor::Long { run, wait: watch.clock().can_wait })), ["Stop"]);
+        let shown = tap_rows(&db, 7303, t, TapFor::Long { run, wait: true });
+        assert_eq!(tap_as_owner(&core, &tg, "4301", &shown[0][1].1).await.as_deref(), Some("I can't take longer than 30 s."));
+        assert_eq!(tap_as_owner(&core, &tg, "4301", &shown[0][0].1).await.as_deref(), Some("Stopping…"), "not dead after a Wait that did nothing");
+        assert!(watch.ended().await.stopped);
     }
 
     /// A long reply in a chat app: one notice with Stop and Wait; Wait buys it time past its limit with fresh buttons; at
@@ -4565,7 +4659,7 @@ mod tests {
         let b_limit = reply(b).unwrap().clock().stops_at;
 
         // Wait on A: more time for A only, said back; the same button again does nothing.
-        assert_eq!(tap("4201", me_a, wait_a.clone()).await.as_deref(), Some("OK, up to 1 more minutes."));
+        assert_eq!(tap("4201", me_a, wait_a.clone()).await.as_deref(), Some("OK, up to 1 more minute."), "one minute, not \"1 more minutes\"");
         assert_eq!(tap("4201", me_a, wait_a).await.as_deref(), Some("Already done."), "a button works once");
         let a_clock = reply(a).unwrap().clock();
         assert_eq!((a_clock.waits, reply(b).unwrap().clock().stops_at), (1, b_limit), "the other chat's reply isn't given more time");

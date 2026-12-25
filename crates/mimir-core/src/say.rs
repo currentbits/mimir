@@ -49,6 +49,11 @@ pub fn system() -> String {
     if LANGS.iter().any(|(c, _)| *c == code) { code } else { "en".into() }
 }
 
+/// Whether Mimir speaks English now (words without a row, like a step's, would be English in another language).
+pub fn english() -> bool {
+    LANG.load(Ordering::Relaxed) == 0
+}
+
 /// This English string in the current language.
 pub fn tr(en: &'static str) -> &'static str {
     tr_in(LANG.load(Ordering::Relaxed), en)
@@ -139,6 +144,7 @@ static NL: &[(&str, &str)] = &[
     ("Stopping…", "Ik stop…"),
     ("Already finished.", "Al klaar."),
     ("OK, up to {n} more minutes.", "Oké, tot {n} minuten langer."),
+    ("OK, up to 1 more minute.", "Oké, tot 1 minuut langer."),
     ("I can't take longer than {time}.", "Langer dan {time} kan ik niet doen."),
     ("Nothing to wait for: I'm not writing anything right now.", "Er is niets om op te wachten: ik schrijf nu niets."),
     ("Still working, {time}. {step}", "Nog bezig, {time}. {step}"),

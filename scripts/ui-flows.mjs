@@ -319,6 +319,14 @@ const elapsed = async () => Number((await p.locator('.msg-bot .elapsed').innerTe
 check('its timer survives leaving the chat', await until(async () => await elapsed() >= Math.floor((Date.now() - longAt) / 1000) - 1, 3000), String(await elapsed()))
 await longLine.getByRole('button', { name: 'Wait' }).click()
 check('Wait says how long it now has', await until(async () => /OK, up to \d+ more minute/.test(await longLine.innerText()), 3000), await longLine.innerText().catch(() => ''))
+// Its run not known yet (it has just started): Wait asks for this chat's reply only, never the bot's incognito one.
+const waitAsks = []
+await p.route('**/api/live', async r => { const res = await r.fetch(); const j = await res.json(); if (j?.clock) j.clock.run = null; await r.fulfill({ response: res, json: j }) })
+await p.route('**/api/wait_run', r => { waitAsks.push(r.request().postDataJSON()); return r.fulfill({ json: 1 }) })
+await p.waitForTimeout(500)
+await longLine.getByRole('button', { name: 'Wait' }).click()
+check("without its run, Wait reaches only this chat's reply", await until(async () => waitAsks.length > 0, 3000) && waitAsks[0].chat_id === 0 && waitAsks[0].id === undefined, JSON.stringify(waitAsks))
+await p.unroute('**/api/live'); await p.unroute('**/api/wait_run')
 check('Wait took it past its limit: it finishes', await until(async () => (await main()).includes('word40'), 15000) && !(await main()).includes('the time limit for a reply'))
 check('the line goes with the reply', await until(async () => !await longLine.count(), 3000))
 check('and the composer is back to a new message', await until(async () => (await placeholder())?.startsWith('Message Ada'), 10000))

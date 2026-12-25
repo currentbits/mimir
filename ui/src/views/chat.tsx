@@ -583,7 +583,8 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
   // limit is near): never the minutes ticking by.
   const heard = !long ? '' : said || `${botOf(replier).name} is still working on it.`
   const stopLong = () => (long?.run != null && !incognito ? invoke('stop_run', { id: long.run }) : invoke('stop', { botId: replier, chatId: cid })).catch(e => setErr(`Couldn't stop it: ${e}`))
-  const waitLong = () => (long?.run != null && !incognito ? invoke<number | false>('wait_run', { id: long.run }) : invoke<number | false>('wait_run', { botId: replier, chatId: INCOGNITO }))
+  // Without its run (incognito has none), only this chat's: never another chat's reply.
+  const waitLong = () => invoke<number | false>('wait_run', long?.run != null && !incognito ? { id: long.run } : { botId: replier, chatId: cid })
     .then(n => n === false ? note('Already finished.') : setWaited({ n, of: long?.key ?? 0 }), e => setErr(`Couldn't give it more time: ${e}`))
   useLayoutEffect(() => {
     const t = box.current
