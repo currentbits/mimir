@@ -2133,6 +2133,9 @@ impl Host {
                 let now = crate::db::now();
                 // The app is about to list every pending ask: each counts as shown (a timeout then says nobody answered).
                 self.db.approvals_shown_in_app()?;
+                // You're looking at it (in front, used in the last 2 minutes): phone pushes and decisions-chat copies
+                // wait.
+                if a["here"] == true { self.db.app_seen() }
                 let counts: Vec<Value> = self.db.suggestion_counts()?.into_iter().map(|(chat, n)| json!({"chat_id": chat, "count": n})).collect();
                 ok(json!({
                     "approvals": self.db.approvals_pending()?,

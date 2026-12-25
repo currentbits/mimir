@@ -651,13 +651,17 @@ check('the editor previews the next three scheduled runs', await until(async () 
 const advanced = p.locator('.rf-advanced')
 if (!await advanced.evaluate(el => el.open)) await advanced.locator('summary').click()
 await p.locator('.routine-inline').getByLabel('Only tell me when').fill('price <= $80')
+await p.locator('.routine-inline').getByLabel('On your phone').selectOption('always')
 check('the alert rule is checked against past runs', await until(async () => (await main()).includes('Numeric matches')))
 await prompt.fill('Brief me on tech news, edited'); await p.locator('.routine-inline').getByRole('button', { name: /Save/ }).click(); await p.waitForTimeout(800)
 check('saved alert keeps the comparison', (await main()).includes('Only when price at most $80'))
 check('edit saved', (await main()).includes('edited'))
+const phoned = (await api('routines', { chat_id: 0 })).find(r => r.prompt.includes('edited'))
+check('a routine can always reach your phone', phoned?.phone === 'always')
 await p.getByRole('button', { name: 'More for this routine' }).click(); await p.getByRole('menuitem', { name: 'Delete…' }).click(); await p.waitForTimeout(200)
 await p.locator('.ask-box').getByRole('button', { name: 'Delete' }).click(); await p.waitForTimeout(800)
 check('routine deleted', (await p.locator('.routine').count()) === 0)
+check('its phone setting goes with it', sql(`SELECT count(*) FROM settings WHERE key='push_routine:${phoned?.id}'`) === '0')
 
 // Direct scheduling in the editor, with no bot turn. A one-off never inherits a hidden end date.
 const form = p.locator('form.routine-form')
@@ -898,7 +902,7 @@ await api('target_rules', { rules: [{ kind: 'email', pattern: '!acme.com', actio
 await p.getByRole('button', { name: 'Settings', exact: true }).click()
 const settingsSearch = p.getByLabel('Search settings')
 await settingsSearch.fill('Browser notifications')
-const notificationSwitch = p.getByRole('switch', { name: 'Notify me about approvals' })
+const notificationSwitch = p.getByRole('switch', { name: 'Notifications in this browser' })
 // Headless Chromium can deny notifications even after grantPermissions. Simulate both permission
 // states and trigger the same refresh as returning from the browser's site settings.
 const permission = value => p.evaluate(v => {
@@ -927,6 +931,128 @@ check('the app can install its notification worker', await p.evaluate(async () =
   return ok
 }))
 await permission(null)
+
+// Phone notifications, without a push service: a device with its own keys (made here), its choices in Settings (the
+// browser's subscription stood in for), then the service worker fed a push as Mimir encrypts it for that device, and
+// its Allow sent back to the server. Quiet hours meanwhile, so Mimir itself pushes nothing anywhere.
+{
+  const { createECDH, createHash, createHmac, randomBytes } = await import('node:crypto')
+  const quietBefore = sql("SELECT value FROM settings WHERE key='quiet_hours'")
+  sql("INSERT OR REPLACE INTO settings(key,value) VALUES ('quiet_hours','00:00-24:00')")
+  const ecdh = createECDH('prime256v1'); ecdh.generateKeys()
+  const endpoint = 'https://fcm.googleapis.com/fcm/send/ui-flows-device'
+  const keys = { p256dh: ecdh.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') }
+  await api('web_push_subscribe', { endpoint, keys })
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 } })
+  const ph = await ctx.newPage()
+  ph.on('pageerror', e => errs.push('push settings: ' + e.message))
+  const serverKey = (await api('web_push_status', { endpoint })).public_key
+  await ph.addInitScript(({ endpoint, keys, serverKey }) => {
+    localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1'); localStorage.setItem('mimir.push', '1')
+    Object.defineProperty(Notification, 'permission', { get: () => 'granted', configurable: true })
+    const k = Uint8Array.from(atob(serverKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)).buffer
+    PushManager.prototype.getSubscription = async () => ({ endpoint, options: { applicationServerKey: k }, toJSON: () => ({ endpoint, keys }), unsubscribe: async () => true })
+  }, { endpoint, keys, serverKey })
+  await ph.goto(SERVER)
+  await ph.evaluate(async () => { await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready })
+  await ph.locator('.tab-more').click(); await ph.locator('.more-item:has-text("Settings")').click()
+  await ph.getByLabel('Search settings').fill('Browser notifications')
+  const choice = name => ph.getByRole('switch', { name, exact: true })
+  check('a phone chooses what it hears: approvals and failures on, finished work and details off', await until(async () =>
+    await ph.getByRole('switch', { name: 'Notifications in this browser' }).isChecked() && await choice('Approvals').isChecked() && await choice('Failures').isChecked()
+    && !await choice('Finished work').isChecked() && !await choice('Show details').isChecked()))
+  check('details say who can read them, and where Allow and Deny appear', /lock screen can read them.*Allow and Deny.*Android.*iPhone/s.test(await ph.locator('.row', { has: choice('Show details') }).innerText()))
+  await choice('Show details').click()
+  check('the choice is saved for this device', await until(async () => (await api('web_push_status', { endpoint })).details === true))
+  // The service worker, with its notifications recorded instead of shown (headless browsers show none).
+  const worker = ctx.serviceWorkers()[0] ?? await ctx.waitForEvent('serviceworker')
+  await worker.evaluate(() => {
+    self.shown = []
+    const note = (title, o) => ({ title, ...o, close() { self.shown = self.shown.filter(x => x !== this) } })
+    self.registration.showNotification = async (title, o = {}) => { self.shown = self.shown.filter(n => n.tag !== o.tag || !o.tag); self.shown.push(note(title, o)) }
+    self.registration.getNotifications = async () => self.shown.slice()
+    if (self.Notification) Object.defineProperty(self.Notification, 'maxActions', { get: () => 2, configurable: true })
+    // The badge recorded too: headless Chromium restarts a worker that sets one.
+    self.badges = []
+    Object.defineProperty(self.navigator, 'setAppBadge', { value: async n => { self.badges.push(n) }, configurable: true })
+    Object.defineProperty(self.navigator, 'clearAppBadge', { value: async () => { self.badges.push(0) }, configurable: true })
+  })
+  const shown = () => worker.evaluate(() => self.shown.map(n => ({ title: n.title, body: n.body, tag: n.tag, actions: (n.actions ?? []).map(a => a.action), hash: n.data?.hash })))
+  await worker.evaluate(() => Promise.all([onPush(null), onPush('{not json'), onPush(JSON.stringify({ title: 'x', body: 'y', tag: 'mimir-run-3', open: ['chat', 'javascript:alert(1)'] }))]))
+  const odd = await shown()
+  check('every push shows something, even an empty or unreadable one, and opens only the app’s own places',
+    odd.length === 3 && odd.some(n => n.body === 'Something is waiting for your approval.') && odd.some(n => n.body === 'Something needs you in Mimir.') && odd.every(n => n.hash === '#inbox'))
+  await worker.evaluate(() => { self.shown = [] })
+  // An ask a lock screen may answer, and the push Mimir would send this device for it (signed with Mimir's own key).
+  const summary = 'Add to your calendar: Fri 10:00, "Swim"'
+  const ask = () => Number(sql(`INSERT INTO approvals(bot_id, chat_id, tool, summary, created_at, expires_at, kind) VALUES (1, 0, 'calendar_create', '${summary.replace(/'/g, "''")}', unixepoch(), unixepoch() + 300, 'rule'); SELECT last_insert_rowid();`))
+  sql(`INSERT OR IGNORE INTO settings(key,value) VALUES ('secret:web_push_act_key', '${randomBytes(32).toString('base64url')}')`)
+  const actKey = Buffer.from(sql("SELECT value FROM settings WHERE key='secret:web_push_act_key'"), 'base64url')
+  const b64 = x => createHash('sha256').update(x).digest()
+  const admin = b64('testtoken-abcdefghijklmnop').toString('base64url'), d = b64(endpoint).subarray(0, 16).toString('base64url')
+  const ada = (await api('bots')).find(x => x.id === 1).name
+  const pushFor = id => {
+    const exp = Number(sql(`SELECT expires_at FROM approvals WHERE id=${id}`)), shownHash = b64(`${ada}\n${summary}`).toString('base64url')
+    const sign = a => createHmac('sha256', actKey).update(`${admin}|${d}|${id}|${a}|${exp}|${shownHash}`).digest('base64url')
+    return { title: ada, body: summary, tag: `mimir-ap-${id}`, open: ['approval', id], badge: 1, pending: [id], act: { id, exp, d, allow: sign('allow'), deny: sign('deny') } }
+  }
+  const first = ask(), second = ask()
+  await worker.evaluate(m => onPush(JSON.stringify(m)), pushFor(first))
+  const [n1] = await shown()
+  check('a short calendar ask shows whole, with Allow and Deny', n1?.title === ada && n1.body === summary && n1.actions.join() === 'allow,deny' && n1.hash === `#approval-${first}`)
+  check('the push sets the app badge', (await worker.evaluate(() => self.badges)).join() === '1')
+  // Cut to fit (a title of 41 emoji is longer than the worker shows): no buttons.
+  await worker.evaluate(m => onPush(JSON.stringify(m)), { ...pushFor(first), title: '🦷'.repeat(41), badge: undefined })
+  check('a notification cut to fit has no Allow or Deny', (await shown()).find(n => n.tag === `mimir-ap-${first}`)?.actions.length === 0)
+  // A summary of several asks says which; it stays while one of them waits.
+  await worker.evaluate(m => onPush(JSON.stringify(m)), { title: 'Mimir', body: '4 things are waiting for your approval.', tag: 'mimir-summary', open: ['inbox', 0], pending: [first, second], covers: [first] })
+  check('a summary of asks shows while they wait', (await shown()).map(n => n.tag).join() === `mimir-ap-${first},mimir-summary`)
+  // A push for another ask says which are still pending: the first one's notification goes.
+  await worker.evaluate(m => onPush(JSON.stringify(m)), { ...pushFor(second), pending: [second] })
+  check('a notification for an ask answered elsewhere is cleared by the next push', (await shown()).map(n => n.tag).join() === `mimir-ap-${second}`)
+  check('so is a summary of asks all answered elsewhere', !(await shown()).some(n => n.tag === 'mimir-summary'))
+  const tapped = (action, tamper = false) => worker.evaluate(async ({ action, tag, tamper }) => {
+    const [n] = self.shown.filter(x => x.tag === tag)
+    const data = tamper ? { ...n.data, act: { ...n.data.act, allow: n.data.act.deny } } : n.data
+    await onAction(action, data, tag)
+    return self.shown.find(x => x.tag === tag)?.body
+  }, { action, tag: `mimir-ap-${second}`, tamper })
+  check('a token for another answer is refused, and nothing changes', await tapped('allow', true) === 'Open Mimir to answer this.' && sql(`SELECT status FROM approvals WHERE id=${second}`) === 'pending')
+  await worker.evaluate(m => onPush(JSON.stringify(m)), pushFor(second))
+  check('Allow on the notification approves it, and says so there', await tapped('allow') === 'Allowed.' && sql(`SELECT status FROM approvals WHERE id=${second}`) === 'approved')
+  await worker.evaluate(m => onPush(JSON.stringify(m)), pushFor(second))
+  check('a second tap says it was already answered', await tapped('deny') === 'Already answered.' && sql(`SELECT status FROM approvals WHERE id=${second}`) === 'approved')
+  await ph.evaluate(async () => (await navigator.serviceWorker.getRegistration('/'))?.unregister())
+  await ctx.close()
+  // The browser replaces its subscription (a new address and keys): when the app is next open there, the new one takes
+  // over this device's choices and its place.
+  const renewed = endpoint + '-renewed', ecdh2 = createECDH('prime256v1'); ecdh2.generateKeys()
+  const keys2 = { p256dh: ecdh2.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') }
+  const ctx2 = await b.newContext({ viewport: { width: 390, height: 844 } })
+  const ph2 = await ctx2.newPage()
+  ph2.on('pageerror', e => errs.push('push renewed: ' + e.message))
+  await ph2.addInitScript(({ renewed, keys2, serverKey, d }) => {
+    localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1')
+    localStorage.setItem('mimir.push', '1'); localStorage.setItem('mimir.push.device', d)
+    Object.defineProperty(Notification, 'permission', { get: () => 'granted', configurable: true })
+    const k = Uint8Array.from(atob(serverKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)).buffer
+    PushManager.prototype.getSubscription = async () => ({ endpoint: renewed, options: { applicationServerKey: k }, toJSON: () => ({ endpoint: renewed, keys: keys2 }), unsubscribe: async () => true })
+  }, { renewed, keys2, serverKey, d })
+  await ph2.goto(SERVER)
+  await ph2.evaluate(async () => { await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready })
+  await ph2.locator('.tab-more').click(); await ph2.locator('.more-item:has-text("Settings")').click()
+  await ph2.getByLabel('Search settings').fill('Browser notifications')
+  check('a browser’s new subscription keeps the choices it had, in place of the old one', await until(async () => {
+    const [now, old] = [await api('web_push_status', { endpoint: renewed }), await api('web_push_status', { endpoint })]
+    return now.subscribed && now.keys && now.details && now.approvals && !old.subscribed
+  }) && await ph2.getByRole('switch', { name: 'Show details', exact: true }).isChecked())
+  await ph2.evaluate(async () => (await navigator.serviceWorker.getRegistration('/'))?.unregister())
+  await ctx2.close()
+  // Off again: the devices go before quiet hours end, so nothing held is ever sent.
+  for (const e of [endpoint, renewed]) await api('web_push_unsubscribe', { endpoint: e })
+  sql(`DELETE FROM approvals WHERE id IN (${first}, ${second})`)
+  sql(quietBefore ? `UPDATE settings SET value='${quietBefore}' WHERE key='quiet_hours'` : "DELETE FROM settings WHERE key='quiet_hours'")
+}
 await settingsSearch.fill('Usage forecast')
 await byTest('forecast-projected').waitFor()
 check('the usage forecast covers two weeks', await byTest('forecast-history').locator('li').count() === 14)

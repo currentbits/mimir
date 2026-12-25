@@ -81,6 +81,10 @@ pub struct Routine {
     /// Paused by Mimir after FAILS_PAUSE failures in a row, not by the person (`paused` is set too).
     #[serde(default)]
     pub failing: bool,
+    /// Whether its finishes and failures reach your phone: "always", "never", or "" (as each phone is set). Only the
+    /// person sets it, in the app, like `urgent`.
+    #[serde(default)]
+    pub phone: String,
 }
 
 /// Failures in a row after which a repeating routine pauses until the person resumes it.
@@ -245,6 +249,12 @@ fn fails_key(id: i64) -> String {
     format!("routine-fails:{id}")
 }
 
+/// A routine's phone setting (`Routine::phone`). It goes with the routine, and isn't copied with it (an exported bot,
+/// a routine made from a suggestion or workflow): a new one starts as the phones are set.
+fn phone_key(id: i64) -> String {
+    format!("push_routine:{id}")
+}
+
 /// The hold (until IDLE) that says, in Needs you, that Mimir paused a routine for failing; Resume clears it.
 pub fn failing_key(id: i64) -> String {
     format!("hold:failing:{id}")
@@ -254,7 +264,7 @@ const NEW_ID: &str = "(SELECT max(coalesce((SELECT max(id) FROM routines), 0), c
 impl Routine {
     /// Not a stored routine: what a rehearsal runs as (a one-off, results only in the run log).
     pub fn rehearsal(bot: i64, chat: i64) -> Self {
-        Routine { id: 0, bot_id: bot, chat_id: chat, cron: String::new(), prompt: String::new(), next_fire: 0, quiet: false, paused: false, delivery: String::new(), tainted: false, once: true, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false, only_when: String::new(), fails: 0, failing: false }
+        Routine { id: 0, bot_id: bot, chat_id: chat, cron: String::new(), prompt: String::new(), next_fire: 0, quiet: false, paused: false, delivery: String::new(), tainted: false, once: true, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false, only_when: String::new(), fails: 0, failing: false, phone: String::new() }
     }
 }
 
@@ -266,6 +276,15 @@ pub(crate) struct RoutineOptions {
     pub watch: Option<String>,
     pub urgent: Option<String>,
     pub only_when: Option<String>,
+    /// `Routine::phone`: only from the app's form (a bot's routine tools never pass it).
+    pub phone: Option<String>,
+}
+
+fn phone_ok(value: &str) -> Result<()> {
+    if !["", "always", "never"].contains(&value) {
+        bail!("on your phone is always, never or as the phone is set");
+    }
+    Ok(())
 }
 
 fn delivery_ok(value: &str) -> Result<()> {
@@ -304,6 +323,9 @@ impl RoutineOptions {
         }
         if let Some(d) = &self.delivery {
             delivery_ok(d)?;
+        }
+        if let Some(p) = &self.phone {
+            phone_ok(p)?;
         }
         if let Some(w) = &mut self.watch {
             crate::watch::valid(w)?;
@@ -371,6 +393,10 @@ impl Db {
         )?;
         r.id = tx.last_insert_rowid();
         fresh_id(&tx, r.id)?;
+        if let Some(p) = options.phone.filter(|p| !p.is_empty()) {
+            tx.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?1, ?2)", params![phone_key(r.id), p])?;
+            r.phone = p;
+        }
         tx.commit()?;
         Ok(r)
     }
@@ -386,7 +412,8 @@ impl Db {
         let mut st = c.prepare(&format!("SELECT id, chat_id, cron, prompt, next_fire, bot_id, quiet, paused, delivery, tainted, once, watch, retries, urgent, ends, followup,
                 goal_id IS NOT NULL AND goal_id NOT IN (SELECT id FROM goals WHERE status IN ('active','blocked','review')), goal_id IS NOT NULL, only_when,
                 coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'routine-fails:' || routines.id), 0),
-                EXISTS (SELECT 1 FROM settings WHERE key = 'hold:failing:' || routines.id) FROM routines WHERE {sql} ORDER BY id"))?;
+                EXISTS (SELECT 1 FROM settings WHERE key = 'hold:failing:' || routines.id),
+                coalesce((SELECT value FROM settings WHERE key = 'push_routine:' || routines.id), '') FROM routines WHERE {sql} ORDER BY id"))?;
         let v = st
             .query_map(p, |r| {
                 Ok(Routine {
@@ -411,6 +438,7 @@ impl Db {
                     only_when: r.get(18)?,
                     fails: r.get(19)?,
                     failing: r.get(20)?,
+                    phone: r.get(21)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -552,6 +580,11 @@ impl Db {
              watch_noise=CASE WHEN watch != ?10 THEN '' ELSE watch_noise END WHERE id=?1 AND chat_id=?2",
             params![id, chat, cron, prompt.trim(), quiet, paused, next, ends, options.delivery, options.watch, options.urgent, options.only_when],
         )? > 0;
+        match options.phone.as_deref().filter(|_| done) {
+            Some("") => { tx.execute("DELETE FROM settings WHERE key=?1", [phone_key(id)])?; }
+            Some(p) => { tx.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?1, ?2)", params![phone_key(id), p])?; }
+            None => {}
+        }
         if done && !same {
             tx.execute("DELETE FROM routine_events WHERE routine_id=?1", [id])?;
             tx.execute("UPDATE routines SET retries=0 WHERE id=?1", [id])?;
@@ -661,6 +694,13 @@ impl Db {
         Ok(())
     }
 
+    /// Every routine set to "always" or "never" on your phone (`Routine::phone`).
+    pub fn routine_phones(&self) -> Result<Vec<(i64, String)>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT CAST(substr(key, 14) AS INTEGER), value FROM settings WHERE key LIKE 'push_routine:%'")?;
+        Ok(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?)
+    }
+
     /// The person's "come through right away if …" ("" = never): one line, no angle brackets (it goes into the prompt).
     pub fn routine_set_urgent(&self, chat: i64, id: i64, rule: &str) -> Result<bool> {
         let rule = alert_rule(rule, false)?;
@@ -763,7 +803,7 @@ impl Db {
             c.execute("DELETE FROM routine_events WHERE routine_id=?1", [r.id])?;
             c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)", [format!("webhook:{}", r.id), crate::tools::routine_private_key(r.id), crate::tools::drift_key(r.id), slot_key(r.id)])?;
             c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [routine_cap_key(r.id), format!("cap_waived:own:{}", r.id), format!("cap_waived:routine:{}", r.id)])?;
-            c.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [fails_key(r.id), failing_key(r.id)])?;
+            c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [fails_key(r.id), failing_key(r.id), phone_key(r.id)])?;
         } else {
             c.execute("UPDATE routines SET retries=0 WHERE id=?1", [r.id])?;
             c.execute("DELETE FROM settings WHERE key=?1", [slot_key(r.id)])?;
@@ -1170,7 +1210,7 @@ impl Db {
                 crate::tools::routine_private_key(id), crate::tools::drift_key(id), running_key(id), slot_key(id),
             ])?;
             tx.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [routine_cap_key(id), format!("cap_waived:own:{}", id), format!("cap_waived:routine:{id}")])?;
-            tx.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [fails_key(id), failing_key(id)])?;
+            tx.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [fails_key(id), failing_key(id), phone_key(id)])?;
             tx.execute("DELETE FROM routine_events WHERE routine_id=?1", [id])?;
         }
         tx.commit()?;
@@ -1450,5 +1490,31 @@ mod tests {
         assert_eq!(db.routine_missed(&o, now(), ASLEEP).unwrap(), None, "paused, not missed");
         assert!(db.due(1, now()).unwrap().iter().any(|x| x.id == once.id));
         assert!(db.routine(every.id).unwrap().unwrap().next_fire > now(), "a repeating one moves on to its next time");
+    }
+
+    #[tokio::test]
+    async fn the_phone_setting_is_the_persons_and_goes_with_the_routine() {
+        let db = open("phone");
+        let opts = |p: &str| RoutineOptions { phone: Some(p.into()), ..Default::default() };
+        let r = db.routine_add(1, 0, "0 9 * * *", "weather", false, None, false, opts("always")).unwrap();
+        assert_eq!(db.routine(r.id).unwrap().unwrap().phone, "always");
+        assert!(db.routine_add(1, 0, "0 9 * * *", "x", false, None, false, opts("loud")).is_err());
+        // An edit without it keeps it; "" is back to the phone's own settings.
+        assert!(db.routine_edit(0, r.id, "0 9 * * *", "weather", false, false, RoutineOptions::default()).unwrap());
+        assert_eq!(db.routine(r.id).unwrap().unwrap().phone, "always");
+        assert!(db.routine_edit(0, r.id, "0 9 * * *", "weather", false, false, opts("never")).unwrap());
+        assert_eq!(db.setting(&phone_key(r.id)).unwrap().as_deref(), Some("never"));
+        assert!(db.routine_edit(0, r.id, "0 9 * * *", "weather", false, false, opts("")).unwrap());
+        assert_eq!(db.setting(&phone_key(r.id)).unwrap(), None);
+        // A bot's routine tools can't set it, whatever they pass.
+        let ctx = crate::tools::ToolCtx::new(db.clone(), 1, 0);
+        crate::tools::call(&ctx, "routine_update", &serde_json::json!({"id": r.id, "prompt": "weather", "phone": "always"})).await.unwrap();
+        crate::tools::call(&ctx, "routine_create", &serde_json::json!({"cron": "0 7 * * *", "prompt": "news", "phone": "always"})).await.unwrap();
+        assert_eq!(db.routines(0).unwrap().len(), 2);
+        assert!(db.routines(0).unwrap().iter().all(|x| x.phone.is_empty()));
+        // Deleted with the routine.
+        assert!(db.routine_edit(0, r.id, "0 9 * * *", "weather", false, false, opts("never")).unwrap());
+        assert!(db.routine_delete(0, r.id).unwrap());
+        assert_eq!(db.setting(&phone_key(r.id)).unwrap(), None);
     }
 }

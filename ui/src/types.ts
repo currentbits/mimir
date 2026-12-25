@@ -23,7 +23,7 @@ export type Kind = 'convention' | 'knowledge' | 'task'
 
 export type Delivery = 'now' | 'digest' | 'log' | 'card'
 
-export type Routine = { id: number; bot_id: number; quiet: boolean; paused: boolean; chat_id: number; cron: string; prompt: string; next_fire: number; delivery: Delivery; once?: boolean; watch?: string; urgent?: string; ends?: number; followup?: boolean; goal_held?: boolean; for_goal?: boolean; only_when?: string; fails?: number; failing?: boolean }
+export type Routine = { id: number; bot_id: number; quiet: boolean; paused: boolean; chat_id: number; cron: string; prompt: string; next_fire: number; delivery: Delivery; once?: boolean; watch?: string; urgent?: string; ends?: number; followup?: boolean; goal_held?: boolean; for_goal?: boolean; only_when?: string; fails?: number; failing?: boolean; phone?: string }
 
 export type Tab = 'chat' | 'memory' | 'skills' | 'routines' | 'activity'
 

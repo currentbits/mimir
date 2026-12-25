@@ -3175,6 +3175,7 @@ dependencies = [
  "mimir-core",
  "reqwest",
  "ring",
+ "rusqlite",
  "serde_json",
  "tokio",
  "tower-http 0.7.1",

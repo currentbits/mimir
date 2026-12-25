@@ -2268,7 +2268,7 @@ mod tests {
         let end = now() + 3 * 86400;
         let opts = || RoutineOptions {
             ends: Some(end), delivery: Some("digest".into()), watch: Some(" mail ".into()),
-            urgent: Some("Sam  replies".into()), only_when: Some("price <= $80".into()),
+            urgent: Some("Sam  replies".into()), only_when: Some("price <= $80".into()), ..Default::default()
         };
         let add = |o| d.routine_add(1, 0, cron, "check", true, None, false, o);
         assert!(add(RoutineOptions { watch: Some("oops".into()), ..opts() }).is_err());
