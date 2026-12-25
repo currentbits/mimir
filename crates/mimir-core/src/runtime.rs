@@ -1295,11 +1295,14 @@ impl Core {
             Command::Undo(n) => chan.send(ext, &crate::tidy::undo_learned(&self.db, chat, n)?).await,
             Command::Stop(_) => unreachable!("handled above"),
             // Before steering: it gives the reply being written here more time, never reaches it as words. Like Wait on
-            // the notice, only for the person who paired the chat; with nothing being written, it says so.
+            // the notice, only for the person who paired the chat, and not someone you share the bot with (`may_wait`);
+            // with nothing being written, it says so.
             Command::Wait => {
                 let reply = TURNS.lock().unwrap().get(&(self.bot, chat)).filter(|h| !h.is_finished()).and_then(|h| crate::live::reply_of(h.id()));
                 let said = if self.db.chat_owner(chat)? != from.id {
                     tr("Only the person who paired me here can answer this.").to_string()
+                } else if !self.may_wait(chat) {
+                    self.no_wait()
                 } else {
                     reply.map_or_else(|| tr("Nothing to wait for: I'm not writing anything right now.").to_string(), |r| Self::wait_said(&r).0)
                 };
@@ -1487,12 +1490,14 @@ impl Core {
             let (mut id, mut posted, mut rows, mut edited, mut waits, mut warned) = (None::<String>, false, vec![], 0i64, 0u32, 0i64);
             // What it says, and whether it says a Wait took (until the limit comes up again).
             let (mut said, mut acked) = (String::new(), false);
+            let may_wait = self.may_wait(chat);
             loop {
                 let end = tokio::select! {
                     e = &mut ended => Some(e),
                     _ = tokio::time::sleep(tick) => None,
                 };
-                let c = watch.clock();
+                let mut c = watch.clock();
+                c.can_wait &= may_wait;
                 let now = crate::live::now_ms() / 1000;
                 let took = crate::db::minutes((now - c.started_at).max(0) as u64);
                 if let Some(end) = end {
@@ -1528,7 +1533,7 @@ impl Core {
                 } else if waited || acked {
                     text = format!("{text}\n{}", more_minutes(((c.stops_at - now).max(0) as u64).div_ceil(60)));
                 } else if !chan.buttons() {
-                    text = format!("{text}\n{}", tr("Send /stop to stop, or /wait to give it more time."));
+                    text = format!("{text}\n{}", if c.can_wait { tr("Send /stop to stop, or /wait to give it more time.") } else { tr("Send /stop to stop.") });
                 }
                 if warn {
                     warned = c.stops_at;
@@ -1618,6 +1623,16 @@ impl Core {
     }
 
     /// Wait for a reply: what it's told back (`ReplyWatch::wait`), and whether it got more time.
+    /// Whether Wait is offered in this chat: not to someone you share the bot with, whose replies are on your account and
+    /// keep the usual limit. You can still give such a reply more time in the app.
+    fn may_wait(&self, chat: i64) -> bool {
+        !self.db.chat_guest(chat)
+    }
+
+    fn no_wait(&self) -> String {
+        trf("I can't take longer than {time}.", &[("time", &crate::db::minutes(crate::live::Limits::of(&self.db).turn))])
+    }
+
     fn wait_said(reply: &crate::live::ReplyWatch) -> (String, bool) {
         let c = reply.clock();
         if !c.can_wait {
@@ -1646,6 +1661,7 @@ impl Core {
                 }
                 (tr("Stopping…").into(), false)
             }
+            Some(_) if !self.may_wait(chat) => (self.no_wait(), true),
             Some((reply, _)) => {
                 let (said, more) = Self::wait_said(&reply);
                 (said, !more || !edits)
@@ -4607,6 +4623,48 @@ pub(crate) mod tests {
         assert_eq!(tap_as_owner(&core, &wa, "31600", &rows[0][0].1).await.as_deref(), Some("Already done."), "once it has acted, once");
     }
 
+    /// Someone you share the bot with can stop their reply, but not make it run longer on your account.
+    #[tokio::test]
+    async fn a_guest_cant_buy_their_reply_more_time() {
+        let (db, core, _, t) = taps_core(7304, 957_000);
+        let tg = Chan::Telegram(Tg::at("http://127.0.0.1:9", "t").unwrap());
+        db.chat_set_guest(t, true).unwrap();
+        let (run, watch) = long_reply(&db, 7304, t, r#"{"turn":20,"more":5,"most":30,"tick_ms":100}"#).await;
+        let before = watch.clock().stops_at;
+        let shown = tap_rows(&db, 7304, t, TapFor::Long { run, wait: true });
+        assert_eq!(tap_as_owner(&core, &tg, "4301", &shown[0][1].1).await.as_deref(), Some("I can't take longer than 20 s."));
+        assert_eq!((watch.clock().stops_at, watch.clock().waits), (before, 0));
+        assert_eq!(tap_as_owner(&core, &tg, "4301", &shown[0][0].1).await.as_deref(), Some("Stopping…"));
+        assert!(watch.ended().await.stopped);
+    }
+
+    /// A model that thinks for a while before its first word isn't stuck: its service may send nothing until then. Once
+    /// it has started writing, silence is silence.
+    #[tokio::test]
+    async fn thinking_before_the_first_word_isnt_nothing_happening() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut s, _) = l.accept().await.unwrap();
+            let _ = s.read(&mut vec![0u8; 65536]).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n").await.unwrap();
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            s.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"Thought it over\"}}]}\n\n").await.unwrap();
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        let (db, _, _, t) = taps_core(7305, 958_000);
+        db.set_setting(crate::live::TEST_LIMITS, r#"{"turn":30,"tick_ms":100}"#).unwrap();
+        db.set_setting("stall_secs", "1").unwrap();
+        let provider = core_on(&db, &base).provider;
+        let ctx = ToolCtx::new(db.clone(), 7305, t);
+        let started = std::time::Instant::now();
+        let (_task, watch) = crate::live::spawn_reply(async move { turn(&provider, &ctx, Trigger::Message("hard one")).await });
+        crate::live::guard(db.clone(), 7305, t, &watch);
+        assert_eq!(watch.ended().await.why, Some(crate::live::Cut::Idle(1)));
+        assert!(started.elapsed() >= Duration::from_secs(4), "only once it had started writing: {:?}", started.elapsed());
+    }
+
     /// At the longest a reply may take: no Wait on its buttons, and a Wait already shown says so and leaves Stop working.
     /// What it's doing shows in English only: those words aren't translated.
     #[tokio::test]
@@ -4618,6 +4676,7 @@ pub(crate) mod tests {
         crate::live::set_step(7303, t, None);
         let (run, watch) = long_reply(&db, 7303, t, r#"{"turn":30,"more":5,"most":30,"tick_ms":100}"#).await;
         assert!(!watch.clock().can_wait);
+        assert!(core.may_wait(t));
         assert_eq!(labels_of(&tap_rows(&db, 7303, t, TapFor::Long { run, wait: watch.clock().can_wait })), ["Stop"]);
         let shown = tap_rows(&db, 7303, t, TapFor::Long { run, wait: true });
         assert_eq!(tap_as_owner(&core, &tg, "4301", &shown[0][1].1).await.as_deref(), Some("I can't take longer than 30 s."));

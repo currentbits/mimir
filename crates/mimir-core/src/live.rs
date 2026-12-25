@@ -175,6 +175,10 @@ struct Marks {
     run: Option<i64>,
 }
 
+/// Between two looks at a reply's clock (a second apart: `in_time`, `guard`), a gap this long means the computer slept or
+/// its clock was set, not that the reply took that long.
+const ASLEEP_MS: i64 = 30_000;
+
 /// A reply's clock (unix ms), from `spawn_reply` to its end.
 #[derive(Debug, Clone, Copy, Default)]
 struct Clock {
@@ -194,6 +198,31 @@ struct Clock {
     tool: Option<i64>,
     /// Waiting on something that gives no signs while it works (an answer that isn't streamed): never idle then.
     blind: bool,
+    /// When the clock was last looked at.
+    seen: i64,
+}
+
+impl Clock {
+    /// The time now, for every use of this clock. Time the computer slept (a closed laptop) or its clock jumped is
+    /// passed over, by moving the whole clock along: it counts neither towards the time limit nor as nothing happening.
+    fn now(&mut self) -> i64 {
+        self.look(now_ms())
+    }
+
+    fn look(&mut self, now: i64) -> i64 {
+        let gap = now - self.seen;
+        if self.seen > 0 && !(-ASLEEP_MS..=ASLEEP_MS).contains(&gap) {
+            for t in [&mut self.started, &mut self.deadline, &mut self.notice, &mut self.life] {
+                *t += gap;
+            }
+            if self.held > 0 {
+                self.held += gap;
+            }
+            self.tool = self.tool.map(|t| t + gap);
+        }
+        self.seen = now;
+        now
+    }
 }
 
 /// Why Mimir cut a reply off, rather than the person.
@@ -293,7 +322,8 @@ impl ReplyWatch {
 
     /// Where its clock is (unix seconds).
     pub fn clock(&self) -> ReplyClock {
-        let m = self.0.marks();
+        let mut m = self.0.marks();
+        m.clock.now();
         let c = &m.clock;
         let most = c.started + c.limits.most as i64 * 1000;
         ReplyClock {
@@ -316,8 +346,8 @@ impl ReplyWatch {
         if m.ended || m.claimed.is_some() {
             return None;
         }
-        let now = now_ms();
         let c = &mut m.clock;
+        let now = c.now();
         let until = (now + c.limits.more as i64 * 1000).min(c.started + c.limits.most as i64 * 1000);
         c.deadline = c.deadline.max(until);
         c.held = c.held.max(until);
@@ -416,7 +446,7 @@ pub fn spawn_reply<T: Send + 'static>(fut: impl std::future::Future<Output = T> 
     let (tx, rx) = tokio::sync::watch::channel(());
     let now = now_ms();
     let limits = Limits::default();
-    let clock = Clock { started: now, limits, deadline: now + limits.turn as i64 * 1000, notice: now + limits.notice_max as i64 * 1000, life: now, ..Default::default() };
+    let clock = Clock { started: now, limits, deadline: now + limits.turn as i64 * 1000, notice: now + limits.notice_max as i64 * 1000, life: now, seen: now, ..Default::default() };
     let state = Arc::new(ReplyState { marks: Mutex::new(Marks { clock, ..Default::default() }), ended: rx, abort: Default::default() });
     let tracked = Tracked { fut: Box::pin(fut), end: End { state: state.clone(), _tx: tx } };
     let task = tokio::spawn(REPLY.scope(state.clone(), tracked));
@@ -490,14 +520,14 @@ fn this_reply(f: impl FnOnce(&mut Clock)) {
 /// Something happened in the reply running in this task: text or thinking streamed in, a step, a line from the AI's
 /// program. Outside a reply's task, nothing.
 pub fn stirred() {
-    this_reply(|c| c.life = now_ms());
+    this_reply(|c| c.life = c.now());
 }
 
 /// A tool starts (true) or is done (false) in the reply running in this task. While one runs within its own time limit
 /// the reply isn't taken for stuck: it may be waiting on a page, a command or your OK.
 pub fn tool(running: bool) {
     this_reply(|c| {
-        c.life = now_ms();
+        c.life = c.now();
         c.tool = running.then_some(c.life);
     });
 }
@@ -506,7 +536,7 @@ pub fn tool(running: bool) {
 /// streamed), or no longer does: nothing happening can't be told from working then, so it isn't stopped for it.
 pub fn blind(on: bool) {
     this_reply(|c| {
-        c.life = now_ms();
+        c.life = c.now();
         c.blind = on;
     });
 }
@@ -526,8 +556,12 @@ where
         let Some(r) = reply else { return tokio::time::timeout(turn, fut).await.ok() };
         tokio::pin!(fut);
         loop {
-            let c = r.marks().clock;
-            let left = c.deadline - now_ms();
+            let (c, now) = {
+                let mut m = r.marks();
+                let now = m.clock.now();
+                (m.clock, now)
+            };
+            let left = c.deadline - now;
             if left <= 0 {
                 r.claim(Some(Cut::Limit(((c.deadline - c.started) / 1000) as u64)));
                 // Cut off: its task goes at this await.
@@ -540,6 +574,9 @@ where
         }
     })
 }
+
+/// How long before a reply's limit it's looked at whether it waits for your OK (`verdict`).
+const ASK_LEAD_MS: i64 = 5_000;
 
 /// Seconds of nothing happening after which a reply is stopped (setting `stall_secs`; 0 = never).
 pub const STALL_SECS: u64 = 300;
@@ -573,7 +610,7 @@ pub fn guard(db: crate::db::Db, bot: i64, chat: i64, watch: &ReplyWatch) {
                 r = ended.changed() => if r.is_err() { return },
                 _ = tokio::time::sleep(std::time::Duration::from_millis(limits.tick_ms.max(50))) => {}
             }
-            let now = now_ms();
+            let now = state.marks().clock.now();
             if now - beat >= 30_000 {
                 beat = now;
                 if let Err(e) = db.set_setting(ALIVE_AT, &(now / 1000).to_string()) {
@@ -587,8 +624,8 @@ pub fn guard(db: crate::db::Db, bot: i64, chat: i64, watch: &ReplyWatch) {
     });
 }
 
-/// Whether to cut a reply off now, and why: its time limit, or nothing happening for `stall_secs`. Never while it waits
-/// for your OK, a tool runs within its own time limit, a helper bot works on its part, the AI gives no signs while it
+/// Whether to cut a reply off now, and why: its time limit (later while it waits for your OK), or nothing happening for
+/// `stall_secs`. The latter never while it waits for your OK, a tool runs within its own time limit, a helper bot works on its part, the AI gives no signs while it
 /// works, or a Wait holds.
 fn verdict(db: &crate::db::Db, bot: i64, chat: i64, state: &ReplyState, now: i64) -> Option<Cut> {
     let (c, run) = {
@@ -598,6 +635,18 @@ fn verdict(db: &crate::db::Db, bot: i64, chat: i64, state: &ReplyState, now: i64
         }
         (m.clock, m.run)
     };
+    // Coming up to its limit while it waits for your OK: it gets until that runs out, and a minute to finish (never past
+    // the longest a reply may take). Else the OK you give on time, from your phone say, would come too late.
+    if now + ASK_LEAD_MS >= c.deadline
+        && let Some(until) = db.run_asks_until(run, bot, chat).ok().flatten()
+    {
+        let mut m = state.marks();
+        let c = &mut m.clock;
+        c.deadline = c.deadline.max((until * 1000 + 60_000).min(c.started + c.limits.most as i64 * 1000));
+        if now < c.deadline {
+            return None;
+        }
+    }
     if now >= c.deadline {
         return Some(Cut::Limit(((c.deadline - c.started) / 1000) as u64));
     }
@@ -887,6 +936,53 @@ mod tests {
         // Outside a reply's task (guest mode), the same.
         assert_eq!(in_time(&db, true, async { 5 }).await, Some(5));
         assert_eq!(in_time(&db, true, tokio::time::sleep(std::time::Duration::from_secs(8))).await, None);
+    }
+
+    /// A closed laptop, or a clock set forward or back: the whole clock moves along, so none of it counts as the reply's time.
+    #[test]
+    fn time_asleep_doesnt_count() {
+        use super::*;
+        let mut c = Clock { started: 100_000, deadline: 700_000, notice: 400_000, life: 460_000, tool: Some(450_000), seen: 460_000, ..Default::default() };
+        assert_eq!(c.look(461_000), 461_000);
+        assert_eq!((c.started, c.deadline, c.life), (100_000, 700_000, 460_000), "a second is a second");
+        c.look(461_000 + 3_600_000);
+        assert_eq!((c.started, c.deadline, c.notice, c.life, c.tool), (3_700_000, 4_300_000, 4_000_000, 4_060_000, Some(4_050_000)));
+        assert_eq!(c.held, 0, "no Wait, still none");
+        c.look(461_000);
+        assert_eq!((c.started, c.deadline), (100_000, 700_000), "and back");
+    }
+
+    /// It waits for your OK when its time is up: it gets until the ask runs out, and a minute; answered, the minute to
+    /// finish. Never past the longest a reply may take.
+    #[tokio::test]
+    async fn an_ask_waiting_at_the_limit_is_not_cut_off() {
+        use super::*;
+        let db = db(r#"{"turn":2,"more":3,"most":600,"tick_ms":50}"#);
+        let start = |bot: i64, asks: bool, d: crate::db::Db| {
+            let (t, w) = spawn_reply(async move {
+                let run = d.run_start(bot, 1, "message", None, "test").unwrap();
+                let _r = run_begin(run, true);
+                if asks {
+                    d.approval_for_run(bot, 1, "calendar_create", "Add it", 120, "rule", None, Some(run)).unwrap();
+                }
+                in_time(&d, true, std::future::pending::<()>()).await
+            });
+            guard(db.clone(), bot, 1, &w);
+            (t, w)
+        };
+        let (asks, plain) = (start(92, true, db.clone()), start(93, false, db.clone()));
+        tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
+        assert_eq!(gone(&plain.1), Some(Some(Cut::Limit(2))));
+        assert_eq!(gone(&asks.1), None, "an OK given now still counts");
+        let c = asks.1.clock();
+        assert!((178..=182).contains(&(c.stops_at - c.started_at)), "{c:?}");
+        asks.0.abort();
+
+        let capped = tests::db(r#"{"turn":2,"more":3,"most":3,"tick_ms":50}"#);
+        let (t, w) = start(94, true, capped.clone());
+        guard(capped, 94, 1, &w);
+        assert_eq!(w.ended().await.why, Some(Cut::Limit(3)), "never past the longest");
+        assert!(t.await.unwrap_err().is_cancelled());
     }
 
     #[tokio::test]

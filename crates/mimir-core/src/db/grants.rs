@@ -81,6 +81,11 @@ impl Db {
         Ok(self.c().execute("UPDATE grants SET revoked = 1 WHERE bot_id=?1 AND revoked = 0", [bot])?)
     }
 
+    /// Ends every grant for a tool.
+    pub fn grants_revoke_tool(&self, tool: &str) -> Result<usize> {
+        Ok(self.c().execute("UPDATE grants SET revoked = 1 WHERE tool=?1 AND revoked = 0", [tool])?)
+    }
+
     /// Grants for Settings: every live one, then those that ended in the last week (newest first).
     pub fn grants(&self) -> Result<Vec<Grant>> {
         let t = now();

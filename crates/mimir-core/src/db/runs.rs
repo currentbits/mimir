@@ -272,6 +272,9 @@ pub fn cut_error(why: crate::live::Cut) -> String {
     }
 }
 
+/// A run (?1) and the helper runs under it, in SQL.
+const RUN_TREE: &str = "WITH RECURSIVE tree(id) AS (SELECT ?1 UNION SELECT r.id FROM runs r JOIN tree ON r.parent_run = tree.id)";
+
 /// Whether a run's `error` is one of those (`cut_error`), in SQL.
 pub(super) const CUT_BY_MIMIR: &str = "(error LIKE 'Stopped: nothing happened for %' OR error LIKE 'Stopped at the time limit (%')";
 
@@ -441,24 +444,33 @@ impl Db {
     /// may run in another process, and what waits for your OK. `run` None (incognito): only asks with no run noted.
     pub fn run_life(&self, run: Option<i64>, bot: i64, chat: i64) -> Result<Life> {
         let c = self.c();
-        let tree = "WITH RECURSIVE tree(id) AS (SELECT ?1 UNION SELECT r.id FROM runs r JOIN tree ON r.parent_run = tree.id)";
+        let tree = RUN_TREE;
         let run = run.unwrap_or(-1);
         let last: Option<i64> = c.query_row(
             &format!("{tree} SELECT max(t) FROM (SELECT max(ts) t FROM tool_calls WHERE run_id IN tree UNION ALL SELECT max(started_at) FROM runs WHERE id IN tree AND id != ?1)"),
             [run],
             |r| r.get(0),
         )?;
-        let waiting = c.query_row(
-            &format!(
-                "{tree} SELECT EXISTS(SELECT 1 FROM approvals WHERE status='pending' AND parked_args IS NULL AND kind != 'signing' AND expires_at > ?4
-                   AND (run_id IN tree OR (run_id IS NULL AND bot_id=?2 AND chat_id=?3)))"
-            ),
-            params![run, bot, chat, now()],
-            |r| r.get(0),
-        )?;
+        let waiting = Self::asks_until(&c, run, bot, chat)?.is_some();
         let mut st = c.prepare(&format!("{tree} SELECT id FROM runs WHERE id IN tree AND id != ?1 AND status='running'"))?;
         let helpers = st.query_map([run], |r| r.get(0))?.collect::<Result<_, _>>()?;
         Ok(Life { last, waiting, helpers })
+    }
+
+    /// When what a reply (or a helper in it) waits for your OK on runs out; None when it waits for none.
+    pub fn run_asks_until(&self, run: Option<i64>, bot: i64, chat: i64) -> Result<Option<i64>> {
+        Self::asks_until(&self.c(), run.unwrap_or(-1), bot, chat)
+    }
+
+    fn asks_until(c: &Connection, run: i64, bot: i64, chat: i64) -> Result<Option<i64>> {
+        Ok(c.query_row(
+            &format!(
+                "{RUN_TREE} SELECT max(expires_at) FROM approvals WHERE status='pending' AND parked_args IS NULL AND kind != 'signing' AND expires_at > ?4
+                   AND (run_id IN tree OR (run_id IS NULL AND bot_id=?2 AND chat_id=?3))"
+            ),
+            params![run, bot, chat, now()],
+            |r| r.get(0),
+        )?)
     }
 
     /// What started a run: message, routine, rehearsal, delegated…

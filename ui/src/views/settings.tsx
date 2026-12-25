@@ -536,7 +536,7 @@ function LimitsSettings() {
           onBlur={e => invoke<number>('fresh_after_hours', { hours: Math.max(0, Math.round(Number(e.target.value) || 0)) }).then(setFresh, er => setMsg(String(er)))} /><span className="hint">hours</span></>}
       </Row>
       <Row icon={<Icon name="clock" size={15} />} title="Stop a reply when nothing happens for"
-        desc="A reply that shows no sign of work this long (no text, no step, no tool) is stopped, keeping what it wrote. Never while it waits for your OK or a tool is still within its own time. Wait on a long reply holds it off.">
+        desc="A reply that shows no sign of work this long (no text, no step, no tool) is stopped, keeping what it wrote. Never while it waits for your OK, is thinking, or a tool is still working. Wait on a long reply holds it off.">
         {stall !== null && <select className="select" style={{ width: 'auto' }} aria-label="Stop a reply when nothing happens for" value={stall}
           onChange={e => invoke<number>('stall_secs', { secs: Number(e.target.value) }).then(setStall, er => setMsg(String(er)))}>
           {[...new Set([0, 300, 600, 900, 1800, stall])].sort((a, b) => a - b).map(v => <option key={v} value={v}>{v === 0 ? 'Off' : v < 60 ? `${v} s` : `${Math.round(v / 60)} min`}</option>)}

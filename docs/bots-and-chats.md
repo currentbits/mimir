@@ -135,10 +135,12 @@ does the same with the bot's own file: an export, then an import on this compute
   **Stop** cuts a reply off; what was written so far stays, marked *Stopped*. A reply that runs long (twice the bot's
   usual time, at least 2 and at most 5 minutes) gets a slim line above the message box: "Still working, 6 min" and what
   it's doing, with **Stop** and **Wait**. A reply has 10 minutes; each **Wait** gives it 10 more from when you press it,
-  up to an hour in all, and the line says when it will stop if you don't. At its limit it stops and says so, keeping
+  up to an hour in all, and the line says when it will stop if you don't. If it's waiting for your OK then, it gets
+  until that request runs out, and a minute to finish. Time your computer sleeps doesn't count. At its limit it stops and says so, keeping
   what it wrote and listing what it had already done. It's also stopped when nothing at all happens for 5 minutes (no
   text, no step, no tool; change or turn this off under **Settings → Limits**, "Stop a reply when nothing happens
-  for"), but never while it waits for your OK or a tool is still within its own time, and a Wait holds that off too.
+  for"), but never while it waits for your OK, a tool is still within its own time, or the AI may just be thinking (it
+  hasn't started its answer, or it's the Codex app, which says nothing until it's done), and a Wait holds that off too.
   Routines and other runs nobody watches keep 10 minutes. If Mimir itself stops mid-reply (a crash, a quit, an update,
   a flat battery), your message stays in the chat with a note that the reply was cut off, about when, and that some
   steps may already have happened, naming any it had done (an email sent, an event added). It isn't run again on its
@@ -268,7 +270,8 @@ A reply that runs long says so once in the chat: "Still working, 6 min" and what
 buttons for the person who paired the chat (Telegram, Slack, Discord, WhatsApp). After Wait the same message says "OK,
 up to 10 more minutes" with fresh buttons where the app can edit it (on WhatsApp the same buttons keep working), and at
 the end it becomes "Done after 7 min". Wait goes once the reply has had an hour. On Signal and iMessage it says to send
-`/stop` or `/wait` instead. Nothing more is sent until the time limit comes up (not in quiet hours). It shows only what
+`/stop` or `/wait` instead. Someone you share a bot with only gets **Stop**: their replies are on your account, so
+they keep to the 10 minutes. Nothing more is sent until the time limit comes up (not in quiet hours). It shows only what
 the bot is doing, and only when Mimir speaks English (Settings → Language), never what a tool was given or found.
 
 Chat commands: `/tasks` (tasks added in your private chat), `/memory`, `/why` (what the last reply used: memories, skills, pages), `/routines`, `/new`, `/branch`, `/stop` (a bare "stop" works too while it's writing), `/wait` (more time for the reply it's writing; a bare "wait" is words for the bot, so "wait, Friday" changes the reply), `/undo <n>`

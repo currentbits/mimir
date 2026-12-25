@@ -156,7 +156,8 @@ ticked.
   a "Google hasn't verified this app" warning when you sign in: it's your own app, so choose **Advanced → Go to …**.
   Your app doesn't need Google's verification for your own use.
 
-Each event asks you first (unless you press **Always** on one), on a card that names the calendar and the account:
+Each event asks you first (unless you press **Always** on one, which counts for that calendar only: once events go to
+another one, it asks again), on a card that names the calendar and the account:
 "Add to Google Calendar (you@gmail.com): Tue 13 Oct 2026 15:00–16:00, "Dentist" at Tandarts Zuid". Once added, the
 bot gives you the event's link, to open, change or delete it yourself.
 

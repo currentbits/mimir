@@ -961,7 +961,8 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
               <div className="msg-bot msg-in" style={{ '--pig': pigment(them.id), animationDelay: '120ms' } as React.CSSProperties}>
                 <Avatar id={them.id} name={them.name} size={28} alive mood={moodOf(step, draft)} />
                 <div className="msg-main"><div className="msg-head"><b>{them.name}</b>{draft && <time>writing…</time>}
-                  {now - started >= 5 && <time className="elapsed">{now - started >= 60 ? `${Math.floor((now - started) / 60)}m ${(now - started) % 60}s` : `${now - started}s`}</time>}</div>
+                  {/* The long-reply line above the box says it from then on. */}
+                  {!long && now - started >= 5 && <time className="elapsed">{now - started >= 60 ? `${Math.floor((now - started) / 60)}m ${(now - started) % 60}s` : `${now - started}s`}</time>}</div>
                   {checklist.length > 0 && (
                     <ol className="steps checklist" aria-label={`Checklist: ${checklist.filter(c => c.done).length} of ${checklist.length} done`}>
                       {checklist.map((c, i) => <li key={i} className={c.done ? 'ok' : 'open'}>{c.done ? <Icon name="check" size={11} /> : <span className="box" />}{c.step}</li>)}

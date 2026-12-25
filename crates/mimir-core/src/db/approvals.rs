@@ -145,7 +145,7 @@ pub fn plain_line(s: &str) -> bool {
 pub const LOCK_SCREEN_TOOLS: [&str; 1] = ["calendar_create"];
 
 /// The longest request a lock screen shows whole.
-pub const LOCK_SCREEN_CHARS: usize = 120;
+pub const LOCK_SCREEN_CHARS: usize = 160;
 
 /// When a Mimir window in this process last told the server it was in front and used in the last 2 minutes (its inbox
 /// poll), per open database. Kept in memory: it only matters while both run.

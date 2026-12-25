@@ -1289,7 +1289,10 @@ async fn codex(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str,
         let mut e = String::new();
         let _ = tokio::io::AsyncReadExt::read_to_string(&mut stderr, &mut e).await;
     };
+    // Codex says nothing while it thinks or writes, however long that takes: only the time limit can stop it.
+    crate::live::blind(true);
     let (stdout, ()) = crate::live::in_time(&ctx.db, ctx.stream, async { tokio::join!(read, drain) }).await.context("codex timed out")?;
+    crate::live::blind(false);
     child.wait().await?;
     parse_codex_jsonl(&stdout?)
 }
@@ -1430,14 +1433,13 @@ async fn openai(ctx: &ToolCtx, base: &str, key: &Key, model: &str, system: &str,
         if !bearer.is_empty() {
             req = req.bearer_auth(bearer);
         }
-        // Until its answer starts streaming, the service gives no signs it's at work.
+        // Until its answer starts, the service may give no signs it's at work (a model that thinks first).
         crate::live::blind(true);
         let mut resp = req.send().await?;
         let status = resp.status();
         let sse = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("event-stream"));
         let v: Value = if sse && status.is_success() {
             // Streamed: fold SSE chunks into the same shape as a non-streamed response.
-            crate::live::blind(false);
             crate::live::reset(ctx.bot_id, ctx.chat_id);
             let mut acc = Acc::default();
             // Bytes until a whole line is in: a character split across two network chunks stays whole.
@@ -1459,7 +1461,11 @@ async fn openai(ctx: &ToolCtx, base: &str, key: &Key, model: &str, system: &str,
                         crate::live::push(ctx.bot_id, ctx.chat_id, &delta);
                     }
                 }
+                if !acc.content.is_empty() || !acc.calls.is_empty() {
+                    crate::live::blind(false);
+                }
             }
+            crate::live::blind(false);
             acc.into_response()
         } else {
             let v: Value = resp.json().await.context("provider returned non-JSON")?;

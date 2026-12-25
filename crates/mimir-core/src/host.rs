@@ -2290,6 +2290,10 @@ impl Host {
                 if !["always", "allow", "ask", "deny", "default"].contains(&action.as_str()) || !tools::all_specs(&self.db).iter().any(|(n, ..)| *n == tool) {
                     bail!("invalid rule {tool}={action}");
                 }
+                // The calendar events go to now is the one this is about.
+                if tool == "calendar_create" {
+                    tools::allowed_for_this_calendar(&self.db)?;
+                }
                 // Picking the built-in default stores no override, so future default changes apply.
                 let action = if action == tools::default_for(&self.db, &tool) { "default".into() } else { action };
                 ok(self.db.set_rule(&tool, &action)?)

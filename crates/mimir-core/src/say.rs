@@ -152,6 +152,7 @@ static NL: &[(&str, &str)] = &[
     ("I'll stop at {at} unless you press Wait.", "Ik stop om {at}, tenzij je op Wachten drukt."),
     ("I'll stop at {at} unless you send /wait.", "Ik stop om {at}, tenzij je /wait stuurt."),
     ("I'll stop at {at}: that's the longest a reply can take.", "Ik stop om {at}: langer mag een antwoord niet duren."),
+    ("Send /stop to stop.", "Stuur /stop om te stoppen."),
     ("Send /stop to stop, or /wait to give it more time.", "Stuur /stop om te stoppen, of /wait om het meer tijd te geven."),
     ("Done after {time}.", "Klaar na {time}."),
     ("Stopped after {time}.", "Gestopt na {time}."),

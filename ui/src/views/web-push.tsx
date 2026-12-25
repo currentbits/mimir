@@ -286,7 +286,7 @@ const CHOICES: [keyof Prefs, string, string][] = [
   ['approvals', 'Approvals', 'When something waits for your OK.'],
   ['failures', 'Failures', 'When a routine starts failing or gets paused for it, and when Mimir stops a reply that took too long.'],
   ['finished', 'Finished work', 'When a routine has something to tell you, or a reply you asked for took 5 minutes or more.'],
-  ['details', 'Show details', 'Which bot and routine or chat, and the first words. Anyone who can see your lock screen can read them. On small requests that are easy to undo, Allow and Deny appear too, on Android and in Chrome, Edge and Firefox (on an iPhone, tapping opens the app), and some phones let anyone holding them tap those without unlocking.'],
+  ['details', 'Show details', 'Which bot and routine or chat, and the first words. Anyone who sees your lock screen can read them. Small requests that are easy to undo also get Allow and Deny (not on iPhone), and some phones let anyone tap those without unlocking.'],
 ]
 
 /** How to allow notifications again once they're blocked: the browser won't ask a second time. */

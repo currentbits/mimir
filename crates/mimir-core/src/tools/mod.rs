@@ -447,6 +447,9 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
         }
         None => args,
     };
+    if name == "calendar_create" {
+        allowed_for_this_calendar(&ctx.db)?;
+    }
     // Limits first, so nobody is asked to approve something that would then fail.
     precheck(ctx, name, args)?;
     let Verdict { decision, why, enabled, site, from, target, drift, would_ask, trusted, grant } = evaluate(ctx, name, args)?;
@@ -1906,11 +1909,21 @@ mod tests {
         };
         assert_eq!(a.kind, "guarded");
         assert!(a.summary.starts_with("Add to Google Calendar (me@gmail.com): Tue 13 Oct 2099"), "{}", a.summary);
+        // The real card, zone and account and all, fits a phone's notification when it's a plain ask.
+        assert!(crate::db::Approval { kind: "rule".into(), ..a.clone() }.lock_screen_allow(), "{}", a.summary);
+        // Always, for 24 hours: for this calendar (another account below).
+        db.set_rule("calendar_create", "always").unwrap();
+        db.grant_add(1, 0, "calendar_create", None, None, 3600, None).unwrap();
+        allowed_for_this_calendar(&db).unwrap();
+        assert_eq!(db.rule("calendar_create").unwrap().as_deref(), Some("always"), "the same calendar still");
         // While it waits, another account is connected: the card named the old one, so nothing is added.
         crate::calendar_cloud::tests::google_account("oauth:calendar:t9", "other@gmail.com", true, "Pacific/Kiritimati");
         db.approval_decide(a.id, true, None).unwrap();
         let e = ask.await.unwrap().unwrap_err().to_string();
         assert!(e.contains("not added") && e.contains("other@gmail.com"), "{e}");
+        // The new account's calendar asks again, whatever was allowed for the old one.
+        allowed_for_this_calendar(&db).unwrap();
+        assert_eq!((db.rule("calendar_create").unwrap(), db.grant_live(1, 0, "calendar_create", None, None).unwrap()), (None, None));
         crate::calendar_cloud::disconnect().unwrap();
         assert!(!offered(&ctx));
     }

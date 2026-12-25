@@ -85,8 +85,8 @@ that one request, just this once, and only while it waits unchanged; if it was a
 answered**, and if it ran out or changed it asks you to open Mimir.
 Anything else opens **Needs you**. See [approvals from a lock screen](tools-and-safety.md#allow-ask-deny).
 
-Mimir encrypts each notification for its device (RFC 8291). Your browser's push service sees delivery timing, size
-and the subscription address, never the text. A device set up before encryption gets an empty alert for approvals
+Mimir encrypts each notification for its device (RFC 8291). Your browser's push service sees delivery timing, size,
+urgency and the subscription address, never the text. A device set up before encryption gets an empty alert for approvals
 until Mimir is next opened there. The app still needs a connection to the server.
 
 Some push services require contact information. Set `MIMIR_PUSH_CONTACT` on the server to a contact URI

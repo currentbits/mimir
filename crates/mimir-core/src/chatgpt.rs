@@ -515,10 +515,9 @@ pub async fn respond(ctx: &ToolCtx, model: Option<&str>, system: &str, history: 
         if !list.is_empty() {
             body["tools"] = json!(list);
         }
-        // Until its answer starts streaming, ChatGPT gives no signs it's at work.
+        // Until its answer starts, and whenever it's thinking, ChatGPT gives no signs it's at work.
         crate::live::blind(true);
         let resp = http.post(format!("{}/responses", api_base())).bearer_auth(access_token().await?).json(&body).send().await?;
-        crate::live::blind(false);
         let status = resp.status();
         if !status.is_success() {
             let (code, msg) = error_of(&resp.json::<Value>().await.unwrap_or_default());
@@ -556,15 +555,18 @@ pub async fn respond(ctx: &ToolCtx, model: Option<&str>, system: &str, history: 
             while let Some(nl) = bytes.iter().position(|b| *b == b'\n') {
                 let line = String::from_utf8_lossy(&bytes[..=nl]).into_owned();
                 bytes.drain(..=nl);
-                if let Some(data) = line.trim().strip_prefix("data:").map(str::trim)
-                    && let Ok(v) = serde_json::from_str::<Value>(data)
-                    && let Some(delta) = turn.fold(&v)?
+                let Some(Ok(v)) = line.trim().strip_prefix("data:").map(|d| serde_json::from_str::<Value>(d.trim())) else { continue };
+                if v["type"] == "response.output_item.added" {
+                    crate::live::blind(v["item"]["type"] == "reasoning");
+                }
+                if let Some(delta) = turn.fold(&v)?
                     && ctx.stream
                 {
                     crate::live::push(ctx.bot_id, ctx.chat_id, &delta);
                 }
             }
         }
+        crate::live::blind(false);
         // Only a completed response counts: a stream that just stops isn't an answer.
         if !turn.done {
             bail!("ChatGPT stopped before the reply was finished; try again");

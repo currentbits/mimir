@@ -651,7 +651,9 @@ impl Push {
                     let sign = |action| B64.encode(hmac::sign(&key, self.signed(&dev, id, action, exp, &shown).as_bytes()));
                     body["act"] = json!({"id": id, "exp": exp, "d": dev, "allow": sign("allow"), "deny": sign("deny")});
                 }
-                let topic = note.tag.trim_start_matches("mimir-").replace('-', "");
+                // A newer notification with the same tag replaces one still on its way. The push service reads this, so it
+                // says nothing: not that it's an approval, nor its number.
+                let topic = B64.encode(&hmac::sign(&self.act_key()?, format!("topic\n{}\n{}", d.endpoint, note.tag).as_bytes()).as_ref()[..16]);
                 let urgency = if cat == Cat::Approval { "high" } else { "normal" };
                 outs.push((d.clone(), Out { topic, urgency, ttl, body: Some(body) }));
             }
@@ -1020,10 +1022,13 @@ mod tests {
         assert_eq!(detailed["body"], "Add to your calendar: Tue 13 Oct 15:00, \"Dentist\"");
         assert_eq!((detailed["tag"].as_str(), detailed["open"].clone(), detailed["pending"].clone()), (Some(&*format!("mimir-ap-{short}")), json!(["approval", short]), json!([short])));
         assert!(detailed["act"]["allow"].is_string() && detailed["act"]["d"] == device_id(OTHER));
-        assert!((295..=300).contains(&outs[1].1.ttl) && outs[1].1.urgency == "high" && outs[1].1.topic == format!("ap{short}"));
+        assert!((295..=300).contains(&outs[1].1.ttl) && outs[1].1.urgency == "high");
+        // The push service sees the topic: no approval's number, and not the same on two devices.
+        assert_eq!(outs[1].1.topic.len(), 22);
+        assert_ne!(outs[0].1.topic, outs[1].1.topic);
         // Masked, or too long: the text (masked, cut), no buttons. A guest's: nothing more than before.
         db.approval_create(1, 0, "calendar_create", "Add to your calendar: \"key sk-abcdefghijklmnopqrstuvwxyz0123\"", 300, "rule", None)?;
-        db.approval_create(1, 0, "calendar_create", &format!("Add to your calendar: {}", "x".repeat(130)), 300, "rule", None)?;
+        db.approval_create(1, 0, "calendar_create", &format!("Add to your calendar: {}", "x".repeat(150)), 300, "rule", None)?;
         db.pair(6, "A guest")?;
         c.execute("UPDATE chats SET guest=1 WHERE chat_id=6", [])?;
         db.approval_create(1, 6, "calendar_create", "Add to your calendar: party", 300, "rule", None)?;

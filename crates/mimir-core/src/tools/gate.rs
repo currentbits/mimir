@@ -621,6 +621,25 @@ pub(super) fn pin(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Option<Valu
     Ok(Some(a))
 }
 
+/// Allowing calendar_create without asking (Allow, Always, "for 24 hours") was for the calendar its card named. Once
+/// events go somewhere else (another account, another service), it asks again. Before this was kept, only CalDAV could
+/// add events, so an allow from then isn't one for Google.
+pub(crate) fn allowed_for_this_calendar(db: &Db) -> Result<()> {
+    const KEY: &str = "calendar_adds_to";
+    let Some(w) = crate::calendar::writer(db) else { return Ok(()) };
+    let was = db.setting(KEY)?;
+    if was.as_deref() == Some(w.id().as_str()) {
+        return Ok(());
+    }
+    if (was.is_some() || matches!(w, crate::calendar::Writer::Google(_))) && matches!(db.rule("calendar_create")?.as_deref(), Some("allow" | "always")) {
+        db.set_rule("calendar_create", "default")?;
+    }
+    if was.is_some() {
+        db.grants_revoke_tool("calendar_create")?;
+    }
+    db.set_setting(KEY, &w.id())
+}
+
 /// The zone an event's time is read in: the one pinned to the call, else (a call not pinned yet) the calendar's.
 fn event_zone(ctx: &ToolCtx, args: &Value) -> String {
     match args["zone"].as_str() {
