@@ -321,6 +321,7 @@ await longLine.getByRole('button', { name: 'Wait' }).click()
 check('Wait says how long it now has', await until(async () => /OK, up to \d+ more minute/.test(await longLine.innerText()), 3000), await longLine.innerText().catch(() => ''))
 check('Wait took it past its limit: it finishes', await until(async () => (await main()).includes('word40'), 15000) && !(await main()).includes('the time limit for a reply'))
 check('the line goes with the reply', await until(async () => !await longLine.count(), 3000))
+check('and the composer is back to a new message', await until(async () => (await placeholder())?.startsWith('Message Ada'), 10000))
 sql("DELETE FROM settings WHERE key='test:reply_limits'")
 
 // Delegation from the app
