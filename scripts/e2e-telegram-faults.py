@@ -131,7 +131,7 @@ try:
 
     # Files Telegram won't hand over: an image sent as a 25 MB file, and one whose size it didn't say.
     t = time.time(); push(update(document={"file_id": "bigpic", "file_name": "scan.png", "mime_type": "image/png", "file_size": 25_000_000}))
-    check("a file over 20 MB gets the 'over 20 MB' note", until(lambda: any("20 MB" in x for x in texts(t)), 10), texts(t))
+    check("a file over 20 MB gets the 'over 20 MB' note", until(lambda: any("20 MB" in x for x in texts(t)), 10), calls(t - 1))
     check("…without trying to download it", not [c for c in calls(t) if c["method"] == "getFile"], calls(t))
     fail(method="getFile", match="nosize", description="Bad Request: file is too big")
     t = time.time(); push(update(document={"file_id": "nosize", "file_name": "scan.png", "mime_type": "image/png"}))

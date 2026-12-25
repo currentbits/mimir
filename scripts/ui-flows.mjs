@@ -453,7 +453,7 @@ sql(`DELETE FROM goals WHERE chat_id=${ada0}`)
   check('the box quotes the whole item that will change, marked', await box.locator('.cm-quote').innerText() === '- [ ] charger'
     && await card.locator('li[data-cm="picked"]').innerText() === 'charger', await box.locator('.cm-quote').innerText())
   check('the field has focus, and says which bot', await box.getByLabel('What should change?').evaluate(e => e === document.activeElement)
-    && await box.getByRole('button', { name: 'Ask Ada' }).isVisible())
+    && await until(() => box.getByRole('button', { name: 'Ask Ada' }).isVisible(), 5000))
   await p.keyboard.type('make it SHORTER')
   await p.keyboard.press('Enter')
   check('only that part changes', await until(() => cardBody() === body.replace('- [ ] charger', '- [ ] charger (shorter)')), cardBody())
@@ -579,6 +579,8 @@ await bot('Ada').click()
   // Part of an open file can be asked about here too: only that line changes, its version is kept, and Undo works.
   await item.locator('.cm-open').click()
   await item.getByLabel('Which part').selectOption({ label: 'Passport' })
+  // The bots to choose from come a moment after the box: its button names one once they're there.
+  await item.locator('.cm-box').getByRole('button', { name: /^Ask \S/ }).waitFor()
   const fileBot = item.getByLabel('Which bot'); if (await fileBot.count()) await fileBot.selectOption({ label: 'Ada' })
   await item.getByLabel('What should change?').fill('SHORTER'); await p.keyboard.press('Enter')
   check('part of a file changes from the Library, and nothing else', await until(() => fs.readFileSync(file, 'utf8') === '# Lisbon\n- Passport (shorter)\n- Tickets\n', 15000), fs.readFileSync(file, 'utf8'))

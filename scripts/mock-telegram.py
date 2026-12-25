@@ -55,7 +55,7 @@ class H(BaseHTTPRequestHandler):
         delay = rule.get("delay", 0) if rule else 0
         if rule and not ("code" in rule or "description" in rule): rule = None
         if method != "getUpdates":
-            with open(LOG, "a") as f: f.write(json.dumps({"t": round(time.time(), 2), "method": method, "bot": bot, **data, **({"failed": rule.get("description", "")} if rule else {})}) + "\n")
+            with open(LOG, "a") as f: f.write(json.dumps({"t": time.time(), "method": method, "bot": bot, **data, **({"failed": rule.get("description", "")} if rule else {})}) + "\n")
         time.sleep(delay)
         if rule:
             code = rule.get("code", 400)
