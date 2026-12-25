@@ -939,6 +939,10 @@ await permission(null)
     self.registration.showNotification = async (title, o = {}) => { self.shown = self.shown.filter(n => n.tag !== o.tag || !o.tag); self.shown.push(note(title, o)) }
     self.registration.getNotifications = async () => self.shown.slice()
     if (self.Notification) Object.defineProperty(self.Notification, 'maxActions', { get: () => 2, configurable: true })
+    // The badge recorded too: headless Chromium restarts a worker that sets one.
+    self.badges = []
+    Object.defineProperty(self.navigator, 'setAppBadge', { value: async n => { self.badges.push(n) }, configurable: true })
+    Object.defineProperty(self.navigator, 'clearAppBadge', { value: async () => { self.badges.push(0) }, configurable: true })
   })
   const shown = () => worker.evaluate(() => self.shown.map(n => ({ title: n.title, body: n.body, tag: n.tag, actions: (n.actions ?? []).map(a => a.action), hash: n.data?.hash })))
   await worker.evaluate(() => Promise.all([onPush(null), onPush('{not json'), onPush(JSON.stringify({ title: 'x', body: 'y', tag: 'mimir-run-3', open: ['chat', 'javascript:alert(1)'] }))]))
@@ -963,6 +967,7 @@ await permission(null)
   await worker.evaluate(m => onPush(JSON.stringify(m)), pushFor(first))
   const [n1] = await shown()
   check('a short calendar ask shows whole, with Allow and Deny', n1?.title === ada && n1.body === summary && n1.actions.join() === 'allow,deny' && n1.hash === `#approval-${first}`)
+  check('the push sets the app badge', (await worker.evaluate(() => self.badges)).join() === '1')
   // A push for another ask says which are still pending: the first one's notification goes.
   await worker.evaluate(m => onPush(JSON.stringify(m)), { ...pushFor(second), pending: [second] })
   check('a notification for an ask answered elsewhere is cleared by the next push', (await shown()).map(n => n.tag).join() === `mimir-ap-${second}`)
