@@ -208,6 +208,50 @@ fn boxed<'a, F: std::future::Future + Send + 'a>(make: impl FnOnce() -> F) -> fu
     Box::pin(make())
 }
 
+/// A reply in the app cut off by you or by Mimir (`ReplyEnd::why`), once its task is aborted: what was asked (and sent
+/// while it was written) and what it had written so far go into the chat, saying why it stopped, and the runs it left
+/// unfinished are closed. False when it finished by itself before the cut took effect (then it saved its own reply, and
+/// nothing is saved or closed twice). An incognito chat's gives back the note instead. What it had written is taken
+/// now; the rest happens in a task of its own, so a request that's gone (a closed tab, a locked phone, a proxy's time
+/// limit) never takes it along: the reply is saved and its runs closed whether or not anyone waits for the outcome.
+fn save_cut(db: &Db, bot: i64, chat: i64, asked: &str, reply: &crate::live::ReplyWatch) -> tokio::task::JoinHandle<Result<Value>> {
+    // Cut off mid-word, maybe mid-secret: kept as a draft would show it (redact.rs).
+    let partial = crate::redact::stopped(db, &crate::live::get(bot, chat).unwrap_or_default());
+    let steered = crate::live::steered(bot, chat);
+    crate::live::end(bot, chat);
+    let (db, asked, reply) = (db.clone(), asked.to_string(), reply.clone());
+    tokio::spawn(async move {
+        // Until the cut takes effect it may still finish, or start another run (a bot it asks): only then is it known
+        // whether it was stopped, and which of its runs, its helpers' included, it left unfinished.
+        let end = reply.ended().await;
+        if chat == crate::INCOGNITO_CHAT {
+            return ok(if end.why.is_some() { crate::db::cut_note(&db, &partial, end.why, None) } else { partial });
+        }
+        if !end.stopped {
+            return ok(false);
+        }
+        db.run_stop_runs(bot, chat, &asked, &end.cut, end.why)?;
+        for t in std::iter::once(&asked).chain(&steered) {
+            db.log(bot, chat, "user", t, None)?;
+        }
+        db.log(bot, chat, "assistant", &crate::db::cut_note(&db, &partial, end.why, reply.run()), None)?;
+        ok(true)
+    })
+}
+
+/// Saves a reply in the app if Mimir cuts it off (its time limit, nothing happening), as `save_cut` does, from the
+/// moment it starts: not after the request that asked for it, which is gone when the tab is closed or the phone locked.
+/// None when it ended any other way (it saved itself, or your Stop saved it).
+fn save_if_cut(db: &Db, bot: i64, chat: i64, asked: &str, reply: &crate::live::ReplyWatch) -> tokio::task::JoinHandle<Result<Option<Value>>> {
+    let (db, asked, reply) = (db.clone(), asked.to_string(), reply.clone());
+    tokio::spawn(async move {
+        if reply.ended().await.why.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(save_cut(&db, bot, chat, &asked, &reply).await??))
+    })
+}
+
 /// A token for the server's chat API (`/v1/chat/completions`): it reaches one bot and nothing else. Only its hash is
 /// kept, so the token is shown once.
 #[derive(Serialize, serde::Deserialize)]
@@ -462,32 +506,33 @@ impl Host {
         let (handle, asked, reply) = {
             let mut running = self.running.lock().unwrap();
             let Some((h, _)) = running.get(&(bot, chat)).filter(|(h, _)| only.is_none_or(|t| h.id() == t) && !h.is_finished()) else { return ok(false) };
-            // Only a reply whose end can be waited on: what it leaves unfinished is known only then.
-            let Some(reply) = crate::live::reply_of(h.id()) else { return ok(false) };
+            // Only a reply whose end can be waited on: what it leaves unfinished is known only then. Not one Mimir is
+            // cutting off already (its time limit, nothing happening): that saves it, saying why.
+            let Some(reply) = crate::live::reply_of(h.id()).filter(|r| r.claim()) else { return ok(false) };
             let (h, asked) = running.remove(&(bot, chat)).expect("just seen");
             (h, asked, reply)
         };
-        // Cut off mid-word, maybe mid-secret: kept as a draft would show it (redact.rs).
-        let partial = crate::redact::stopped(&self.db, &crate::live::get(bot, chat).unwrap_or_default());
-        let steered = crate::live::steered(bot, chat);
         handle.abort();
-        crate::live::end(bot, chat);
-        if chat == crate::INCOGNITO_CHAT {
-            return ok(partial);
+        // Saved even when this request is gone before the cut takes effect (`save_cut`).
+        save_cut(&self.db, bot, chat, &asked, &reply).await?
+    }
+
+    /// The reply in progress in (bot, chat), in the app or a chat app, while it runs.
+    fn reply_in(&self, bot: i64, chat: i64) -> Option<crate::live::ReplyWatch> {
+        let app = self.running.lock().unwrap().get(&(bot, chat)).filter(|(h, _)| !h.is_finished()).map(|(h, _)| h.id());
+        let task = app.or_else(|| crate::runtime::TURNS.lock().unwrap().get(&(bot, chat)).filter(|h| !h.is_finished()).map(|h| h.id()))?;
+        crate::live::reply_of(task)
+    }
+
+    /// Exactly this run's reply, while it runs: a person's message being answered (not another bot's part of one, a
+    /// routine or a tidy-up) whose own task is the one the app or a chat app would stop. Never a newer reply in its chat.
+    fn reply_of_run(&self, id: i64) -> Result<Option<crate::live::ReplyWatch>> {
+        let Some((bot, chat)) = self.db.run_where(id)? else { return Ok(None) };
+        if self.db.run_trigger(id)?.as_deref() != Some("message") || self.db.run_parent(id)?.is_some() {
+            return Ok(None);
         }
-        // Until the cut takes effect it may still finish, or start another run (a bot it asks): only then is it known
-        // whether it was stopped, and which of its runs, its helpers' included, it left unfinished.
-        let end = reply.ended().await;
-        if !end.stopped {
-            return ok(false);
-        }
-        self.db.run_stop_runs(bot, chat, &asked, &end.cut)?;
-        for t in std::iter::once(&asked).chain(&steered) {
-            self.db.log(bot, chat, "user", t, None)?;
-        }
-        let note = if partial.trim().is_empty() { "_Stopped before replying._".to_string() } else { format!("{}\n\n_Stopped._", partial.trim_end()) };
-        self.db.log(bot, chat, "assistant", &note, None)?;
-        ok(true)
+        let Some(task) = crate::live::run_task(id) else { return Ok(None) };
+        Ok(self.reply_in(bot, chat).filter(|r| r.run() == Some(id) && crate::live::reply_of(task).is_some_and(|t| t.run() == Some(id))))
     }
 
     /// Whether Stop reaches exactly this run: a reply (not another bot's part of one) whose own task is the one a
@@ -509,7 +554,7 @@ impl Host {
     fn running_now(&self) -> Result<Value> {
         let now = crate::db::now();
         // Older than the longest a turn takes and tied to no task here: one a crash left open isn't work (`Db::busy`).
-        let runs: Vec<_> = self.db.running_runs(0)?.into_iter().filter(|r| r.started_at > now - 900 || crate::live::run_task(r.id).is_some()).collect();
+        let runs: Vec<_> = self.db.running_runs(0)?.into_iter().filter(|r| r.started_at > now - crate::db::LONGEST || crate::live::run_task(r.id).is_some()).collect();
         let mut names = HashMap::new();
         let mut name = |bot: i64| -> String { names.entry(bot).or_insert_with(|| self.db.bot(bot).map(|b| b.name).unwrap_or_else(|_| format!("Bot {bot}"))).clone() };
         let first_line = |t: &str, n: usize| tools::truncate(t.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(""), n);
@@ -935,18 +980,19 @@ impl Host {
                 boxed(|| crate::hooks::post(&url, &body)).await?;
                 ok(())
             }
-            // Reading your calendar through its service's own read-only sign-in (Outlook over Microsoft Graph, Google
-            // Calendar), with the person's own app: like Outlook mail's, `_wait` on the desktop, `_paste` on a server.
-            // A sign-in of its own, asking only to read calendars; the app IDs are kept for next time, the rest in the
-            // secret store. `sign_in_cancel` stops it.
+            // Reading your calendar through its service's own sign-in (Outlook over Microsoft Graph, Google Calendar),
+            // with the person's own app: like Outlook mail's, `_wait` on the desktop, `_paste` on a server. A sign-in of
+            // its own, asking only to read calendars, and with Google to add events too if the person ticks `write`; the
+            // app IDs are kept for next time, the rest in the secret store. `sign_in_cancel` stops it.
             "calendar_cloud" => ok(crate::calendar_cloud::status(&self.db)),
             "calendar_cloud_sign_in" => {
                 let provider = crate::calendar_cloud::Provider::parse(&arg::<String>(a, "provider")?)?;
                 let client_id: String = arg(a, "client_id")?;
                 let tenant = arg::<Option<String>>(a, "tenant")?.unwrap_or_default();
                 let client_secret = arg::<Option<String>>(a, "client_secret")?.unwrap_or_default();
+                let write = arg::<Option<bool>>(a, "write")?.unwrap_or(false);
                 let paste = self.mode == "server";
-                let url = boxed(|| crate::calendar_cloud::sign_in(provider, &client_id, &tenant, &client_secret, !paste)).await?;
+                let url = boxed(|| crate::calendar_cloud::sign_in(provider, &client_id, &tenant, &client_secret, !paste, write)).await?;
                 crate::calendar_cloud::remember(&self.db, provider, &client_id, &tenant)?;
                 ok(json!({"url": url, "paste": paste}))
             }
@@ -960,10 +1006,12 @@ impl Host {
                     let url: String = arg(a, "url")?;
                     boxed(|| crate::oauth::paste(&url)).await?
                 };
-                let (provider, user, events) = boxed(|| crate::calendar_cloud::signed_in(&answer)).await?;
-                ok(json!({"provider": provider, "name": provider.name(), "user": user, "events": events}))
+                let d = boxed(|| crate::calendar_cloud::signed_in(&answer)).await?;
+                ok(json!({"provider": d.provider, "name": d.provider.name(), "user": d.user, "events": d.events, "write": d.write, "write_refused": d.asked && !d.write}))
             }
             "calendar_cloud_disconnect" => ok(crate::calendar_cloud::disconnect()?),
+            // Bots stop adding events with the Google sign-in at once; it keeps reading. On again is a new sign-in.
+            "calendar_cloud_adding_off" => ok(crate::calendar_cloud::adding_off()?),
             // Adding events to your calendar (calendar_create) over CalDAV: the server, the login and which calendar.
             // Saving signs in and lists the calendars; no password given keeps the saved one (or the email's, same login).
             "caldav_settings" => {
@@ -1599,7 +1647,10 @@ impl Host {
                     None => vec![],
                 };
                 let checklist: Vec<Value> = crate::tools::progress(&self.db, bot, chat).into_iter().map(|(step, done)| json!({"step": step, "done": done})).collect();
-                ok(json!({"draft": crate::live::get(bot, chat).map(|d| crate::redact::draft(&self.db, &d)), "step": crate::live::step(bot, chat), "done": done, "checklist": checklist, "computer": self.computer_now(bot, chat)?}))
+                // Its clock, from the server: when it started (a timer that survives leaving the chat), when the notice
+                // shows, when it's stopped unless you press Wait. `now` for a UI on another clock.
+                let clock = self.reply_in(bot, chat).map(|r| r.clock());
+                ok(json!({"draft": crate::live::get(bot, chat).map(|d| crate::redact::draft(&self.db, &d)), "step": crate::live::step(bot, chat), "done": done, "checklist": checklist, "computer": self.computer_now(bot, chat)?, "clock": clock, "now": crate::db::now()}))
             }
             // Stop from the Runs list or Running now, for exactly this run: a reply in a messaging app (it records itself as
             // stopped and says so there), or one in the app (below). False when it isn't running any more, or isn't a
@@ -1616,7 +1667,8 @@ impl Host {
                 let cut = {
                     let mut turns = crate::runtime::TURNS.lock().unwrap();
                     let ours = turns.get(&(bot, chat)).is_some_and(|h| h.id() == task && !h.is_finished());
-                    let reply = crate::live::reply_of(task).filter(|_| ours);
+                    // Not one Mimir is cutting off already (its time limit, nothing happening): that says why.
+                    let reply = crate::live::reply_of(task).filter(|r| ours && r.claim());
                     if reply.is_some()
                         && let Some(h) = turns.remove(&(bot, chat))
                     {
@@ -1628,6 +1680,16 @@ impl Host {
                     return ok(Box::pin(reply.ended()).await.stopped);
                 }
                 Box::pin(self.stop_local(bot, chat, Some(task))).await
+            }
+            // Wait, on a long reply's notice: more time for exactly this run (in the app or a chat app), from now. The
+            // minutes it now has; false when it isn't running any more. Incognito has no runs: its bot and chat.
+            "wait_run" => {
+                let reply = match arg::<Option<i64>>(a, "id")? {
+                    Some(id) => self.reply_of_run(id)?,
+                    None if arg::<i64>(a, "chat_id")? == crate::INCOGNITO_CHAT => self.reply_in(arg(a, "bot_id")?, crate::INCOGNITO_CHAT),
+                    None => bail!("wait_run needs the run"),
+                };
+                ok(reply.and_then(|r| r.wait()).map_or(json!(false), |m| json!(m)))
             }
             // A message sent while the app's reply is being written: true if that reply takes it in (it changes
             // course), false if nothing there takes one now (send it as a message of its own).
@@ -1757,6 +1819,23 @@ impl Host {
                     if input.trim().is_empty() { String::new() } else { format!(" for: {}", input.trim()) }
                 );
                 ok(self.rehearse(chat, r, after.then_some(p.id)).await?)
+            }
+            // Dictation in a browser or on a phone: the page records, turns it into 16 kHz mono 16-bit PCM itself
+            // (base64, at most 5 minutes) and gets the words back for the message box; nothing is sent by itself.
+            // whisper.cpp here first, else the OpenAI-compatible key. `to` is where the person agreed their voice may
+            // go ("local", or the service's host): if that changed since, nothing is transcribed and the page asks again.
+            // Nothing is kept: no database row, no log; the audio is in memory, and in an owner-only temp file only
+            // while whisper.cpp reads it. Dictations at the same time take turns (one loaded model, behind a lock).
+            // `{engine: true}`: where it would go now, for the page to say before the first recording.
+            "transcribe_dictation" => {
+                let goes = crate::transcribe::heard_by();
+                if arg::<Option<bool>>(a, "engine")?.unwrap_or(false) {
+                    return ok(json!({"goes_to": goes}));
+                }
+                crate::transcribe::dictation_goes(goes, arg::<Option<String>>(a, "to")?.as_deref())?;
+                let samples = crate::transcribe::pcm16(&arg::<String>(a, "pcm")?)?;
+                let (home, model) = (self.db.dir(), crate::transcribe::model_name(&self.db));
+                ok(json!({"text": boxed(|| crate::transcribe::transcribe_samples(&home, &model, &samples)).await?}))
             }
             // A photo pasted or dropped into the chat: base64 in, a path under <home>/media out.
             // A PDF, Word, Excel or text file dropped into the app's chat: its text, wrapped for the bot as outside
@@ -1940,6 +2019,14 @@ impl Host {
             }
             // The weekly "what I learned" message in chat apps: on unless switched off (get without `on`, set with it).
             // Idle hours before a messaging chat's next message starts a new session (get without `hours`; 0 = never).
+            // Seconds of nothing happening after which a reply is stopped (get without `secs`; 0 = never). The app offers
+            // whole minutes; seconds so the tests can use a few.
+            "stall_secs" => {
+                if let Some(s) = arg::<Option<i64>>(a, "secs")? {
+                    self.db.set_setting("stall_secs", &s.clamp(0, 3600).to_string())?;
+                }
+                ok(crate::live::stall_secs(&self.db))
+            }
             "fresh_after_hours" => {
                 if let Some(h) = arg::<Option<i64>>(a, "hours")? {
                     self.db.set_setting("fresh_after_hours", &h.clamp(0, 24 * 30).to_string())?;
@@ -2046,6 +2133,9 @@ impl Host {
                 let now = crate::db::now();
                 // The app is about to list every pending ask: each counts as shown (a timeout then says nobody answered).
                 self.db.approvals_shown_in_app()?;
+                // You're looking at it (in front, used in the last 2 minutes): phone pushes and decisions-chat copies
+                // wait.
+                if a["here"] == true { self.db.app_seen() }
                 let counts: Vec<Value> = self.db.suggestion_counts()?.into_iter().map(|(chat, n)| json!({"chat_id": chat, "count": n})).collect();
                 ok(json!({
                     "approvals": self.db.approvals_pending()?,
@@ -2200,6 +2290,10 @@ impl Host {
                 if !["always", "allow", "ask", "deny", "default"].contains(&action.as_str()) || !tools::all_specs(&self.db).iter().any(|(n, ..)| *n == tool) {
                     bail!("invalid rule {tool}={action}");
                 }
+                // The calendar events go to now is the one this is about.
+                if tool == "calendar_create" {
+                    tools::allowed_for_this_calendar(&self.db)?;
+                }
                 // Picking the built-in default stores no override, so future default changes apply.
                 let action = if action == tools::default_for(&self.db, &tool) { "default".into() } else { action };
                 ok(self.db.set_rule(&tool, &action)?)
@@ -2215,15 +2309,24 @@ impl Host {
                     self.db.incognito_reset(bot)?;
                 }
                 let db = self.db.clone();
-                let (task, _) = crate::live::spawn_reply(boxed(move || async move { crate::incognito_turn(&provider, &ToolCtx::new(db, bot, crate::INCOGNITO_CHAT), &history, &text).await }));
+                let (task, watch) = crate::live::spawn_reply(boxed(move || async move { crate::incognito_turn(&provider, &ToolCtx::new(db, bot, crate::INCOGNITO_CHAT), &history, &text).await }));
+                crate::live::guard(self.db.clone(), bot, crate::INCOGNITO_CHAT, &watch);
+                // Cut off by Mimir (its time limit, nothing happening): what it wrote, saying why, as its reply. Finished,
+                // failed or stopped: what it asked to do goes too. Both also when the window has closed meanwhile.
+                let (db, w) = (self.db.clone(), watch.clone());
+                let after = tokio::spawn(async move {
+                    let cut = save_if_cut(&db, bot, crate::INCOGNITO_CHAT, "", &w).await??;
+                    db.incognito_forget_approvals(bot)?;
+                    anyhow::Ok(cut)
+                });
                 let me = task.id();
                 self.running.lock().unwrap().insert((bot, crate::INCOGNITO_CHAT), (task.abort_handle(), String::new()));
                 let out = task.await;
                 self.finished((bot, crate::INCOGNITO_CHAT), me);
-                // Finished, failed or stopped: what it asked to do goes too.
-                self.db.incognito_forget_approvals(bot)?;
+                let cut = after.await??;
                 match out {
                     Ok(reply) => ok(reply?),
+                    Err(_) if cut.is_some() => ok(cut),
                     Err(e) if e.is_cancelled() => bail!("stopped"),
                     Err(e) => bail!("the reply crashed: {e}"),
                 }
@@ -2249,20 +2352,28 @@ impl Host {
                     .collect();
                 // Run as a task so Stop can cancel it (dropping it kills the CLI process too).
                 let (db, asked) = (self.db.clone(), text.clone());
-                let (task, _) = crate::live::spawn_reply(boxed(move || async move {
+                let (task, watch) = crate::live::spawn_reply(boxed(move || async move {
                     let mut ctx = ToolCtx::new(db, bot, chat);
                     ctx.images = images;
                     turn(&provider, &ctx, Trigger::Message(&text)).await
                 }));
+                crate::live::guard(self.db.clone(), bot, chat, &watch);
+                // A stopped reply is saved and its runs closed by Stop (`stop_local`); one Mimir cuts off by this, saying
+                // why, even once this request is gone; a crash's are left to the next start, as before.
+                let saved = save_if_cut(&self.db, bot, chat, &asked, &watch);
                 let me = task.id();
                 self.running.lock().unwrap().insert((bot, chat), (task.abort_handle(), asked));
                 let out = task.await;
                 self.finished((bot, chat), me);
-                // A stopped reply was saved and its runs closed by Stop (`stop_local`); a crash's are left to the next
-                // start, as before.
                 match out {
                     Ok(reply) => ok(reply?),
-                    Err(e) if e.is_cancelled() => bail!("stopped"),
+                    Err(e) if e.is_cancelled() => match watch.ended().await.why {
+                        Some(why) => {
+                            saved.await??;
+                            bail!("cut off: {}", crate::db::cut_error(why))
+                        }
+                        None => bail!("stopped"),
+                    },
                     Err(e) => bail!("the reply crashed: {e}"),
                 }
             }
@@ -2293,15 +2404,25 @@ impl Host {
                 let provider = self.provider(c.bot)?;
                 crate::comment::begin(&self.db, &mut c)?;
                 let (db, id, bot, chat, asked) = (self.db.clone(), c.id, c.bot, c.chat, text.clone());
-                let (task, _) = crate::live::spawn_reply(boxed(move || async move {
+                let (task, watch) = crate::live::spawn_reply(boxed(move || async move {
                     let mut ctx = ToolCtx::new(db.clone(), bot, chat);
                     ctx.comment = Some(id);
                     let out = turn(&provider, &ctx, Trigger::Message(&text)).await;
                     crate::comment::finished(&db, id, out.as_ref().err());
                     out
                 }));
+                crate::live::guard(self.db.clone(), bot, chat, &watch);
                 // Stop reaches it like a reply you sent; it's left to end by itself (this answers before it does).
-                self.running.lock().unwrap().insert((bot, chat), (task.abort_handle(), asked));
+                self.running.lock().unwrap().insert((bot, chat), (task.abort_handle(), asked.clone()));
+                // Cut off by Mimir (its time limit, nothing happening): saved as Stop saves one, saying why.
+                let db = self.db.clone();
+                tokio::spawn(async move {
+                    let Some(why) = watch.ended().await.why else { return };
+                    if let Err(e) = save_cut(&db, bot, chat, &asked, &watch).await.map_err(anyhow::Error::from).and_then(|r| r) {
+                        eprintln!("comment cut off: {e:#}");
+                    }
+                    crate::comment::finished(&db, id, Some(&anyhow::anyhow!("{}", crate::db::cut_error(why))));
+                });
                 ok(crate::comment::status(&self.db, id)?)
             }
             "comment_bots" => ok(crate::comment::bots(&self.db, &a["item"])?),
@@ -2392,6 +2513,22 @@ mod tests {
         }
         assert!(known.len() > 100 && seen > 100, "found the handlers and the calls");
         assert!(missing.is_empty(), "UI commands nothing handles: {missing:?}");
+    }
+
+    /// Dictation says where the voice goes, and transcribes nothing unless that's where the person agreed it may go
+    /// (the rule itself: transcribe::tests::dictation_goes_only_where_agreed).
+    #[tokio::test]
+    async fn dictation_asks_where_first() {
+        let home = Home::new("dictation");
+        let host = Host::new(Db::open(&home.0.join("mimir.db")).unwrap(), home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        let goes = crate::transcribe::heard_by();
+        assert_eq!(host.call("transcribe_dictation", &json!({"engine": true})).await.unwrap(), json!({"goes_to": goes}));
+        // A second of tone: speech enough to be transcribed, if it got that far.
+        let pcm: Vec<u8> = (0..16_000).flat_map(|i| (((i as f32 * 0.05).sin() * 8_000.0) as i16).to_le_bytes()).collect();
+        let pcm = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, pcm);
+        let e = host.call("transcribe_dictation", &json!({"pcm": pcm, "to": "elsewhere.example"})).await.unwrap_err().to_string();
+        assert!(if goes.is_some() { e.contains("has changed") } else { e.contains("add an OpenAI-compatible key") }, "{e}");
+        assert!(host.call("transcribe_dictation", &json!({"pcm": pcm})).await.is_err(), "no agreement, no transcription");
     }
 
     #[tokio::test]
@@ -2889,5 +3026,140 @@ mod tests {
         assert_eq!(list.as_array().unwrap().len(), 1, "the deleted bot's token went with it");
         assert_eq!(chat_token_bot(&host.db, other.as_str().unwrap()).map(|t| t.0), Some(1));
         host.stop_all();
+    }
+
+    /// A host whose bot (`bot`) answers from an AI service that starts its answer ("Checking courts") and goes quiet, on
+    /// test limits: 3 s a reply. For replies whose request is gone: polled for up to 10 s, not slept.
+    async fn unwatched(name: &str, bot: i64) -> (Home, Host) {
+        let home = Home::new(name);
+        let host = Host::new(Db::open(&home.0.join("mimir.db")).unwrap(), home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        reserve_run_range(&host.db, 946_000 + (bot - 7450) * 100);
+        host.db.set_setting(crate::live::TEST_LIMITS, r#"{"turn":3,"more":3,"most":10,"notice_min":1,"notice_max":1,"tick_ms":100}"#).unwrap();
+        host.db.set_setting("stall_secs", "0").unwrap();
+        let ai = crate::runtime::tests::stalling_ai().await;
+        host.db.c().execute("INSERT INTO bots(id, name, persona, provider, model, base_url, created_at) VALUES (?1, 'Long', '', 'local', 'm', ?2, 1)", rusqlite::params![bot, ai]).unwrap();
+        (home, host)
+    }
+
+    /// Asks in the app and gives up waiting after 0.7 s, as a closed tab, a locked phone or a proxy's time limit does.
+    async fn ask_and_leave(host: &Host, cmd: &str, bot: i64, text: &str) {
+        let asked = tokio::time::timeout(std::time::Duration::from_millis(700), host.call(cmd, &json!({"bot_id": bot, "text": text, "history": []}))).await;
+        assert!(asked.is_err(), "the request went before the reply ended");
+    }
+
+    async fn soon(mut cond: impl FnMut() -> bool) -> bool {
+        for _ in 0..200 {
+            if cond() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    fn reply_run(db: &Db, bot: i64) -> crate::db::Run {
+        db.runs(None, 50).unwrap().into_iter().find(|r| r.bot_id == bot && r.trigger == "message").unwrap()
+    }
+
+    /// At its time limit, with nobody waiting for it any more: what was asked and written is in the chat, saying why, and
+    /// its run is closed.
+    #[tokio::test]
+    async fn a_reply_mimir_cuts_off_is_saved_without_the_request_that_asked() {
+        let bot = 7451;
+        let (_home, host) = unwatched("cut-unwatched", bot).await;
+        let db = &host.db;
+        ask_and_leave(&host, "send_local", bot, "book padel").await;
+        assert!(soon(|| db.recent(bot, LOCAL_CHAT, 5).unwrap().len() == 2).await, "saved");
+        let said = db.recent(bot, LOCAL_CHAT, 5).unwrap();
+        assert_eq!(said[0], ("user".to_string(), "book padel".to_string()));
+        assert!(said[1].1.starts_with("Checking courts\n\n_I stopped after 3 s, the time limit"), "{said:?}");
+        let run = reply_run(db, bot);
+        assert!(run.status == "error" && run.error.as_deref().unwrap_or("").starts_with("Stopped at the time limit"), "closed, saying why: {run:?}");
+        assert_eq!(crate::live::get(bot, LOCAL_CHAT), None, "no draft left behind");
+    }
+
+    /// Your Stop, its own request gone before the cut took effect: saved all the same, as you stopping it.
+    #[tokio::test]
+    async fn your_stop_is_saved_without_its_request() {
+        let bot = 7452;
+        let (_home, host) = unwatched("stop-unwatched", bot).await;
+        let db = &host.db;
+        ask_and_leave(&host, "send_local", bot, "find flights").await;
+        assert!(soon(|| crate::live::get(bot, LOCAL_CHAT).is_some_and(|d| d.contains("Checking courts"))).await);
+        let stop = futures_util::FutureExt::now_or_never(host.call("stop", &json!({"bot_id": bot, "chat_id": LOCAL_CHAT})));
+        assert!(stop.is_none(), "the Stop request went before its reply was saved");
+        assert!(soon(|| db.recent(bot, LOCAL_CHAT, 5).unwrap().len() == 2).await, "saved");
+        assert_eq!(db.recent(bot, LOCAL_CHAT, 5).unwrap()[1].1, "Checking courts\n\n_Stopped._");
+        assert_eq!(reply_run(db, bot).error.as_deref(), Some(crate::db::STOPPED_BY_YOU));
+    }
+
+    /// Incognito, its window closed: nothing is kept, and what it asked to do goes with it.
+    #[tokio::test]
+    async fn an_incognito_reply_cut_off_without_its_window_leaves_nothing() {
+        let bot = 7453;
+        let (_home, host) = unwatched("incognito-unwatched", bot).await;
+        let db = &host.db;
+        ask_and_leave(&host, "send_incognito", bot, "a secret").await;
+        let ask = db.approval_create(bot, crate::INCOGNITO_CHAT, "email_send", "Send it?", 600, "tool", None).unwrap();
+        assert!(soon(|| crate::live::get(bot, crate::INCOGNITO_CHAT).is_none() && db.approval_status(ask).is_err()).await, "{:?}", crate::live::get(bot, crate::INCOGNITO_CHAT));
+        assert!(db.recent(bot, crate::INCOGNITO_CHAT, 5).unwrap().is_empty());
+    }
+
+    /// The app's view of a long reply: its clock from the server (a timer that survives leaving the chat), Wait for
+    /// exactly its run, and at its limit what it wrote kept, saying why.
+    #[tokio::test]
+    async fn the_app_sees_a_replys_clock_and_wait_reaches_exactly_its_run() {
+        let home = Home::new("clock");
+        let host = Host::new(Db::open(&home.0.join("mimir.db")).unwrap(), home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        let db = host.db.clone();
+        reserve_run_range(&db, 940_000);
+        db.set_setting(crate::live::TEST_LIMITS, r#"{"turn":2,"more":3,"most":10,"notice_min":1,"notice_max":1,"tick_ms":100}"#).unwrap();
+        let bot = 61;
+        let live = || async { host.call("live", &json!({"bot_id": bot, "chat_id": LOCAL_CHAT})).await.unwrap() };
+        let h = &host;
+        let wait = move |id: i64| async move { h.call("wait_run", &json!({"id": id})).await.unwrap() };
+        // The idle stop: off, a few seconds, never past an hour; five minutes unless set.
+        assert_eq!(host.call("stall_secs", &json!({})).await.unwrap(), json!(300));
+        assert_eq!(host.call("stall_secs", &json!({"secs": 99_999})).await.unwrap(), json!(3600));
+        assert_eq!(host.call("stall_secs", &json!({"secs": 0})).await.unwrap(), json!(0));
+        assert_eq!(live().await["clock"], Value::Null, "nothing running");
+
+        let routine = db.run_start(bot, LOCAL_CHAT, "routine", None, "test").unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let d = db.clone();
+        let (task, watch) = crate::live::spawn_reply(async move {
+            let run = d.run_start(bot, LOCAL_CHAT, "message", None, "test").unwrap();
+            let _r = crate::live::run_begin(run, true);
+            crate::live::reset(bot, LOCAL_CHAT);
+            crate::live::push(bot, LOCAL_CHAT, "Checking courts");
+            tx.send(run).unwrap();
+            crate::live::in_time(&d, true, std::future::pending::<()>()).await
+        });
+        crate::live::guard(db.clone(), bot, LOCAL_CHAT, &watch);
+        host.running.lock().unwrap().insert((bot, LOCAL_CHAT), (task.abort_handle(), "book padel".into()));
+        let run = rx.await.unwrap();
+        let c = live().await["clock"].clone();
+        let started = c["started_at"].as_i64().unwrap();
+        assert!((crate::db::now() - started).abs() <= 1, "{c}");
+        assert_eq!((c["stops_at"].as_i64().unwrap() - started, c["run"].as_i64(), c["can_wait"].as_bool()), (2, Some(run), Some(true)));
+        // Another run in the chat (a routine), or none: never given this reply's time.
+        assert_eq!((wait(routine).await, wait(run + 1000).await), (json!(false), json!(false)));
+        assert_eq!(wait(run).await, json!(1));
+        let c = live().await["clock"].clone();
+        assert!(c["stops_at"].as_i64().unwrap() - started >= 3 && c["waits"] == json!(1), "{c}");
+
+        // At its new limit it stops, saying so; what it wrote stays.
+        let end = watch.ended().await;
+        assert!(matches!(end.why, Some(crate::live::Cut::Limit(_))) && end.stopped, "{end:?}");
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(save_cut(&db, bot, LOCAL_CHAT, "book padel", &watch).await.unwrap().unwrap(), json!(true));
+        let said = db.recent(bot, LOCAL_CHAT, 5).unwrap();
+        assert_eq!(said[0], ("user".to_string(), "book padel".to_string()));
+        assert!(said[1].1.starts_with("Checking courts\n\n_I stopped after ") && said[1].1.contains("time limit"), "{said:?}");
+        let error = db.runs(None, 10).unwrap().into_iter().find(|r| r.id == run).unwrap().error.unwrap();
+        assert!(error.starts_with("Stopped at the time limit"), "{error}");
+        assert_eq!(db.runs(None, 10).unwrap().into_iter().find(|r| r.id == routine).unwrap().status, "running", "the routine goes on");
+        assert_eq!(wait(run).await, json!(false), "too late");
+        host.running.lock().unwrap().clear();
     }
 }

@@ -103,8 +103,8 @@ Each takes a few minutes, and bots can do a lot more with them:
 - **Email** (Settings → Email): sign in with Google or Microsoft, or use an app password. Bots can search and read your inbox,
   write drafts, and send what you approve.
 - **Calendar**. Sign in under Settings → Read your calendar or add a private iCal link in Meetings. To let them add events
-  too, connect an iCloud, Fastmail or Nextcloud calendar in Settings → Calendar; otherwise they give you one-click
-  links to add events.
+  too, tick *Let bots add events* when you sign in with Google, or connect an iCloud, Fastmail or Nextcloud calendar
+  in Settings → Calendar; otherwise they give you one-click links to add events.
 - **Web search** (Settings → Web search): a free Brave Search key, for bots on accounts other than Claude.
 
 Once email or the calendar link is connected, **Settings → Get to know me** offers a one-time, read-only look at

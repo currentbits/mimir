@@ -19,7 +19,7 @@ type Block = { at: Lines } & (
 const BULLET = /^\s*[-*•]\s+(.*)$/
 const NUMBER = /^\s*\d+[.)]\s+(.*)$/
 
-function blocks(md: string): Block[] {
+export function blocks(md: string): Block[] {
   const lines = md.replace(/\r/g, '').split('\n')
   const out: Block[] = []
   let para: string[] = []

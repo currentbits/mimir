@@ -60,15 +60,34 @@ search in Settings ([Getting started](getting-started.md)).
 opens full screen with its own icon, like an app. Chrome offers this only over HTTPS (the domain or `.ts.net` options
 above).
 
-### Install on a phone and get approval notifications
+### Install on a phone and get notifications
 
 Open Mimir over HTTPS and use your browser's install or **Add to Home Screen** action. On iPhone or iPad,
-open Mimir from the Home Screen. In **Settings → Browser notifications**, turn on **Notify me about approvals**
+open Mimir from the Home Screen. In **Settings → Browser notifications**, turn on **Notifications in this browser**
 and allow notifications. Choose **Send a test**. Repeat on each device you want to notify.
 
-Mimir sends an empty Web Push request for new pending approvals outside quiet hours. Your browser's push
-service sees delivery timing and the subscription address. The alert carries no message or approval details.
-Tap it to open the inbox. Incognito approvals are excluded. The app still needs a connection to the server.
+Each device chooses what it hears about: **Approvals** (on), **Failures** (on: a routine's first failure in a row, and
+when Mimir pauses one that keeps failing; and a reply Mimir stopped, at its time limit or because nothing
+happened), **Finished work** (off: a routine that has something to tell you, and a
+reply you asked for that took 5 minutes or more), and **Show details** (off). Without details a notification is one
+generic line, like "A routine failed"; with them, the bot, the routine or chat and the first words (secrets masked).
+Anyone who can see the lock screen can read those. Each routine can also say **Always tell me** or **Never**
+([routines](routines.md#when-routines-speak)). A guest's, a family group's or a chat API token's ask never shows more
+than the generic line, and incognito chats send nothing. Nothing goes in quiet hours: afterwards, what finished or
+failed comes as one summary of each kind, and asks that still wait come as usual. While you're using Mimir it waits
+up to a minute, then sends asks that still wait; what finished or failed meanwhile you've seen there. More than three
+at once become one summary, which goes once those asks are answered. A browser that changes its subscription keeps
+its choices. The app icon shows how many things wait for you, where the device has badges.
+
+With details on, a short request that is easy to undo (today: adding an event to your own calendar) shows **Allow**
+and **Deny** on Android and in Chrome, Edge and Firefox; an iPhone or iPad opens the app instead. A button answers
+that one request, just this once, and only while it waits unchanged; if it was answered elsewhere it says **Already
+answered**, and if it ran out or changed it asks you to open Mimir.
+Anything else opens **Needs you**. See [approvals from a lock screen](tools-and-safety.md#allow-ask-deny).
+
+Mimir encrypts each notification for its device (RFC 8291). Your browser's push service sees delivery timing, size,
+urgency and the subscription address, never the text. A device set up before encryption gets an empty alert for approvals
+until Mimir is next opened there. The app still needs a connection to the server.
 
 Some push services require contact information. Set `MIMIR_PUSH_CONTACT` on the server to a contact URI
 such as `mailto:admin@example.org` or an HTTPS contact page and restart the server. This contact is shared
@@ -144,7 +163,7 @@ browser tool and the base images are fixed versions, so a rebuild doesn't change
 ## Without Docker
 
 ```sh
-cargo build --release -p mimir && (cd ui && npm ci && npm run build)
+cargo build --release -p mimir && (cd ui && npm ci && npm run build)   # --features local-whisper: transcription built in (needs cmake, libclang)
 MIMIR_UI_DIR=ui/dist mimir server --listen 127.0.0.1:8080
 ```
 
@@ -180,6 +199,17 @@ and deleting a bot deletes its tokens.
 Copy `~/.mimir/mimir.db` into the server's data volume before its first start, then re-enter messaging-app tokens on
 the server (the desktop keeps them in the OS keychain, not the database).
 
+## Dictation
+
+The web app's microphone button ([Dictate](bots-and-chats.md)) works only when the browser reaches Mimir over
+`https://` (the domain or `.ts.net` options above) or on `localhost`, as for notifications. The image transcribes on
+the server itself, so the recording stays there: the speech model (about 150 MB) downloads from Hugging Face the
+first time, takes about 500 MB of memory while in use, and is let go of after 10 minutes unused. Two people
+dictating at once take turns. This needs a processor with AVX2 on Intel or AMD (most since 2013–2015, but not
+many Celeron, Pentium and Atom chips in small home servers; any ARM one will do); without it, or on a server built
+without Docker, add an OpenAI-compatible key (Settings → AI keys) and recordings
+go to that service instead, or install `whisper-cli`.
+
 ## How the server works
 
 `mimir server` runs the same host as the desktop app: every bot's Telegram / Slack / Discord connection, the routine
@@ -194,6 +224,7 @@ A bot's file workspace is on the server (`files/chat-<id>/` in the data folder; 
 not on the computer you open the web UI from: see [Where the files are](memory.md#files).
 
 Email, web search, the file workspaces and the skill library work the same on a server: set them up in the web UI's
-Settings ([Connect your email, calendar and web search](connect.md)). The calendar link is set under Meetings, which
-is in the desktop app only, so a server's bots can't read a calendar yet (add-to-calendar links work everywhere). The
-server doesn't update itself: see [Updating](#updating).
+Settings ([Connect your email, calendar and web search](connect.md)). A server's bots read your calendar through
+**Settings → Read your calendar** (a Google or Microsoft sign-in) and add events through Google Calendar (with adding
+ticked) or a CalDAV calendar; only the iCal link, set under Meetings, is desktop-only. The server doesn't update
+itself: see [Updating](#updating).

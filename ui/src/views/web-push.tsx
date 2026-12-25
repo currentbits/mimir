@@ -1,18 +1,27 @@
-// Settings → Browser notifications (the web app only): a ping on this phone or computer when something waits for your
-// OK, and how to install Mimir as an app. The push carries nothing: the service worker (public/sw.js) shows the same
-// generic line every time and opens Needs you, so no names or details pass through the browser's push service.
-// Asking the browser for permission happens only when you turn it on.
+// Settings → Browser notifications (the web app only): this phone or computer tells you what you chose (approvals,
+// failures, finished work), and how to install Mimir as an app. Mimir encrypts each push for this device, so the
+// browser's push service can't read it; without "Show details" it's one generic line per kind, with it the bot and
+// the first words (and Allow / Deny on small asks, where the browser shows buttons). The service worker
+// (public/sw.js) shows it and opens the app. Asking the browser for permission happens only when you turn it on.
 import { useCallback, useEffect, useState } from 'react'
 import { inDesktop, invoke } from '../api'
 import { Group, Icon, Row, Switch } from '../ui'
 
-type Status = { public_key: string; subscribed: boolean }
+type Prefs = { approvals: boolean; failures: boolean; finished: boolean; details: boolean }
+type Status = { public_key: string; subscribed: boolean; keys: boolean; device: string | null } & Prefs
 type Install = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> }
 
 /** You turned it on in this browser: keep the server in step when the browser changes its address. */
 const OPT_IN = 'mimir.push'
 const optedIn = () => { try { return localStorage.getItem(OPT_IN) === '1' } catch { return false } }
-const setOptedIn = (on: boolean) => { try { if (on) localStorage.setItem(OPT_IN, '1'); else localStorage.removeItem(OPT_IN) } catch { /* private mode */ } }
+/** Which device Mimir knows this browser as (an id, not its address): when the browser replaces its subscription, the
+ *  new one takes over that device's choices. */
+const DEVICE = 'mimir.push.device'
+const lastDevice = () => { try { return localStorage.getItem(DEVICE) ?? '' } catch { return '' } }
+const setDevice = (id: string | null | undefined) => { try { if (id) localStorage.setItem(DEVICE, id); else localStorage.removeItem(DEVICE) } catch { /* private mode */ } }
+const setOptedIn = (on: boolean) => {
+  try { if (on) localStorage.setItem(OPT_IN, '1'); else { localStorage.removeItem(OPT_IN); setDevice(null) } } catch { /* private mode */ }
+}
 
 const ua = navigator.userAgent
 const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
@@ -35,6 +44,12 @@ function sameKey(sub: PushSubscription, key: Uint8Array) {
   const a = new Uint8Array(k)
   return a.length === key.length && a.every((x, i) => x === key[i])
 }
+
+/** What the server needs to encrypt for this browser (the subscription's own keys, made by the browser). */
+const keysOf = (sub: PushSubscription) => { const k = sub.toJSON().keys; return k?.p256dh && k.auth ? { p256dh: k.p256dh, auth: k.auth } : undefined }
+/** Tell Mimir about this browser's subscription, as the one it replaces if the browser changed it. */
+const subscribeHere = async (sub: PushSubscription) =>
+  setDevice(await invoke<string>('web_push_subscribe', { endpoint: sub.endpoint, keys: keysOf(sub), replaces: lastDevice() }))
 
 const registration = () => ('serviceWorker' in navigator ? navigator.serviceWorker.getRegistration('/') : Promise.resolve(undefined))
 const currentSub = async () => (await registration())?.pushManager.getSubscription() ?? null
@@ -83,9 +98,11 @@ export async function syncWebPush(): Promise<void> {
     await sub.unsubscribe()
     sub = null
   }
-  if (sub && st.subscribed) return
+  // Known, and with its keys (a device from before sends them now, and keeps its approvals-only choice until you
+  // change it).
+  if (sub && st.subscribed && (st.keys || !keysOf(sub))) return setDevice(st.device)
   sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
-  await invoke('web_push_subscribe', { endpoint: sub.endpoint })
+  await subscribeHere(sub)
 }
 
 /**
@@ -109,7 +126,7 @@ export async function webPushSignOut(): Promise<void> {
 
 // ---- the settings group ----
 
-type State = { permission: NotificationPermission; endpoint: string | null; serverHas: boolean; key: string | null }
+type State = { permission: NotificationPermission; endpoint: string | null; serverHas: boolean; key: string | null; keys: boolean; prefs: Prefs }
 
 export function WebPush() {
   const [sup] = useState(support)
@@ -124,7 +141,10 @@ export function WebPush() {
       await syncWebPush().catch(e => setMsg(`Couldn’t reconnect notifications: ${say(e)}`))
       const sub = await currentSub()
       const s = await status(sub?.endpoint)
-      setSt({ permission: Notification.permission, endpoint: sub?.endpoint ?? null, serverHas: s.subscribed, key: s.public_key })
+      setSt({
+        permission: Notification.permission, endpoint: sub?.endpoint ?? null, serverHas: s.subscribed, key: s.public_key, keys: s.keys,
+        prefs: { approvals: s.approvals, failures: s.failures, finished: s.finished, details: s.details },
+      })
       setLoadErr(null)
     } catch (e) {
       setLoadErr(say(e))
@@ -166,7 +186,7 @@ export function WebPush() {
         throw new Error(`This browser couldn’t set up push (${say(e)}). Some browsers turn it off: in Brave, allow Google services for push messaging in its privacy settings.`)
       }
       try {
-        await invoke('web_push_subscribe', { endpoint: sub.endpoint })
+        await subscribeHere(sub)
       } catch (e) {
         // Don't leave a subscription behind that the server doesn't know.
         await sub.unsubscribe().catch(() => {})
@@ -214,9 +234,24 @@ export function WebPush() {
     }
   }
 
+  /** One of this browser's choices, saved at once. */
+  const choose = async (patch: Partial<Prefs>) => {
+    if (!st?.endpoint) return
+    setBusy(true)
+    setMsg(null)
+    try {
+      await invoke('web_push_prefs', { endpoint: st.endpoint, ...patch })
+      setSt({ ...st, prefs: { ...st.prefs, ...patch } })
+    } catch (e) {
+      setMsg(`Couldn’t save that: ${say(e)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   if (inDesktop) return null
 
-  const note = msg ?? loadErr ?? 'Only when something waits for your approval, and only a generic “Something is waiting for your approval”: no names or details go to the browser’s push service. Tap it to open Needs you. This is for this browser only; turn it on on each device you want pinged.'
+  const note = msg ?? loadErr ?? 'For this browser only: turn it on on each device you want to hear from. Mimir encrypts each notification for this device, so the browser’s push service can’t read it. Nothing is sent in quiet hours, and while you’re using Mimir it waits a minute.'
   const blocked = st?.permission === 'denied'
   const desc = sup === 'insecure' ? 'Needs Mimir to be reached over https:// (or on this computer as localhost).'
     : sup === 'install-first' ? 'On iPhone and iPad, add Mimir to your Home Screen first (see below), open it from there, and turn this on in its Settings. Needs iOS 16.4 or later.'
@@ -224,21 +259,35 @@ export function WebPush() {
     : loadErr ? 'Couldn’t check with Mimir. It retries when you come back to this page.'
     : !st ? 'Checking…'
     : blocked ? blockedHelp()
-    : on ? 'On for this browser.'
+    : on && !st.keys ? 'On for approvals only: this browser didn’t give Mimir what it needs to say more. Turn it off and on again to choose.'
+    : on ? 'On for this browser. Choose what it tells you:'
     : st.endpoint && !st.serverHas ? 'Mimir no longer has this device. Turn it on again to reconnect.'
     : 'Off for this browser.'
 
   return (
     <Group title="Browser notifications" note={note}>
-      <Row icon={<Icon name="inbox" size={15} />} title="Notify me about approvals" desc={desc}>
+      <Row icon={<Icon name="inbox" size={15} />} title="Notifications in this browser" desc={desc}>
         {on && <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => void test()}>Send a test</button>}
-        <Switch label="Notify me about approvals" checked={on} disabled={busy || sup !== 'ok' || !st || (blocked && !on)}
+        <Switch label="Notifications in this browser" checked={on} disabled={busy || sup !== 'ok' || !st || (blocked && !on)}
           onChange={v => void (v ? enable() : disable())} />
       </Row>
+      {on && st.keys && CHOICES.map(([k, title, says]) => (
+        <Row key={k} title={title} desc={says}>
+          <Switch label={title} checked={st.prefs[k]} disabled={busy} onChange={v => void choose({ [k]: v })} />
+        </Row>
+      ))}
       <InstallRow />
     </Group>
   )
 }
+
+/** What this browser may tell you about, each its own choice. */
+const CHOICES: [keyof Prefs, string, string][] = [
+  ['approvals', 'Approvals', 'When something waits for your OK.'],
+  ['failures', 'Failures', 'When a routine starts failing or gets paused for it, and when Mimir stops a reply that took too long.'],
+  ['finished', 'Finished work', 'When a routine has something to tell you, or a reply you asked for took 5 minutes or more.'],
+  ['details', 'Show details', 'Which bot and routine or chat, and the first words. Anyone who sees your lock screen can read them. Small requests that are easy to undo also get Allow and Deny (not on iPhone), and some phones let anyone tap those without unlocking.'],
+]
 
 /** How to allow notifications again once they're blocked: the browser won't ask a second time. */
 function blockedHelp() {

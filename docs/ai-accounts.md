@@ -42,8 +42,9 @@ set up Brave Search or your own SearXNG once in Settings → Web search, and eve
   your Claude or Cursor settings. Grok's own memory and `/goal` stay off, so bots can't read each other's notes and
   incognito chats leave nothing behind. A message that starts with `/` reaches the bot as written; Grok doesn't run
   it as one of its commands. Bots on Grok search the web, but not X: Grok Build can't yet turn on X search without
-  also turning on its shell and file tools. On Grok Build 1.0.62 and later, a run waits at most 10 minutes (a turn's
-  limit) for background work after the answer, rather than until an open goal ends.
+  also turning on its shell and file tools. On Grok Build 1.0.62 and later, a run waits for background work after
+  the answer no longer than its reply may take (10 minutes, or up to an hour after Wait; a routine's 10), rather than
+  until an open goal ends.
   Plans: since October 2026 Grok comes with [The X Subscription](https://x.ai/news/x-subscription) (Free, Plus,
   Premium, Super, Ultra). Any of them can sign in, but Free and Plus allow little use; Premium ($30 a month, with
   SuperGrok's and X Premium+'s benefits) or higher suits bots that run all day. SuperGrok and X Premium+ plans you

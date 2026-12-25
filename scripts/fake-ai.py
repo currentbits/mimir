@@ -22,13 +22,18 @@ A routine asked to say URGENT when the person's rule holds, about something DELA
 Anything else gets "OK: <your message>". A message with SLOW in it is answered after 3 seconds (any bot), for
 switching away mid-reply; "SLOW <n>" waits n seconds. "LONG <n>" answers with about n characters in paragraphs
 ("Paragraph 1: …"), for replies split into parts; "TRICKLE <n>" streams its answer a word at a time for n seconds
-(when asked to stream), for drafts that get edited. Each request is logged to stdout.
+(when asked to stream), for drafts that get edited; "STALL <n>" streams one word, then nothing for n seconds, for a
+reply stopped when nothing happens. Each request is logged to stdout.
 
 It also stands in for ChatGPT's sign-in and Responses API ("Sign in with ChatGPT"): start the server with
 MIMIR_CHATGPT_AUTH=http://127.0.0.1:8899 MIMIR_CHATGPT_API=http://127.0.0.1:8899/v1. The fake sign-in code is
 "nonce:<the nonce from the sign-in address>". Requests that break the route's rules (stored items, tools outside a
 namespace, forbidden fields) get the 400 the real one would; web search is "not offered", and LIMIT in a message
 answers with the plan's usage limit.
+
+Speech to text (/v1/audio/transcriptions, whisper-1, for dictation and voice notes with the OpenAI-compatible key):
+start the server with OPENAI_BASE_URL=http://127.0.0.1:8899/v1. A WAV with sound in it is heard as "Fake words from
+<n.n> seconds of audio"; a silent one as "".
 
 And for xAI's device-code sign-in ("Sign in with your Grok plan"): start the server with MIMIR_XAI_AUTH=http://127.0.0.1:8899
 MIMIR_XAI_API=http://127.0.0.1:8899/v1. The code counts as confirmed on the second time Mimir asks; NOPLAN in a message
@@ -84,6 +89,18 @@ class H(BaseHTTPRequestHandler):
                         "usage": {"prompt_tokens": 10, "completion_tokens": 5}}).encode()
         self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
+    def transcribe(self, raw):
+        # The multipart body's file part: a 16-bit WAV. Its length, and whether any of it is louder than a whisper.
+        wav = raw[raw.find(b"RIFF"):] if b"RIFF" in raw else b""
+        at = wav.find(b"data")
+        data = wav[at + 8:at + 8 + int.from_bytes(wav[at + 4:at + 8], "little")] if at >= 0 else b""
+        samples = [int.from_bytes(data[i:i + 2], "little", signed=True) for i in range(0, len(data) - 1, 2)]
+        if not samples:
+            return self.send_json(400, {"error": {"message": "no audio file"}})
+        loud = max(abs(x) for x in samples) > 300
+        print(f"[transcribe] {len(samples) / 16000:.1f} s loud={loud}", flush=True)
+        self.send_json(200, {"text": f"Fake words from {len(samples) / 16000:.1f} seconds of audio" if loud else ""})
+
     def send_json(self, status, v):
         b = json.dumps(v).encode()
         self.send_response(status); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
@@ -98,6 +115,8 @@ class H(BaseHTTPRequestHandler):
             return self.oauth(dict(urllib.parse.parse_qsl(raw.decode())))
         if self.path.startswith("/oauth2/"):
             return self.xai_oauth(dict(urllib.parse.parse_qsl(raw.decode())))
+        if self.path.endswith("/audio/transcriptions"):
+            return self.transcribe(raw)
         req = json.loads(raw or b"{}")
         if self.path.endswith("/responses"):
             return self.respond_api(req)
@@ -114,9 +133,17 @@ class H(BaseHTTPRequestHandler):
             time.sleep(int((re.search(r"SLOW (\d+)", last_user) or [0, 3])[1]))
         if (m := re.search(r"TRICKLE (\d+)", last_user)) and req.get("stream") and last.get("role") == "user":
             self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
-            for i in range(int(m[1]) * 4):
-                self.wfile.write(b"data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": f"word{i} "}}]}).encode() + b"\n\n"); self.wfile.flush(); time.sleep(0.25)
-            self.wfile.write(b'data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n'); return
+            try:
+                for i in range(int(m[1]) * 4):
+                    self.wfile.write(b"data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": f"word{i} "}}]}).encode() + b"\n\n"); self.wfile.flush(); time.sleep(0.25)
+                self.wfile.write(b'data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # Mimir stopped the reply
+            return
+        if (m := re.search(r"STALL (\d+)", last_user)) and req.get("stream") and last.get("role") == "user":
+            self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
+            self.wfile.write(b"data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": "Looking "}}]}).encode() + b"\n\n"); self.wfile.flush()
+            time.sleep(int(m[1])); return
         if (m := re.search(r"LONG (\d+)", last_user)) and last.get("role") == "user":
             paras = [f"Paragraph {i}: " + "lorem ipsum dolor " * 20 for i in range(1, int(m[1]) // 375 + 2)]
             return self.reply({"role": "assistant", "content": "\n\n".join(paras)})

@@ -2,7 +2,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Face, type Mood } from './face'
 import { pigment, type Look } from './format'
-import { inDesktop, localInvoke, platform } from './api'
+import { inDesktop, invoke, localInvoke, platform } from './api'
+import { allowMic, MAX_SECS, micBlocked, record, toPcm, WARN_SECS, type Recording } from './dictate'
 
 // ---------------- icons (24px grid, stroked) ----------------
 
@@ -46,6 +47,8 @@ const PATHS: Record<string, string> = {
   inbox: 'M3.5 13.5h4.5l1.5 2.5h5l1.5-2.5h4.5M3.5 13.5 6.2 5.6A1.5 1.5 0 0 1 7.6 4.5h8.8a1.5 1.5 0 0 1 1.4 1.1l2.7 7.9V18a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18v-4.5Z',
   pin: 'M9 4.5h6l-1 5.5 3 3v1.5H7V13l3-3-1-5.5ZM12 15v5',
   mic: 'M12 3.5a3 3 0 0 0-3 3V12a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3ZM6 11.5a6 6 0 0 0 12 0M12 17.5v3',
+  speaker: 'M4.5 9.5h3L12 5.5v13l-4.5-4h-3v-5ZM15.5 9.5a3.5 3.5 0 0 1 0 5M18 7a7 7 0 0 1 0 10',
+  stop: 'M7.5 7.5h9v9h-9z',
   archive: 'M4 5h16v4H4zM5.5 9v10h13V9M10 13h4',
   file: 'M14 3H7a1.5 1.5 0 0 0-1.5 1.5v15A1.5 1.5 0 0 0 7 21h10a1.5 1.5 0 0 0 1.5-1.5V7.5L14 3Zm0 0v4.5h4.5M9 13h6M9 16.5h6',
   incognito: 'M7.5 11V8a4.5 4.5 0 0 1 9 0v3M5.5 11h13v9.5h-13Z',
@@ -312,9 +315,221 @@ export function AskHost() {
 const TALK_KEY = platform === 'mac' ? 'Alt' : 'Control'
 export const talkLabel = platform === 'mac' ? '⌥' : 'Ctrl'
 
+export type TalkState = 'idle' | 'listening' | 'writing'
+/** A line about dictation under the box: a problem (with Try again when the recording is kept), or the way to the
+ *  setting it needs. */
+export type TalkNote = { text: string; retry?: boolean; setting?: boolean }
+/** Dictation in a browser or on a phone: how long it's been, what to say, and its buttons. */
+export type WebTalk = {
+  secs: number; warn: boolean; hold: boolean; first: string | null; note: TalkNote | null
+  /** The level dot (a ref): its --level follows the voice, or it pulses where the browser can't say. */
+  meter: (el: HTMLSpanElement | null) => void
+  /** Stop and write out what was said (the chat was covered by another page). */
+  stop: () => void
+  cancel: () => void; retry: () => void; dismiss: () => void
+}
+type Talk = {
+  state: TalkState; web: WebTalk | null
+  keys: { onKeyDown: (e: React.KeyboardEvent) => void; onKeyUp: (e: React.KeyboardEvent) => void; onBlur: () => void }
+  press: { onPointerDown: (e: React.PointerEvent) => void; onPointerUp: (e: React.PointerEvent) => void; onPointerLeave?: () => void; onClick?: (e: React.MouseEvent) => void; onKeyDown?: (e: React.KeyboardEvent) => void; onMouseDown: (e: React.MouseEvent) => void }
+}
+
+/** Where this browser last agreed its recordings may go ("local", or the service's host): asked again if it changes. */
+const AGREED = 'mimir.dictation-to'
+const SILENT = 'I didn’t hear anything. Check the microphone and try again.'
+/** The server's own words about a recording it refused (already plain); anything else (a library's or a network's
+ *  reason) is said plainly here instead. */
+const OWN = /over \d+ minutes|isn't readable|OpenAI-compatible key/
+
+/** Dictation in a browser or on a phone (dictate.ts records and resamples; the server writes it out). A finger or a
+ *  key taps to start and taps to stop; a mouse holds as on the desktop, and a short click starts it too. The words go
+ *  in the box, never sent by themselves. The microphone is released on stop, Cancel, leaving the chat, the page being
+ *  hidden for 30 s, an error, or 5 minutes (a warning a minute before). */
+function useWebTalk(add: (words: string) => void): Talk {
+  const [state, setState] = useState<TalkState>('idle')
+  const [secs, setSecs] = useState(0)
+  const [note, setNote] = useState<TalkNote | null>(null)
+  const [first, setFirst] = useState<string | null>(null)
+  const [hold, setHold] = useState(false)
+  const rec = useRef<Recording | null>(null)
+  // A newer start, Cancel or leaving the chat makes an answer still on its way stale: it's dropped, never put in a box.
+  const gen = useRef(0)
+  // Starting (a question, the browser's permission), recording or writing out: one at a time.
+  const busy = useRef(false)
+  // Where this recording may go, and a recording that couldn't be written out yet (kept in memory for Try again).
+  const to = useRef('')
+  const kept = useRef<{ pcm: string; to: string } | null>(null)
+  const pressed = useRef(0), began = useRef(0), byMouse = useRef(false)
+  const meter = useRef<HTMLSpanElement | null>(null)
+  const added = useRef(add)
+  useLayoutEffect(() => { added.current = add })
+
+  const finish = () => { busy.current = false; setState('idle') }
+  const cancel = () => {
+    gen.current++
+    rec.current?.cancel()
+    rec.current = null
+    kept.current = null
+    busy.current = false
+    setState('idle'); setHold(false); setFirst(null); setNote(null)
+  }
+  useEffect(() => () => { gen.current++; rec.current?.cancel(); rec.current = null }, [])
+
+  /** Where the voice will go, asked the first time it leaves the server (and again when that changes); null: not now. */
+  const agreed = async (): Promise<string | null> => {
+    const { goes_to } = await invoke<{ goes_to: string | null }>('transcribe_dictation', { engine: true })
+    if (!goes_to) {
+      setNote({ text: 'To dictate here, the server needs speech to text: add an OpenAI-compatible key in Settings → AI keys.', setting: true })
+      return null
+    }
+    if (localStorage.getItem(AGREED) === goes_to) return goes_to
+    if (goes_to === 'local') setFirst('Your voice stays on your server.')
+    else if (!await ask(`To write out what you say, your recording goes to ${goes_to} (the service your OpenAI-compatible key is for). Mimir doesn’t keep it. Dictate this way?`, 'Dictate')) return null
+    localStorage.setItem(AGREED, goes_to)
+    return goes_to
+  }
+
+  const send = async (k: { pcm: string; to: string }, g: number): Promise<void> => {
+    kept.current = k
+    setState('writing'); setNote(null)
+    try {
+      const { text } = await invoke<{ text: string }>('transcribe_dictation', { pcm: k.pcm, to: k.to })
+      if (g !== gen.current) return
+      kept.current = null
+      finish()
+      if (text.trim()) added.current(text.trim())
+      else setNote({ text: SILENT })
+    } catch (e) {
+      if (g !== gen.current) return
+      if (/has changed/.test(String(e))) {
+        localStorage.removeItem(AGREED)
+        const now = await agreed().catch(() => null)
+        if (g !== gen.current) return
+        if (now) return send({ pcm: k.pcm, to: now }, g)
+        kept.current = null
+        return finish()
+      }
+      finish()
+      setNote({ retry: true, text: e instanceof TypeError ? 'Couldn’t reach Mimir. Your recording is kept.'
+        : OWN.test(String(e)) ? `Couldn’t write it out: ${e}.`
+        : `${k.to === 'local' ? 'The server' : `The speech service (${k.to})`} couldn’t write it out this time. Your recording is kept.` })
+    }
+  }
+
+  const stop = () => {
+    const r = rec.current
+    if (!r) return
+    rec.current = null
+    const g = gen.current
+    setState('writing'); setHold(false); setFirst(null)
+    r.stop().then(toPcm).then(({ pcm, silent }) => {
+      if (g !== gen.current) return
+      if (!silent) return send({ pcm, to: to.current }, g)
+      finish()
+      setNote({ text: SILENT })
+    }).catch(() => { if (g === gen.current) { finish(); setNote({ text: 'That recording couldn’t be read. Try again.' }) } })
+  }
+
+  const start = async () => {
+    if (busy.current) return
+    setNote(null)
+    kept.current = null
+    const blocked = micBlocked()
+    // The same words as for notifications.
+    if (blocked === 'https') return setNote({ text: 'Dictation needs Mimir to be reached over https:// (or on this computer as localhost).' })
+    if (blocked) return setNote({ text: 'This browser can’t record from a microphone.' })
+    busy.current = true
+    const g = ++gen.current
+    let where: string | null
+    try { where = await agreed() } catch (e) {
+      if (g === gen.current) {
+        busy.current = false
+        setNote({ text: e instanceof TypeError ? 'Couldn’t reach Mimir. Check the connection and try again.' : 'Dictation isn’t available right now. Try again in a moment.' })
+      }
+      return
+    }
+    if (!where || g !== gen.current) { if (g === gen.current) busy.current = false; return }
+    try {
+      const r = await record(() => stop())
+      if (g !== gen.current) return r.cancel()
+      rec.current = r
+      to.current = where
+      began.current = Date.now()
+      setSecs(0); setHold(pressed.current > 0); setState('listening')
+    } catch (e) {
+      if (g !== gen.current) return
+      busy.current = false
+      setFirst(null)
+      const name = (e as DOMException)?.name
+      setNote({ text: name === 'NotAllowedError' || name === 'SecurityError' ? allowMic()
+        : name === 'NotFoundError' || name === 'OverconstrainedError' ? 'No microphone found. Connect one (or check it’s switched on), then try again.'
+        : name === 'NotReadableError' || name === 'AbortError' ? 'The microphone is busy in another app, or wouldn’t start. Close that app and try again.'
+        : 'The microphone wouldn’t start. Try again.' })
+    }
+  }
+
+  // While recording: the clock, the level, the 5-minute stop, the screen kept on, and a stop if the page stays hidden.
+  useEffect(() => {
+    if (state !== 'listening') return
+    let lock: WakeLockSentinel | null = null, over = false
+    navigator.wakeLock?.request('screen').then(l => { if (over) void l.release(); else lock = l }, () => {})
+    let hidden = document.hidden ? Date.now() : 0
+    const seen = () => { hidden = document.hidden ? Date.now() : 0 }
+    document.addEventListener('visibilitychange', seen)
+    const tick = setInterval(() => {
+      const s = (Date.now() - began.current) / 1000
+      setSecs(Math.floor(s))
+      const l = rec.current?.level() ?? -1
+      meter.current?.style.setProperty('--level', String(Math.max(0, l)))
+      meter.current?.classList.toggle('pulse', l < 0)
+      if (s >= MAX_SECS || (hidden && Date.now() - hidden >= 30_000)) stop()
+    }, 100)
+    return () => { over = true; clearInterval(tick); document.removeEventListener('visibilitychange', seen); void lock?.release().catch(() => {}) }
+  }, [state]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const toggle = () => { if (rec.current) stop(); else void start() }
+  const busyNow = () => state !== 'idle'
+  return {
+    state,
+    web: { secs, warn: secs >= WARN_SECS, hold, first, note, meter: el => { meter.current = el }, stop, cancel, dismiss: () => { kept.current = null; setNote(null) },
+      retry: () => { const k = kept.current; if (k && !busy.current) { busy.current = true; void send(k, ++gen.current) } } },
+    // Escape in the box drops a recording; the hold-a-key shortcut is the desktop app's.
+    keys: { onKeyDown: e => { if (e.key === 'Escape' && busyNow()) { e.preventDefault(); cancel() } }, onKeyUp: () => {}, onBlur: () => {} },
+    press: {
+      onPointerDown: e => {
+        byMouse.current = e.pointerType === 'mouse'
+        if (!byMouse.current || e.button !== 0) return
+        if (rec.current) return stop()
+        pressed.current = Date.now()
+        e.currentTarget.setPointerCapture?.(e.pointerId)
+        void start()
+      },
+      onPointerUp: e => {
+        if (e.pointerType !== 'mouse') return
+        const at = pressed.current
+        pressed.current = 0
+        setHold(false)
+        // Held, not clicked: letting go stops, as on the desktop. A short click leaves it recording until the next.
+        if (at && rec.current && began.current >= at && Date.now() - at >= 400) stop()
+      },
+      // A finger or pen, or Enter / Space (no pointer at all): tap to start, tap to stop.
+      onClick: e => { if (e.detail === 0 || !byMouse.current) toggle(); byMouse.current = false },
+      onKeyDown: e => { if (e.key === 'Escape' && busyNow()) { e.preventDefault(); cancel() } },
+      // Focus stays in the text box (a phone keeps its keyboard as it was).
+      onMouseDown: e => e.preventDefault(),
+    },
+  }
+}
+
+/** Dictation into a text box: the desktop app's own (push-to-talk, below), or the browser's (above). */
+export function useHoldToTalk(add: (words: string) => void, fail: (e: string) => void): Talk {
+  const desktop = useDesktopTalk(add, fail), web = useWebTalk(add)
+  return inDesktop ? desktop : web
+}
+
 /** Push-to-talk (desktop): hold the key on its own and speak; on release, whisper.cpp on this computer writes the words
  *  into the box. Nothing is sent. The key with another one (⌥E for é, Ctrl+C) types as usual and drops the recording. */
-export function useHoldToTalk(add: (words: string) => void, fail: (e: string) => void) {
+function useDesktopTalk(add: (words: string) => void, fail: (e: string) => void): Talk {
   const [state, setState] = useState<'idle' | 'listening' | 'writing'>('idle')
   const timer = useRef<number | undefined>(undefined)
   const started = useRef<Promise<boolean> | null>(null)
@@ -348,7 +563,7 @@ export function useHoldToTalk(add: (words: string) => void, fail: (e: string) =>
     setState('listening')
     started.current = localInvoke('dictate', { action: 'start' }).then(() => true, err => { fail(String(err)); return false })
   }
-  return { state, keys: { onKeyDown, onKeyUp, onBlur: () => stop(false) }, press: {
+  return { state, web: null, keys: { onKeyDown, onKeyUp, onBlur: () => stop(false) }, press: {
     onPointerDown: begin, onPointerUp: () => stop(true), onPointerLeave: () => stop(true),
     // Focus stays in the text box: moving it would blur the box, and its blur drops the recording just started.
     onMouseDown: (e: React.MouseEvent) => e.preventDefault(),

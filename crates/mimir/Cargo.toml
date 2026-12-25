@@ -4,6 +4,11 @@ version.workspace = true
 edition = "2024"
 license = "AGPL-3.0-only"
 
+[features]
+# whisper.cpp built in (the server image turns it on): dictation and voice notes need no key and stay on the server.
+# Needs cmake and libclang to build, so plain builds leave it out.
+local-whisper = ["mimir-core/local-whisper"]
+
 [dependencies]
 anyhow = "1.0.104"
 axum = "0.8.9"
@@ -14,3 +19,7 @@ ring = "0.17.14"
 serde_json = "1.0.151"
 tokio = { version = "1.53.2", features = ["full"] }
 tower-http = { version = "0.7.1", features = ["fs", "cors", "compression-gzip"] }
+
+[dev-dependencies]
+# Tests write as another process would (a routine's run, an edit), through a second connection.
+rusqlite = "0.40.2"

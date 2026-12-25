@@ -132,7 +132,43 @@ Open **Settings → Read your calendar** and choose a service.
 
 Sign in to grant read access. Mimir checks the coming week and shows the connected address. This reads timed
 events on the primary calendar, including invitees, for meetings, calendar routines and private chats.
-Adding events still requires a separate CalDAV connection or opening an add-to-calendar link yourself.
+
+### Let bots add events to Google Calendar (optional)
+
+Tick **Let bots add events (each one asks you first)** before **Sign in with Google**. It's off unless you tick it, and
+a connection you already have stays read-only until you do: **Let bots add events** on it signs in again with the box
+ticked.
+
+- **Your Google app needs the scope once.** In the Google Cloud console, open your project's **Google Auth Platform →
+  Data access → Add or remove scopes**, and add `https://www.googleapis.com/auth/calendar.events.owned` next to
+  `.../auth/calendar.readonly`. Save.
+- **Google's screen says more than Mimir does.** It asks to *See, create, change, and delete events on Google
+  calendars you own*: that's Google's narrowest permission that can add an event to your own calendar. Mimir only
+  ever adds: it never changes or deletes an event, never invites anyone, and sends no invitations or emails.
+- **You can untick it on Google's screen.** Mimir then says *Google didn't allow adding events*, keeps reading your
+  calendar, and bots give you add-to-calendar links as before.
+- **Stop adding** turns it off at once in Mimir; reading carries on. Google still lists the permission: signing in
+  again with the box unticked doesn't take it back. To end it at Google, remove your app under your Google account's
+  third-party connections, then sign in again (box unticked) if you still want bots to read your calendar.
+- **Testing status lasts seven days.** While your app's consent screen is *External* and in *Testing*, Google ends
+  the sign-in after seven days (for reading too): Mimir then says the sign-in expired, and **Sign in again** fixes it
+  for another week. To stop that, open **Google Auth Platform → Audience** and choose **Publish app**. Google may show
+  a "Google hasn't verified this app" warning when you sign in: it's your own app, so choose **Advanced → Go to …**.
+  Your app doesn't need Google's verification for your own use.
+
+Each event asks you first (unless you press **Always** on one, which counts for that calendar only: once events go to
+another one, it asks again), on a card that names the calendar and the account:
+"Add to Google Calendar (you@gmail.com): Tue 13 Oct 2026 15:00–16:00, "Dentist" at Tandarts Zuid". Once added, the
+bot gives you the event's link, to open, change or delete it yourself.
+
+- **Time zones.** A time is read in your Google calendar's own time zone (from its settings), not the computer's or
+  server's. When the two differ (a server on UTC, say), the card names the calendar's zone, so what you approve is
+  what lands. A time that doesn't exist (when the clocks go forward) is refused; one that happens twice (when they go
+  back) is the first one, and the card says so.
+- **Shared calendars.** Events go on your primary calendar. If you share it, the people you share it with see them,
+  like any event you add yourself.
+- **CalDAV comes first.** With a CalDAV calendar connected in **Settings → Calendar** as well, events go there, as
+  before. Both settings say where events go.
 
 One signed-in calendar is active at a time. **Sign in again** renews the connection. **Disconnect** removes it
 from Mimir. If you also saved an iCal link, Mimir uses it when the account cannot be read or after you disconnect.
@@ -170,16 +206,22 @@ Calendar** with an app password (it uses CalDAV, the standard calendar protocol)
 
 The user name is your address. If you connected the same account's email, the server is filled in and the password
 can stay empty. **Connect** signs in and finds your calendars; it picks the first one that takes events, and
-**Other calendar** lets you choose another. For Google Calendar and Outlook, bots offer add-to-calendar links (below).
+**Other calendar** lets you choose another. Google Calendar can add events through its own sign-in (above); for
+Outlook, bots offer add-to-calendar links (below).
+
+Times without a zone are read in this computer's (or server's) time zone, as before; check the time on the card when
+the server runs on UTC.
 
 ### What bots can then do
 
 - **Read** it between two dates, in a chat with you: "what's on tomorrow?", "when am I free on Thursday?". Invites
   come from anyone, so their titles are outside content.
-- **Add to it**: "put the dentist on Tuesday at 3 in my calendar". With a calendar connected for adding (step 3), the
-  bot asks first, with the whole event on the card ("Add to Home: Tue 13 Oct 15:00–16:00, "Dentist" at Tandarts
-  Zuid"), then adds it. You can press **Always** for this one. Without, it gives you an **add to calendar** link for
-  Google Calendar and one for Outlook, with the time, place and notes filled in; you open one and save it.
+- **Add to it**: "put the dentist on Tuesday at 3 in my calendar". With a calendar connected for adding (Google
+  Calendar with adding on, or step 3), the bot asks first, with the whole event on the card ("Add to Home
+  (you@icloud.com): Tue 13 Oct 15:00–16:00, "Dentist" at Tandarts Zuid"), then adds it, and says if it overlaps
+  something already there. One event at a time, with no invitees and no repeats. You can press **Always** for this
+  one. Without, it gives you an **add to calendar** link for Google Calendar and one for Outlook, with the time, place
+  and notes filled in; you open one and save it.
 
 ## Web search
 

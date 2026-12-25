@@ -29,7 +29,11 @@ to the services you connected.
 - **The daily tidy-up** reads a chat's recent conversation with all your bots, on the AI account of the bot that does
   the tidy-up (Settings). So a conversation with a bot on a local model reaches that account too, if it's a cloud one.
 - **Voice notes** are transcribed with your OpenAI-compatible key if you added one, else on the computer the bot runs
-  on. **Push-to-talk** in the app always transcribes on your computer.
+  on. **Push-to-talk** in the app always transcribes on your computer. **Dictation** in the web app sends the
+  recording to your server, which transcribes it itself if it can (the Docker image can), else sends it to your
+  OpenAI-compatible key's service; Mimir tells you which before the first recording, and asks first for the second.
+  The recording isn't kept: not in the database, the logs or backups (a temporary file in Mimir's folder, readable
+  only by Mimir, is deleted at once, or when Mimir next starts if it was stopped halfway). Nothing of it is in an incognito chat either. **Read aloud** uses only voices on your own device.
 - **Scanned PDFs**: their pages go to the bot's AI account as photos, unless you set a local document model
   (Settings → Scanned PDFs). Then they go to Ollama at the address you gave (this computer by default), and only
   their text, plus any page it couldn't read, reaches the AI account.
@@ -52,10 +56,11 @@ to the services you connected.
   sends through your outgoing server what you approve, to the people it's addressed to. An email a bot reads goes to
   its AI account like any other text it reads.
 - **Calendar**. Signing in lets Mimir read timed events and invitees from Google or Microsoft. [Connection details](connect.md#calendar).
-- **Browser notifications**. If enabled, the browser's push service receives empty approval alerts and the configured server contact. See [self-hosting](self-hosting.md#install-on-a-phone-and-get-approval-notifications).
+- **Browser notifications**. If enabled, the browser's push service carries each notification encrypted for that device alone: it sees when one is sent, how big and how urgent it is, and the configured server contact, never what it says. What the phone shows is up to you (a generic line, or with details the bot and first words, readable on the lock screen). See [self-hosting](self-hosting.md#install-on-a-phone-and-get-notifications).
 - **Web search**, once set up: the queries go to Brave Search or your own SearXNG.
 - **Add-to-calendar links**: nothing is sent until you open one; then Google Calendar or Outlook gets the event in it.
-- **Events you approve** go to the calendar server you connected in Settings → Calendar, and nowhere else.
+- **Events you approve** go to the calendar you connected for adding (CalDAV in Settings → Calendar, or Google
+  Calendar), and nowhere else; people you share that calendar with see them, as they see any event of yours.
 - **Updates**: the desktop app asks GitHub for the newest release a minute after it starts and every 6 hours (GitHub
   sees your address and the request, nothing else), and downloads an update from there. Switch it off in
   Settings → Updates.

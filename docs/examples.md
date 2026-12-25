@@ -41,12 +41,14 @@ noise.
 **Say:** "What's on tomorrow?" "When am I free on Thursday afternoon?" "Put the dentist on Tuesday at 3 in my
 calendar."
 
-**Needs:** your [calendar's private link](connect.md#calendar) (Google, iCloud or Outlook) for reading it. For adding,
-an iCloud, Fastmail or Nextcloud calendar connected in Settings → Calendar; without one, it gives you links.
+**Needs:** your [calendar](connect.md#calendar) connected for reading: a Google or Outlook sign-in, or its private
+link. For adding, Google Calendar with *Let bots add events* ticked, or an iCloud, Fastmail or Nextcloud calendar in
+Settings → Calendar; without one, it gives you links.
 
 **What happens:** the bot reads your calendar between the dates you ask about. To add something, it shows you the
-event on a card and adds it when you approve. Without a connected calendar (Google's needs a sign-in Mimir doesn't do
-yet), it gives you a link for Google Calendar and one for Outlook with everything filled in; you open one and save.
+event on a card (which calendar, when, what and where) and adds it when you approve, then gives you its link. Without
+a calendar connected for adding, it gives you a link for Google Calendar and one for Outlook with everything filled
+in; you open one and save.
 
 ## Watching a page or a price
 

@@ -1,4 +1,4 @@
-use super::*;
+use super::{runs::CUT_BY_MIMIR, *};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Approval {
@@ -82,6 +82,92 @@ impl Approval {
         }
         v
     }
+
+    /// Whether a phone notification may offer Allow (and Deny) for this pending ask, from a lock screen, just this
+    /// once: a plain ask of the person's own (not a guest's or a family group's, not incognito, not a chat API
+    /// token's), with no draft to edit, for one of `LOCK_SCREEN_TOOLS`, and its whole request short enough to show
+    /// uncut on one notification, with nothing in it that could make it read as something else (`plain_line`). Anything
+    /// else opens the app. The phone also needs details on, and the text must survive masking unchanged (web_push.rs);
+    /// both are checked again on the tap.
+    pub fn lock_screen_allow(&self) -> bool {
+        self.kind == "rule" && !self.guest && self.draft.is_none()
+            && self.chat_id != crate::INCOGNITO_CHAT && !crate::host::is_api_chat(self.chat_id)
+            && LOCK_SCREEN_TOOLS.contains(&self.tool.as_str())
+            && !self.summary.trim().is_empty() && self.summary.chars().count() <= LOCK_SCREEN_CHARS && plain_line(&self.summary)
+    }
+}
+
+/// One line that shows exactly what it holds, beside Mimir's English (left-to-right) words on a lock screen. Only what
+/// may appear, not a list of what may not: letters and digits of left-to-right scripts, plain spaces, ordinary
+/// punctuation, and the symbols and emoji people put in event titles. An emoji may join the next with a zero-width
+/// joiner (U+200D) or ask for its colour form (U+FE0F), but nothing else may: those two are refused anywhere else. So no
+/// control, format or invisible character (zero-width, direction, tag, filler, soft hyphen, interlinear…), no other
+/// space, no combining mark that isn't part of a letter (overlays such as a strike-through; decomposed accents too), no
+/// "⁇" (how a card shows a direction character), and no right-to-left letter, which can move the times and words around
+/// it. Refused text still opens the app.
+pub fn plain_line(s: &str) -> bool {
+    let pictograph = |c: char| {
+        matches!(c, '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{2122}' | '\u{2139}' | '\u{2190}'..='\u{21ff}' | '\u{2300}'..='\u{23ff}' | '\u{24c2}'
+            | '\u{25a0}'..='\u{27bf}' | '\u{2934}' | '\u{2935}' | '\u{2b00}'..='\u{2bff}' | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}' | '\u{1f000}'..='\u{1faff}')
+    };
+    let symbol = |c: char| {
+        matches!(c, '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{bf}' | '\u{d7}' | '\u{f7}' | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{2046}' | '\u{2048}'..='\u{205e}'
+            | '\u{20a0}'..='\u{20c0}' | '\u{2100}'..='\u{218b}' | '\u{2190}'..='\u{24ff}' | '\u{2500}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}' | '\u{3001}'..='\u{303f}'
+            | '\u{ff01}'..='\u{ff65}')
+    };
+    let rtl = |c: char| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}');
+    let mark = |c: char| matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}');
+    // Letters as far as Unicode goes, that show nothing.
+    let filler = |c: char| matches!(c, '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{3164}' | '\u{ffa0}');
+    let shown = |c: char| c == ' ' || c.is_ascii_graphic() || symbol(c) || pictograph(c) || (c.is_alphanumeric() && !rtl(c) && !mark(c) && !filler(c));
+    let chars: Vec<char> = s.chars().collect();
+    chars.iter().enumerate().all(|(i, &c)| {
+        let (prev, next) = (i.checked_sub(1).map(|j| chars[j]), chars.get(i + 1).copied());
+        match c {
+            '\u{fe0f}' => prev.is_some_and(pictograph),
+            '\u{200d}' => prev.is_some_and(|p| pictograph(p) || p == '\u{fe0f}') && next.is_some_and(pictograph),
+            _ => shown(c),
+        }
+    })
+}
+
+/// The tools a plain ask may be allowed for from a lock screen (`Approval::lock_screen_allow`): each only adds to the
+/// person's own things, is easy to put back, and its card says the whole of what happens.
+/// - `calendar_create`: one event in their own connected calendar, without invitations or repeats; its card is the
+///   whole event (when, title, where, notes), and deleting it there puts things back.
+///
+/// Every other tool that can ask stays off it, by design: memory_store (its card doesn't say whether it goes to the
+/// household or which memory it replaces), card_write (the card doesn't show the new text), file_write (it can rewrite
+/// a file), routine_* and goal_* (they act later, unattended), skill_save (it changes the bots' instructions),
+/// email_draft (a draft you edit), and everything that sends or posts to anyone, deletes, runs a command, copies files
+/// out, signs in, types a saved login, uses the browser or the computer, a tool server's (MCP) tools, makes a bot, or
+/// spends money.
+pub const LOCK_SCREEN_TOOLS: [&str; 1] = ["calendar_create"];
+
+/// The longest request a lock screen shows whole.
+pub const LOCK_SCREEN_CHARS: usize = 160;
+
+/// When a Mimir window in this process last told the server it was in front and used in the last 2 minutes (its inbox
+/// poll), per open database (held weakly: one opened later is never taken for one that was closed). Kept in memory: it
+/// only matters while both run.
+static APP_HERE: Mutex<Vec<(std::sync::Weak<Mutex<Connection>>, i64)>> = Mutex::new(Vec::new());
+
+/// How long something new waits for you while you're looking at Mimir already (phone pushes, decisions-chat copies),
+/// before it goes anyway: never longer, as a live ask runs out after 5 minutes.
+pub const HOLD_SECS: i64 = 60;
+
+/// A run a phone may hear about (`Db::push_runs`).
+#[derive(Debug, Clone)]
+pub struct PushRun {
+    pub id: i64,
+    pub bot_id: i64,
+    pub chat_id: i64,
+    pub routine_id: Option<i64>,
+    /// A routine's run; else a reply that took long, or that Mimir stopped (not `ok`).
+    pub routine: bool,
+    pub ok: bool,
+    pub error: String,
+    pub reply: String,
 }
 
 /// Committed together with the card, so even an immediate answer runs with the intended permissions.
@@ -482,13 +568,7 @@ impl Db {
             st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
         // A routine's failures in a row, and those Mimir paused for failing: the pause (in holds) is their one item.
-        let (streaks, paused): (std::collections::HashMap<i64, i64>, std::collections::HashSet<i64>) = {
-            let c = self.c();
-            let mut st = c.prepare("SELECT key, value FROM settings WHERE key LIKE 'routine-fails:%' OR key LIKE 'hold:failing:%'")?;
-            let rows: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-            let id = |k: &str, p: &str| k.strip_prefix(p).and_then(|i| i.parse::<i64>().ok());
-            (rows.iter().filter_map(|(k, v)| Some((id(k, "routine-fails:")?, v.parse().ok()?))).collect(), rows.iter().filter_map(|(k, _)| id(k, "hold:failing:")).collect())
-        };
+        let (streaks, paused) = self.push_failing()?;
         let failed = |r: &Run| {
             (r.status == "missed" || r.status == "error" && r.error.as_deref() != Some("Stopped by you") || r.delivered.as_deref().is_some_and(|d| d.starts_with(NOT_SENT)))
                 && !r.routine_id.is_some_and(|id| r.status == "error" && paused.contains(&id))
@@ -578,6 +658,11 @@ impl Db {
         Ok(v.into_iter().filter_map(|(s, n)| Some((s.strip_prefix("chat:")?.parse().ok()?, n))).collect())
     }
 
+    /// Already dismissed from Needs you.
+    pub fn inbox_dismissed(&self, kind: &str, id: i64) -> Result<bool> {
+        Ok(self.c().prepare("SELECT 1 FROM inbox_dismissed WHERE kind=?1 AND ref=?2")?.exists(params![kind, id])?)
+    }
+
     pub fn inbox_dismiss(&self, kind: &str, id: i64) -> Result<()> {
         self.c().execute("INSERT OR IGNORE INTO inbox_dismissed(kind, ref) VALUES (?1,?2)", params![kind, id])?;
         Ok(())
@@ -602,6 +687,58 @@ impl Db {
         let c = self.c();
         let mut st = c.prepare("SELECT id, created_at FROM approvals WHERE status='pending' AND kind!='signing' AND expires_at>?1 AND chat_id!=?2")?;
         Ok(st.query_map([now(), crate::INCOGNITO_CHAT], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?)
+    }
+
+    /// A Mimir window here is in front and was used in the last 2 minutes (said on the app's inbox poll).
+    pub fn app_seen(&self) {
+        let (me, t) = (Arc::downgrade(&self.0), now());
+        let mut here = APP_HERE.lock().unwrap_or_else(|e| e.into_inner());
+        here.retain(|(db, at)| !db.ptr_eq(&me) && t - at < 600);
+        here.push((me, t));
+    }
+
+    /// You're looking at Mimir right now: the app said so within the last few polls.
+    pub fn app_here(&self) -> bool {
+        let me = Arc::downgrade(&self.0);
+        APP_HERE.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(db, at)| db.ptr_eq(&me) && now() - at <= 6)
+    }
+
+    /// Something that came at `since` waits a little while you're looking at Mimir (`HOLD_SECS`, no longer).
+    pub fn hold_for_app(&self, since: i64) -> bool {
+        now() - since < HOLD_SECS && self.app_here()
+    }
+
+    /// Runs that ended in (after, upto] a phone may hear about: a routine's (its failures and what it said), and a
+    /// reply you asked for that took 5 minutes or more, or that Mimir stopped (its time limit, nothing happening).
+    /// Only in your own chats (`MY_CHATS`: never a guest's or a family group's, a chat API token's or incognito), and
+    /// not someone else's message in one; never housekeeping, a rehearsal or a task handed to another bot.
+    pub fn push_runs(&self, after: i64, upto: i64) -> Result<Vec<PushRun>> {
+        let c = self.c();
+        let mut st = c.prepare(&format!(
+            "SELECT id, bot_id, chat_id, routine_id, trigger = 'routine', status = 'ok', coalesce(error, ''), coalesce(reply, '') FROM runs
+             WHERE id IN (SELECT id FROM runs ORDER BY id DESC LIMIT 500) AND ended_at > ?2 AND ended_at <= ?3 AND {MY_CHATS}
+               AND (trigger = 'routine' AND routine_id IS NOT NULL AND status IN ('ok', 'error')
+                 OR trigger = 'message' AND (status = 'ok' AND ended_at - started_at >= 300 OR status = 'error' AND {CUT_BY_MIMIR}) AND person IS NULL
+                   AND coalesce(conv, chat_id) NOT IN (SELECT CAST(value AS INTEGER) FROM settings WHERE key LIKE 'topic:%:-1'))
+             ORDER BY id"
+        ))?;
+        let v = st.query_map(params![crate::INCOGNITO_CHAT, after, upto], |r| {
+            Ok(PushRun { id: r.get(0)?, bot_id: r.get(1)?, chat_id: r.get(2)?, routine_id: r.get(3)?, routine: r.get(4)?, ok: r.get(5)?, error: r.get(6)?, reply: r.get(7)? })
+        })?;
+        Ok(v.collect::<Result<_, _>>()?)
+    }
+
+    /// Routines failing now: their failures in a row (`routine-fails:`), and those Mimir paused for it
+    /// (`hold:failing:`).
+    pub fn push_failing(&self) -> Result<(std::collections::HashMap<i64, i64>, std::collections::HashSet<i64>)> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT key, value FROM settings WHERE key LIKE 'routine-fails:%' OR key LIKE 'hold:failing:%'")?;
+        let rows: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        let id = |k: &str, p: &str| k.strip_prefix(p).and_then(|i| i.parse::<i64>().ok());
+        Ok((
+            rows.iter().filter_map(|(k, v)| Some((id(k, "routine-fails:")?, v.parse().ok()?))).collect(),
+            rows.iter().filter_map(|(k, _)| id(k, "hold:failing:")).collect(),
+        ))
     }
 
     pub fn approvals_pending(&self) -> Result<Vec<Approval>> {
@@ -703,5 +840,131 @@ fn always_key(tool: &str, host: Option<&str>) -> String {
     match host {
         Some(h) => format!("always:{tool}@{h}"),
         None => format!("always:{tool}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(kind: &str, tool: &str, summary: &str) -> Approval {
+        Approval {
+            id: 1, bot_id: 1, chat_id: 0, tool: tool.into(), summary: summary.into(), status: "pending".into(), created_at: 0, expires_at: 0,
+            tg_message_id: None, kind: kind.into(), site: None, parked: false, allowed_before: 0, draft: None, reason: None, guest: false,
+            delivery: None, edit_link: None, goal_id: None, choices: vec![],
+        }
+    }
+
+    #[test]
+    fn a_lock_screen_allows_only_a_short_plain_ask_on_the_list() {
+        // Every kind an ask can have, for every built-in tool and a tool server's: only a plain calendar_create.
+        let kinds = ["rule", "guarded", "sensitive", "unasked", "send", "bot", "remind", "userfile", "shell", "target", "drift", "signin",
+            "signing", "takeover", "login", "delegated", "guest", "plan", "loop"];
+        let mut tools: Vec<String> = crate::tools::specs().into_iter().map(|s| s.0.to_string()).collect();
+        tools.extend(["mcp__files__write".into(), "browser__browser_navigate".into(), "computer_handoff".into(), "bot_create".into()]);
+        let short = "Add to your calendar: Tue 13 Oct 2026 15:00–15:30, \"Dentist\"";
+        for kind in kinds {
+            for tool in &tools {
+                assert_eq!(ask(kind, tool, short).lock_screen_allow(), kind == "rule" && tool == "calendar_create", "{kind} {tool}");
+            }
+        }
+        let ok = ask("rule", "calendar_create", short);
+        assert!(ok.lock_screen_allow());
+        // Not someone else's, not incognito, not a token's chat, nothing to edit.
+        assert!(!Approval { guest: true, ..ok.clone() }.lock_screen_allow());
+        assert!(!Approval { chat_id: crate::INCOGNITO_CHAT, ..ok.clone() }.lock_screen_allow());
+        assert!(!Approval { chat_id: 7_000_000_000_000_001, ..ok.clone() }.lock_screen_allow());
+        assert!(!Approval { draft: Some(serde_json::json!({"body": "x"})), ..ok.clone() }.lock_screen_allow());
+        // Shown whole, and only what it says: not cut, no second line, no character that hides or reorders text.
+        assert!(Approval { summary: "x".repeat(LOCK_SCREEN_CHARS), ..ok.clone() }.lock_screen_allow());
+        for bad in ["x".repeat(LOCK_SCREEN_CHARS + 1), format!("{short}\nand invite everyone"), format!("{short}\u{202e}tnemyap"), format!("{short}\u{200b}"),
+            format!("{short}\u{7}"), format!("{short}\u{2028}x"), format!("{short} ⁇"), "  ".into()] {
+            assert!(!Approval { summary: bad.clone(), ..ok.clone() }.lock_screen_allow(), "{bad:?}");
+        }
+        // Anything that hides text, lays it over other text, or is a space that isn't one; a joiner or colour selector
+        // outside an emoji; right-to-left letters, which reorder the times around them.
+        for hidden in ["Sw\u{ad}im", "Swim\u{e0041}\u{e0042}", "Swim\u{206a}", "Swim\u{180e}", "Swim\u{3164}", "Swim\u{115f}", "Swim\u{ffa0}",
+            "Swim\u{fff9}x\u{fffa}y\u{fffb}", "S\u{336}w\u{336}i\u{336}m", "Swim\u{20e5}", "Cafe\u{301}", "Swim\u{a0}now", "Swim\u{3000}now",
+            "Swim\u{2800}", "Swim\u{fe00}", "Sw\u{200d}im", "Swim\u{fe0f}", "🦷\u{200d}", "\u{200d}🦷", "🦷\u{200d}\u{200d}🦷", "Swim\u{1d173}",
+            "Swim\u{e000}", "Swim\u{110bd}", "Swim\u{600}", "Fri 10:00, \"שלום 12:00\" at 3", "Fri 10:00, \"مرحبا\" at 3", "Fri \u{661}\u{662}:00"] {
+            let s = format!("Add to your calendar: {hidden}");
+            assert!(!Approval { summary: s.clone(), ..ok.clone() }.lock_screen_allow(), "{s:?}");
+        }
+        // The card the calendar tool writes, as it is: account in brackets with an @, an en dash, quotes, a zone, a place, notes.
+        for card in ["Add to Google Calendar (name@example.com): Fri 9 Jan 2026 15:00–16:00, \"Dentist\"",
+            "Add to Google Calendar (name@example.com): Fri 9 Jan 2026 15:00–16:00 (Europe/Amsterdam), \"Dentist\" at Main St",
+            "Add to Home (name@icloud.com): Fri 9 Jan 2026 (all day), \"Mum's birthday\" — bring the cake",
+            // What people put in titles: accents, other scripts, symbols, emoji, joined emoji, skin tones and flags.
+            "Add to your calendar: Fri 10:00, \"Café ½ · €5 ★ ✓ 🦷 ❤️ 👍🏽 🇳🇱 👨‍👩‍👧 歯医者 Zahnärztin Стоматолог दंत\""] {
+            assert!(card.chars().count() <= LOCK_SCREEN_CHARS, "{card}");
+            assert!(Approval { summary: card.into(), ..ok.clone() }.lock_screen_allow(), "{card:?}");
+        }
+    }
+
+    #[test]
+    fn looking_at_mimir_holds_for_a_minute_and_only_for_its_own_database() {
+        let (a, b) = (Db::open(Path::new(":memory:")).unwrap(), Db::open(Path::new(":memory:")).unwrap());
+        assert!(!a.app_here() && !a.hold_for_app(now()));
+        a.app_seen();
+        assert!(a.clone().app_here() && a.hold_for_app(now()) && !b.app_here());
+        assert!(!a.hold_for_app(now() - HOLD_SECS), "never longer than the hold");
+        let mut here = APP_HERE.lock().unwrap();
+        for e in here.iter_mut().filter(|e| e.0.ptr_eq(&Arc::downgrade(&a.0))) {
+            e.1 -= 7;
+        }
+        drop(here);
+        assert!(!a.app_here(), "the app stopped saying so");
+        // One closed while the app was in front, and the next opened right where it was in memory: not taken for it.
+        let conns: Vec<Connection> = (0..20).map(|_| Connection::open_in_memory().unwrap()).collect();
+        for c in conns {
+            let c = Db(Arc::new(Mutex::new(c)), Default::default());
+            assert!(!c.app_here());
+            c.app_seen();
+        }
+    }
+
+    #[test]
+    fn a_phone_hears_only_of_your_own_routines_and_long_replies() {
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        db.pair(5, "Mine").unwrap();
+        db.pair(6, "A guest").unwrap();
+        db.c().execute("UPDATE chats SET guest=1 WHERE chat_id=6", []).unwrap();
+        db.pair(7_000_000_000_000_001, "A token").unwrap();
+        db.c().execute("UPDATE chats SET channel='api' WHERE chat_id=7000000000000001", []).unwrap();
+        let t = now();
+        let run = |chat: i64, trigger: &str, routine: Option<i64>, status: &str, took: i64, ended: i64, reply: &str| {
+            db.c().execute("INSERT INTO runs(bot_id, chat_id, trigger, routine_id, provider, status, started_at, ended_at, reply) VALUES (1,?1,?2,?3,'x',?4,?5,?6,?7)",
+                params![chat, trigger, routine, status, ended - took, ended, reply]).unwrap();
+            db.c().last_insert_rowid()
+        };
+        let mine = run(5, "routine", Some(3), "ok", 10, t - 5, "Rain at 4");
+        let local = run(0, "routine", Some(4), "error", 10, t - 5, "");
+        let long = run(0, "message", None, "ok", 300, t - 5, "Done");
+        run(0, "message", None, "ok", 299, t - 5, "Quick");
+        run(0, "message", None, "error", 400, t - 5, "");
+        // Stopped by Mimir while you were away: you hear of it. Stopped by you: you know.
+        let stopped = |chat: i64, error: &str| {
+            let id = run(chat, "message", None, "error", 400, t - 5, "");
+            db.c().execute("UPDATE runs SET error=?2 WHERE id=?1", params![id, error]).unwrap();
+            id
+        };
+        let limit = stopped(0, &crate::db::cut_error(crate::live::Cut::Limit(600)));
+        let idle = stopped(5, &crate::db::cut_error(crate::live::Cut::Idle(300)));
+        stopped(0, "Stopped by you");
+        stopped(6, &crate::db::cut_error(crate::live::Cut::Limit(600)));
+        run(6, "routine", Some(5), "ok", 10, t - 5, "a guest's");
+        run(7_000_000_000_000_001, "message", None, "ok", 400, t - 5, "a token's");
+        run(crate::INCOGNITO_CHAT, "message", None, "ok", 400, t - 5, "incognito");
+        for housekeeping in ["tidy", "catch_up", "import", "check", "know_me", "rehearsal", "delegated", "reported"] {
+            run(0, housekeeping, Some(3), "ok", 400, t - 5, "x");
+        }
+        run(5, "routine", Some(3), "running", 10, t - 5, "");
+        run(5, "routine", Some(3), "ok", 10, t - 50, "before the mark");
+        run(5, "routine", Some(3), "ok", 10, t + 5, "not yet");
+        let someone = run(0, "message", None, "ok", 400, t - 5, "for someone else");
+        db.c().execute("UPDATE runs SET person=9 WHERE id=?1", [someone]).unwrap();
+        let got = db.push_runs(t - 20, t).unwrap();
+        assert_eq!(got.iter().map(|r| r.id).collect::<Vec<_>>(), vec![mine, local, long, limit, idle]);
+        assert!(got[0].routine && got[0].ok && got[0].reply == "Rain at 4" && !got[1].ok && !got[2].routine);
     }
 }

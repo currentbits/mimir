@@ -1,7 +1,10 @@
 """A Telegram message to a bot that's busy (issue #12), end to end against scripts/mock-telegram.py and fake-ai.py:
 a slow routine in the same chat (typing at once, one "Finishing a routine first…", then the reply), and a reply
 waiting on an approval (another chat isn't held up). Then steering (issue #90): a message sent mid-reply changes the
-reply in progress (the draft says it changed course, one reply takes both in), and /stop still cuts one off.
+reply in progress (the draft says it changed course, one reply takes both in), and /stop still cuts one off. Then a
+long reply (#322), on a debug build's short test limits: one notice with Stop and Wait; Wait buys time past the limit
+(with fresh buttons), then it stops at its new limit keeping what it wrote; Stop on the notice stops exactly that
+reply; a reply where nothing happens is stopped, saying why.
 
     cargo build -p mimir && cp $CARGO_TARGET_DIR/debug/mimir /tmp/busy/mimir   # worktrees share the target: copy it out
     python3 scripts/e2e-busy-chat.py /tmp/busy              # MOCK_NO_RICH=1: as on a Bot API before 10.1
@@ -128,6 +131,55 @@ try:
     check("stopped", until(lambda: any("Stopped" in x for x in texts(t)), 8), texts(t))
     said = [r[0] for r in q("SELECT content FROM messages WHERE chat_id=42 ORDER BY id DESC LIMIT 3")][::-1]
     check("stop keeps both messages", said[:2] == ["SLOW 8 a long one", "and another thing"] and "Stopped" in said[2], said)
+
+    # 5. A long reply: one notice, with Stop and Wait as buttons (a debug build reads these short limits; 0: no idle stop).
+    q("INSERT OR REPLACE INTO settings(key, value) VALUES ('test:reply_limits', ?)", json.dumps({"turn": 8, "more": 10, "most": 40, "notice_min": 1, "notice_max": 1, "tick_ms": 200}))
+    q("INSERT OR REPLACE INTO settings(key, value) VALUES ('stall_secs', '0')")
+    buttons = lambda c: [b for row in (c.get("reply_markup") or {}).get("inline_keyboard", []) for b in row]
+    tap = lambda data, n=[0]: n.__setitem__(0, n[0] + 1) or push({"callback_query": {"id": f"long{n[0]}", "from": {"id": 42}, "data": data, "message": {"message_id": 0, "chat": {"id": 42, "type": "private"}}}})
+    # Generous waits: a busy machine can be seconds late.
+    answered = lambda since, words: until(lambda: [c for c in calls(since) if c["method"] == "answerCallbackQuery" and words in c.get("text", "")], 15)
+    time.sleep(1)
+    t = time.time(); msg("TRICKLE 30 a long one")
+    notice = until(lambda: [c for c in calls(t) if c["method"] == "sendMessage" and "Still working" in text(c)], 20)
+    check("long reply: one notice, with Stop and Wait", notice and [b["text"] for b in buttons(notice[0])] == ["Stop", "Wait"], calls(t))
+    stop, wait = [b["callback_data"] for b in buttons(notice[0])]
+    w = time.time(); tap(wait)
+    check("Wait is said back", answered(w, "more minute"), calls(w))
+    fresh = until(lambda: [c for c in calls(w) if c["method"] == "editMessageText" and "OK, up to" in text(c) and buttons(c)], 10)
+    check("the notice says so, with fresh buttons", fresh and wait not in [b["callback_data"] for b in buttons(fresh[0])], calls(w))
+    w = time.time(); tap(wait)
+    check("a button works once", answered(w, "Already done"), calls(w))
+    until(lambda: time.time() > t + 9, 12)
+    check("Wait took it past its limit", not any("time limit" in x for x in texts(t)) and q("SELECT count(*) FROM runs WHERE chat_id=42 AND status='running' AND trigger='message'")[0][0] == 1, texts(t))
+    cut = until(lambda: [x for x in texts(t) if "the time limit for a reply" in x], 30)
+    check("it stops at its new limit, keeping what it wrote", cut and cut[-1].startswith("word0"), texts(t))
+    check("the notice says it stopped", until(lambda: [c for c in calls(t) if c["method"] == "editMessageText" and "Stopped after" in text(c)], 10), calls(t))
+    run = q("SELECT error FROM runs WHERE chat_id=42 AND trigger='message' ORDER BY id DESC LIMIT 1")
+    check("its run says why", run and run[0][0].startswith("Stopped at the time limit"), run)
+    check("not taken for you stopping it", not q("SELECT 1 FROM signals WHERE chat_id=42 AND kind='stopped' AND ts >= ?", int(t)), q("SELECT * FROM signals"))
+    w = time.time(); tap(stop)
+    check("its Stop, too late, says so", answered(w, "Already"), calls(w))
+
+    # 6. Stop on the notice stops exactly that reply, as you stopping it.
+    time.sleep(1)
+    t = time.time(); msg("TRICKLE 30 another one")
+    notice = until(lambda: [c for c in calls(t) if c["method"] == "sendMessage" and "Still working" in text(c)], 20)
+    check("a notice for the next long reply", notice, calls(t))
+    until(lambda: any("word1" in x for x in texts(t)), 20)
+    w = time.time(); tap(buttons(notice[0])[0]["callback_data"]) if notice else None
+    check("Stop on the notice", answered(w, "Stopping"), calls(w))
+    said = until(lambda: (r := q("SELECT content FROM messages WHERE chat_id=42 ORDER BY id DESC LIMIT 1")) and r[0][0].endswith("_Stopped._") and r, 20)
+    check("stopped as you stopping it, what it wrote kept", said and said[0][0].startswith("word0") and q("SELECT 1 FROM signals WHERE chat_id=42 AND kind='stopped' AND ts >= ?", int(t)), said)
+
+    # 7. Nothing happening (2 s here): stopped, saying why; the run log says so.
+    q("INSERT OR REPLACE INTO settings(key, value) VALUES ('stall_secs', '2')")
+    time.sleep(1)
+    t = time.time(); msg("STALL 20 a quiet one")
+    idle = until(lambda: [x for x in texts(t) if "nothing happened for 2 s" in x], 25)
+    check("a reply where nothing happens is stopped, saying why", idle and idle[-1].startswith("Looking"), texts(t))
+    run = q("SELECT error FROM runs WHERE chat_id=42 AND trigger='message' ORDER BY id DESC LIMIT 1")
+    check("its run says so", run and run[0][0] == "Stopped: nothing happened for 2 s", run)
 finally:
     for p in procs:
         p.kill()

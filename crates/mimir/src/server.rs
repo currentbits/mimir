@@ -152,6 +152,26 @@ async fn hook(State(app): State<App>, Path(id): Path<i64>, headers: HeaderMap, b
     }
 }
 
+/// Allow or Deny tapped on a phone notification (sw.js). No admin token: the push carried a token for exactly that
+/// approval, action and device (`Push::act`). Not for other sites' pages: this route has no CORS (so a cross-site
+/// fetch with JSON is stopped at its preflight), it takes JSON only (no form or plain-text post gets through), and a
+/// browser that says the call comes from another site is turned away. Every refusal is the same answer.
+async fn push_act(State(app): State<App>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    let json = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/json"));
+    let elsewhere = headers.get("sec-fetch-site").is_some_and(|v| v != "same-origin");
+    let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let acted = match (req["d"].as_str(), req["id"].as_i64(), req["a"].as_str(), req["exp"].as_i64(), req["sig"].as_str()) {
+        (Some(d), Some(id), Some(a), Some(exp), Some(sig)) if json && !elsewhere => app.push.act(d, id, a, exp, sig),
+        _ => crate::web_push::Acted::Refused,
+    };
+    match acted {
+        crate::web_push::Acted::Allowed => Json(json!({"done": "allowed"})).into_response(),
+        crate::web_push::Acted::Denied => Json(json!({"done": "denied"})).into_response(),
+        crate::web_push::Acted::Answered => Json(json!({"done": "answered"})).into_response(),
+        crate::web_push::Acted::Refused => (StatusCode::FORBIDDEN, Json(json!({"error": "refused"}))).into_response(),
+    }
+}
+
 async fn card(State(app): State<App>, Path(key): Path<String>) -> Response {
     match mimir_core::ext::card_page(&app.host.db, &key) {
         Some((html, csp)) => match HeaderValue::from_str(&csp) {
@@ -203,7 +223,8 @@ async fn api(State(app): State<App>, Path(cmd): Path<String>, body: axum::body::
 }
 
 /// Every response: the web UI can't be framed by another site (clickjacking an Approve button), loads only its own
-/// scripts, and browsers don't guess content types.
+/// scripts, and browsers don't guess content types. The microphone is for the app's own page (dictation), never a
+/// frame in it; the camera and location for nobody.
 async fn harden(req: Request, next: Next) -> Response {
     let asset = req.uri().path().starts_with("/assets/");
     let card = req.uri().path().starts_with("/card/");
@@ -220,6 +241,8 @@ async fn harden(req: Request, next: Next) -> Response {
             HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),
         );
     }
+    // A tool server's card gets nothing (its frame has no `allow` either).
+    h.insert("permissions-policy", HeaderValue::from_static(if card { "microphone=(), camera=(), geolocation=()" } else { "microphone=(self), camera=(), geolocation=()" }));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     // Anything else, nothing a browser or a proxy in between should keep: index.html updates with the server, and
@@ -231,6 +254,28 @@ async fn harden(req: Request, next: Next) -> Response {
 fn ui_dir() -> Option<PathBuf> {
     let candidates = [std::env::var("MIMIR_UI_DIR").ok(), Some("ui/dist".into()), Some("/app/ui".into())];
     candidates.into_iter().flatten().map(PathBuf::from).find(|d| d.join("index.html").is_file())
+}
+
+/// Every route but the web UI's files.
+fn routes(state: App) -> Router {
+    Router::new()
+        // Photos and files dropped into the chat are sent base64 (up to 20 MB as files); the token is checked first.
+        .route(
+            "/api/{cmd}",
+            post(api).layer(DefaultBodyLimit::max(32 * 1024 * 1024)).route_layer(axum::middleware::from_fn_with_state(state.clone(), require_token)),
+        )
+        .route("/v1/chat/completions", post(chat_completions).route_layer(axum::middleware::from_fn_with_state(state.clone(), require_chat_token)))
+        .route("/v1/models", get(models).route_layer(axum::middleware::from_fn_with_state(state.clone(), require_chat_token)))
+        .route("/hook/{id}", post(hook).layer(DefaultBodyLimit::max(256 * 1024)))
+        .route("/whatsapp", get(whatsapp_verify).post(whatsapp).layer(DefaultBodyLimit::max(1024 * 1024)))
+        // A tool server's card (MCP Apps): no token (an iframe can't send one); its key is the lock.
+        .route("/card/{key}", get(card))
+        .route("/healthz", get(|| async { "ok" }))
+        // Token auth (no cookies), so any origin may call it: the desktop app in remote mode needs this.
+        .layer(CorsLayer::new().allow_origin(Any).allow_methods([Method::GET, Method::POST]).allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]))
+        // After the CORS layer, so outside it: only the app's own service worker calls this.
+        .route("/push/act", post(push_act).layer(DefaultBodyLimit::max(1024)))
+        .with_state(state)
 }
 
 pub async fn run(db: Db, home: PathBuf, listen: &str) -> Result<()> {
@@ -249,23 +294,7 @@ pub async fn run(db: Db, home: PathBuf, listen: &str) -> Result<()> {
 
     let push = Arc::new(crate::web_push::Push::new(host.db.clone(), &token));
     tokio::spawn(push.clone().run());
-    let state = App { host, token: Arc::new(token.clone()), push };
-    let mut app = Router::new()
-        // Photos and files dropped into the chat are sent base64 (up to 20 MB as files); the token is checked first.
-        .route(
-            "/api/{cmd}",
-            post(api).layer(DefaultBodyLimit::max(32 * 1024 * 1024)).route_layer(axum::middleware::from_fn_with_state(state.clone(), require_token)),
-        )
-        .route("/v1/chat/completions", post(chat_completions).route_layer(axum::middleware::from_fn_with_state(state.clone(), require_chat_token)))
-        .route("/v1/models", get(models).route_layer(axum::middleware::from_fn_with_state(state.clone(), require_chat_token)))
-        .route("/hook/{id}", post(hook).layer(DefaultBodyLimit::max(256 * 1024)))
-        .route("/whatsapp", get(whatsapp_verify).post(whatsapp).layer(DefaultBodyLimit::max(1024 * 1024)))
-        // A tool server's card (MCP Apps): no token (an iframe can't send one); its key is the lock.
-        .route("/card/{key}", get(card))
-        .route("/healthz", get(|| async { "ok" }))
-        // Token auth (no cookies), so any origin may call it: the desktop app in remote mode needs this.
-        .layer(CorsLayer::new().allow_origin(Any).allow_methods([Method::GET, Method::POST]).allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]))
-        .with_state(state);
+    let mut app = routes(App { host, token: Arc::new(token.clone()), push });
     match ui_dir() {
         Some(dir) => {
             eprintln!("serving web UI from {}", dir.display());
@@ -299,6 +328,70 @@ mod tests {
         assert!(!authorized(&h, "abcd"));
         h.insert(header::AUTHORIZATION, "abc".parse().unwrap());
         assert!(!authorized(&h, "abc"), "Bearer prefix required");
+    }
+
+    /// The headers every answer carries: dictation's microphone for the app's page only, never a card's frame.
+    #[tokio::test]
+    async fn hardened_headers() {
+        let app = Router::new().route("/", get(|| async { "page" })).route("/card/{key}", get(|| async { "card" })).layer(axum::middleware::from_fn(harden));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let get = |path: &'static str| async move { reqwest::get(format!("http://{at}{path}")).await.unwrap().headers().clone() };
+        let (page, card) = (get("/").await, get("/card/k").await);
+        assert_eq!(page["permissions-policy"], "microphone=(self), camera=(), geolocation=()");
+        assert_eq!(card["permissions-policy"], "microphone=(), camera=(), geolocation=()");
+        assert_eq!(page["x-frame-options"], "DENY");
+        assert!(card.get("x-frame-options").is_none(), "a card is framed by the app");
+    }
+
+    #[tokio::test]
+    async fn a_phone_tap_needs_its_token_and_no_other_site_can_send_one() {
+        let home = std::env::temp_dir().join(format!("mimir-push-act-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let db = Db::open(&home.join("mimir.db")).unwrap();
+        let host = Arc::new(Host::new(db.clone(), home.clone(), Arc::new(DbSecrets(db.clone())), tokio::runtime::Handle::current(), "server"));
+        let push = Arc::new(crate::web_push::Push::new(db.clone(), "admin-token-for-this-test-only"));
+        let endpoint = json!({"endpoint": "https://fcm.googleapis.com/fcm/send/x", "details": true,
+            "keys": {"p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4", "auth": "BTBZMqHH6r4Tts7J_aSIgg"}});
+        push.call("web_push_subscribe", &endpoint).await.unwrap();
+        push.call("web_push_prefs", &endpoint).await.unwrap();
+        let id = db.approval_create(1, 0, "calendar_create", "Add to your calendar: Fri, \"Swim\"", 300, "rule", None).unwrap();
+        let act = push.pass().unwrap().remove(0).1.body.unwrap()["act"].clone();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/push/act", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, routes(App { host, token: Arc::new("admin-token-for-this-test-only".into()), push })).await });
+        let c = reqwest::Client::new();
+        let body = |sig: &str| json!({"d": act["d"], "id": id, "a": "allow", "exp": act["exp"], "sig": sig}).to_string();
+        // Another site's page: its preflight gets no CORS answer, and a simple or cross-site post is refused unread.
+        let pre = c.request(Method::OPTIONS, &url).header("Origin", "https://elsewhere.example").header("Access-Control-Request-Method", "POST")
+            .header("Access-Control-Request-Headers", "content-type").send().await.unwrap();
+        assert!(pre.headers().get("access-control-allow-origin").is_none());
+        let api = c.request(Method::OPTIONS, url.replace("/push/act", "/api/info")).header("Origin", "https://elsewhere.example")
+            .header("Access-Control-Request-Method", "POST").send().await.unwrap();
+        assert!(api.headers().get("access-control-allow-origin").is_some(), "the API keeps its CORS");
+        let sig = act["allow"].as_str().unwrap();
+        let send = |ct: &'static str, site: Option<&'static str>, b: String| {
+            let mut r = c.post(&url).header("Content-Type", ct).body(b);
+            if let Some(s) = site {
+                r = r.header("Sec-Fetch-Site", s);
+            }
+            async move { r.send().await.unwrap() }
+        };
+        for r in [send("text/plain", None, body(sig)).await, send("application/json", Some("cross-site"), body(sig)).await,
+            send("application/json", Some("same-site"), body(sig)).await, send("application/json", None, body("AAAA")).await] {
+            assert_eq!(r.status(), StatusCode::FORBIDDEN);
+            assert_eq!(r.json::<Value>().await.unwrap(), json!({"error": "refused"}), "one answer for every refusal");
+        }
+        assert_eq!(send("application/json", None, format!("{:2000}", body(sig))).await.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(db.approval_status(id).unwrap(), "pending");
+        // The service worker's own call, no admin token: allowed once; again, already answered.
+        let r = send("application/json", Some("same-origin"), body(sig)).await;
+        assert_eq!(r.json::<Value>().await.unwrap(), json!({"done": "allowed"}));
+        assert_eq!(db.approval_status(id).unwrap(), "approved");
+        assert_eq!(send("application/json", Some("same-origin"), body(sig)).await.json::<Value>().await.unwrap(), json!({"done": "answered"}));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

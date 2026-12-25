@@ -19,6 +19,7 @@ import { itemKey, itemOf, type ItemRef } from './items'
 import { FIND_KINDS, Palette, type FindGroup, type FindKind, type Hit, type PaletteCtx, type PaletteItem } from './palette'
 import { RoutinesView } from './views/routines'
 import { syncWebPush } from './views/web-push'
+import { lookingHere, settleNotifications } from './notify'
 import { SETTING_WORDS, SettingsView } from './views/settings'
 import { SkillsView } from './views/skills'
 import { TasksView } from './views/tasks'
@@ -149,9 +150,16 @@ function Main() {
   // What each bot is working on right now (a reply, a routine, a task from another bot, a memory tidy-up).
   const busy = useLoad(() => invoke<Busy[]>('busy'), [], 1500)
   const chats = useLoad(() => invoke<Chat[]>('chats'), [], 15000) // someone new writing to a bot adds a chat
-  // Approvals waiting come with the inbox.
-  const inbox = useLoad(() => invoke<Inbox>('inbox'), [], 2000)
+  // Approvals waiting come with the inbox. Each poll says whether you're looking at Mimir (phone pushes wait then).
+  const inbox = useLoad(() => invoke<Inbox>('inbox', { here: lookingHere() }), [], 2000)
   const approvals = inbox.data?.approvals ?? []
+  // The icon's badge (what waits for you, as a phone notification counts it), and notifications for asks answered
+  // since.
+  useEffect(() => {
+    if (!inbox.data) return
+    const asks = inbox.data.approvals.filter(a => a.chat_id !== INCOGNITO)
+    settleNotifications(asks.map(a => a.id), asks.length + inbox.data.failed.length)
+  }, [inbox.data])
   // Bots that aren't working (an account or a messaging app that won't connect) need you too.
   const troubled = (statuses.data ?? []).flatMap(s => { const t = troubleOf(s); return t ? [{ id: s.bot_id, text: t }] : [] })
   // Keep the badges in sync with Inbox. Suggestions can wait without a warning badge.

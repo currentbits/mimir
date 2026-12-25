@@ -156,7 +156,7 @@ impl Db {
              DELETE FROM signals WHERE bot_id={id}; DELETE FROM cases WHERE bot_id={id}; DELETE FROM digest_items WHERE bot_id={id}; DELETE FROM cards WHERE bot_id={id}; DELETE FROM kept WHERE bot_id={id}; DELETE FROM grants WHERE bot_id={id};
              DELETE FROM settings WHERE key IN (
                 SELECT prefix || id FROM routines CROSS JOIN
-                (SELECT 'routine_cap:' AS prefix UNION ALL SELECT 'cap_waived:own:' UNION ALL SELECT 'cap_waived:routine:' UNION ALL SELECT 'hold:routine:')
+                (SELECT 'routine_cap:' AS prefix UNION ALL SELECT 'cap_waived:own:' UNION ALL SELECT 'cap_waived:routine:' UNION ALL SELECT 'hold:routine:' UNION ALL SELECT 'push_routine:')
                 WHERE bot_id={id}
              );
              DELETE FROM routines WHERE bot_id={id}; DELETE FROM sessions WHERE bot_id={id}; DELETE FROM conv_taint WHERE bot_id={id};

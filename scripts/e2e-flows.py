@@ -2,13 +2,14 @@
 
     python3 scripts/fake-ai.py 8899 &
     MIMIR_HOME=/tmp/flow-home MIMIR_ADMIN_TOKEN=testtoken-abcdefghijklmnop MIMIR_CHATGPT_AUTH=http://127.0.0.1:8899 \
-        MIMIR_CHATGPT_API=http://127.0.0.1:8899/v1 MIMIR_XAI_AUTH=http://127.0.0.1:8899 MIMIR_XAI_API=http://127.0.0.1:8899/v1 mimir server --listen 127.0.0.1:8789 &
+        MIMIR_CHATGPT_API=http://127.0.0.1:8899/v1 MIMIR_XAI_AUTH=http://127.0.0.1:8899 MIMIR_XAI_API=http://127.0.0.1:8899/v1 \
+        OPENAI_BASE_URL=http://127.0.0.1:8899/v1 mimir server --listen 127.0.0.1:8789 &
     python3 scripts/e2e-flows.py
 
 Sets up the bots itself (Ada and Search on the fake AI) in a fresh MIMIR_HOME; checks the database after each step.
 Other ports (another checkout's test server on these): E2E_SERVER=127.0.0.1:<port> E2E_AI=127.0.0.1:<port>.
 """
-import json, sqlite3, threading, time, urllib.parse, urllib.request
+import json, sqlite3, threading, time, urllib.error, urllib.parse, urllib.request
 
 import os
 API = f"http://{os.environ.get('E2E_SERVER', '127.0.0.1:8789')}/api/"
@@ -63,19 +64,30 @@ check("second bot made", isinstance(search_id, int) and search_id > 1, search_id
 
 # Inspect the links the server gives the browser. Do not visit any provider or exchange a code.
 client = {"clientId": "123-example.apps.googleusercontent.com", "clientSecret": "GOCSPX-test-only"}
+read_cal, add_cal = "https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar.events.owned"
 for service, command, args, host, permission in [
-    ("Gmail", "gmail_sign_in", client, "accounts.google.com", "https://mail.google.com/"),
-    ("Google Calendar", "calendar_cloud_sign_in", dict(client, provider="google"), "accounts.google.com", "https://www.googleapis.com/auth/calendar.readonly"),
-    ("Outlook Calendar", "calendar_cloud_sign_in", {"provider": "microsoft", "clientId": "abcd-12"}, "login.microsoftonline.com", "https://graph.microsoft.com/Calendars.Read"),
+    ("Gmail", "gmail_sign_in", client, "accounts.google.com", {"https://mail.google.com/"}),
+    ("Google Calendar", "calendar_cloud_sign_in", dict(client, provider="google"), "accounts.google.com", {read_cal}),
+    ("Google Calendar with adding unticked", "calendar_cloud_sign_in", dict(client, provider="google", write=False), "accounts.google.com", {read_cal}),
+    # Adding asks for events on calendars you own, next to reading (so unticking it on Google's screen still reads).
+    ("Google Calendar with adding ticked", "calendar_cloud_sign_in", dict(client, provider="google", write=True), "accounts.google.com", {read_cal, add_cal}),
+    ("Outlook Calendar", "calendar_cloud_sign_in", {"provider": "microsoft", "clientId": "abcd-12"}, "login.microsoftonline.com", {"https://graph.microsoft.com/Calendars.Read"}),
 ]:
     start = api(command, args)
     link = urllib.parse.urlparse(start["url"])
     params = urllib.parse.parse_qs(link.query)
     scopes = set(params["scope"][0].split()) - {"openid", "email", "offline_access"}
-    check(f"{service} requests its own access", start["paste"] and link.hostname == host and scopes == {permission}
-          and params["code_challenge_method"] == ["S256"] and client["clientSecret"] not in start["url"])
+    check(f"{service} requests its own access", start["paste"] and link.hostname == host and scopes == permission
+          and params["code_challenge_method"] == ["S256"] and client["clientSecret"] not in start["url"], scopes)
     api("sign_in_cancel")
-check("opening the sign-in links connects nothing", not api("calendar_cloud")["connected"] and not api("email_accounts")["accounts"])
+try:
+    api("calendar_cloud_sign_in", {"provider": "microsoft", "clientId": "abcd-12", "write": True})
+    check("adding events is offered for Google only", False)
+except urllib.error.HTTPError as e:
+    why = e.read().decode()
+    check("adding events is offered for Google only", e.code == 400 and "Google Calendar" in why, why)
+cal = api("calendar_cloud")
+check("opening the sign-in links connects nothing", not cal["connected"] and cal["adds_to"] is None and not api("email_accounts")["accounts"])
 
 r = send(1, "please ASK SEARCH about the title tag")
 check("delegation: the answer comes back", "SEARCH-ANSWER" in json.dumps(r), r)
@@ -365,6 +377,35 @@ check("find: any text is only words (no error)", all(isinstance(api("find", {"qu
 # Gone again: left there, it would be recalled into later messages of the flows that follow on this server.
 api("forget", {"chatId": 0, "id": okapi})
 check("find: a forgotten memory isn't found", not any(g["kind"] == "memories" for g in api("find", {"query": "okapi"})))
+
+# Dictation from a browser or phone (transcribe_dictation, PCM the page made): it says where the voice goes, writes
+# it out only there, keeps none of it, and refuses more than 5 minutes. The page may use the microphone; a card may not.
+import base64, math
+page = urllib.request.urlopen(API.replace("/api/", "/")).headers
+check("dictation: the page may use the microphone, nothing else may, nor camera or location", page["Permissions-Policy"] == "microphone=(self), camera=(), geolocation=()", page["Permissions-Policy"])
+host = urllib.parse.urlparse(AI).hostname
+if api("transcribe_dictation", {"engine": True}) != {"goes_to": host}:
+    print(f"SKIP Dictation: start the server with OPENAI_BASE_URL={AI}/v1 (and no whisper.cpp)")
+else:
+    def refused(args):
+        try:
+            return f"not refused: {api('transcribe_dictation', args)}"
+        except RuntimeError as e:
+            return str(e)
+        except urllib.error.HTTPError as e:
+            return e.read().decode()
+
+    tone = base64.b64encode(b"".join(int(math.sin(i * 0.05) * 8000).to_bytes(2, "little", signed=True) for i in range(16000))).decode()
+    said = api("transcribe_dictation", {"pcm": tone, "to": host})
+    check("dictation: a second of speech is written out", said.get("text", "").startswith("Fake words from 1.0 seconds"), said)
+    word = base64.b64encode(base64.b64decode(tone)[:5600 * 2]).decode()
+    said = api("transcribe_dictation", {"pcm": word, "to": host})
+    check("dictation: a quick word under half a second is written out too", said.get("text", "").startswith("Fake words from 0."), said)
+    check("dictation: not sent anywhere but where the person agreed", "has changed" in refused({"pcm": tone, "to": "elsewhere.example"}))
+    check("dictation: over 5 minutes is refused", "over 5 minutes" in refused({"pcm": base64.b64encode(bytes(16000 * 2 * 302)).decode(), "to": host}))
+    check("dictation: half a sample is refused", "isn't readable" in refused({"pcm": base64.b64encode(b"abc").decode(), "to": host}))
+    kept = q("SELECT (SELECT count(*) FROM messages WHERE content LIKE '%Fake words%') + (SELECT count(*) FROM settings WHERE value LIKE '%Fake words%')")
+    check("dictation: none of it is kept", kept == [(0,)], kept)
 
 print("ALL PASS" if ok_all else "SOME FAILED")
 raise SystemExit(0 if ok_all else 1)

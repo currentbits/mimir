@@ -21,7 +21,7 @@ export const SETTING_WORDS: Record<string, string> = {
   'AI keys': 'api key token openai openrouter xai grok anthropic model provider chatgpt sign in plan',
   'Email': 'mail imap smtp gmail icloud fastmail inbox app password send draft',
   'Calendar': 'caldav icloud fastmail nextcloud events schedule google outlook microsoft',
-  'Read your calendar': 'google outlook microsoft 365 events schedule sign in',
+  'Read your calendar': 'google outlook microsoft 365 events schedule sign in add events',
   'Browser notifications': 'web push approvals install mobile iphone android home screen',
   'Web search': 'brave searxng google internet search engine x twitter tweets posts bearer token',
   'Scanned PDFs': 'ocr scan local model ollama dots.ocr vision photos pages private',
@@ -506,6 +506,7 @@ function LimitsSettings() {
   const [msg, setMsg] = useState<string | null>(null)
   const [models, setModels] = useState<{ kind: string; model: string }[]>([])
   const [fresh, setFresh] = useState<number | null>(null)
+  const [stall, setStall] = useState<number | null>(null)
   // Each cap saved: the forecast below loads again against it.
   const [capsSaved, setCapsSaved] = useState(0)
   useEffect(() => {
@@ -513,6 +514,7 @@ function LimitsSettings() {
     invoke<Caps>('caps').then(setCaps, () => {})
     invoke<Windows | null>('ai_windows').then(setWin, () => {})
     invoke<number>('fresh_after_hours').then(setFresh, () => {})
+    invoke<number>('stall_secs').then(setStall, () => {})
   }, [])
   const save = (k: keyof Caps, v: string) => invoke<Caps>('caps', { [k]: v.trim() ? Math.max(0, Math.round(Number(v) * 1000)) : 0 }).then(c => { setCaps(c); setMsg(null); setCapsSaved(n => n + 1) }, e => setMsg(String(e)))
   const field = (k: keyof Caps, title: string, desc: string) => (
@@ -523,7 +525,7 @@ function LimitsSettings() {
   )
   return (
     <>
-    <Group title="Limits" note={msg ?? 'Caps on what routines and the people you share bots with use in a day. After a run reaches a cap, the next routine waits until midnight or until you allow more in the Inbox. Replies to your own messages are never stopped. Tokens read back from the AI’s cache count a tenth, as they’re billed; each routine shows what it uses on average.'}>
+    <Group title="Limits" note={msg ?? 'Caps on what routines and the people you share bots with use in a day. After a run reaches a cap, the next routine waits until midnight or until you allow more in the Inbox. A cap never stops a reply to your own message. Tokens read back from the AI’s cache count a tenth, as they’re billed; each routine shows what it uses on average.'}>
       {field('routine', 'Each routine', 'What one routine may use in a day.')}
       {field('bot', 'Each bot', 'What one bot may use in a day, replies included; only its routines pause.')}
       {field('day', 'All bots together', 'Everything, every bot, in a day.')}
@@ -532,6 +534,13 @@ function LimitsSettings() {
         desc="When a Telegram, Slack or Discord chat has been quiet this long, the next message starts a new conversation with a short note on where you left off. Each reply re-sends less. 0: never.">
         {fresh !== null && <><input className="input mono" type="number" min={0} max={720} aria-label="Fresh start after" style={{ width: 72 }} defaultValue={fresh}
           onBlur={e => invoke<number>('fresh_after_hours', { hours: Math.max(0, Math.round(Number(e.target.value) || 0)) }).then(setFresh, er => setMsg(String(er)))} /><span className="hint">hours</span></>}
+      </Row>
+      <Row icon={<Icon name="clock" size={15} />} title="Stop a reply when nothing happens for"
+        desc="A reply that shows no sign of work this long (no text, no step, no tool) is stopped, keeping what it wrote. Never while it waits for your OK, is thinking, or a tool is still working. Wait on a long reply holds it off.">
+        {stall !== null && <select className="select" style={{ width: 'auto' }} aria-label="Stop a reply when nothing happens for" value={stall}
+          onChange={e => invoke<number>('stall_secs', { secs: Number(e.target.value) }).then(setStall, er => setMsg(String(er)))}>
+          {[...new Set([0, 300, 600, 900, 1800, stall])].sort((a, b) => a - b).map(v => <option key={v} value={v}>{v === 0 ? 'Off' : v < 60 ? `${v} s` : `${Math.round(v / 60)} min`}</option>)}
+        </select>}
       </Row>
       {models.map(m => (
         <Row key={m.kind} icon={<Icon name="wand" size={15} />} title={models.length > 1 ? `Model for routines (${KIND_NAME[m.kind] ?? m.kind})` : 'Model for routines'}
@@ -796,7 +805,7 @@ function EmailSettings() {
 
 type CalDav = { name?: string; user?: string; url?: string; server?: string; guess?: string; calendars?: { url: string; name: string }[] } | null
 
-/** Adding events to your calendar (calendar_create) over CalDAV: iCloud, Fastmail, Nextcloud. Reading is the link in Meetings. */
+/** Adding events to your calendar (calendar_create) over CalDAV: iCloud, Fastmail, Nextcloud. Reading is a sign-in above or the link in Meetings. */
 function CalendarSettings() {
   const st = useLoad(() => invoke<CalDav>('caldav_settings', {}), [])
   const [d, setD] = useState<{ server: string; user: string; password: string } | null>(null)
@@ -811,7 +820,7 @@ function CalendarSettings() {
   }
   const connected = !!s?.name
   return (
-    <Group title="Calendar" note={err ? <span className="error">{err}</span> : 'Lets your bots add events to your calendar in a chat with you: each one asks first, showing when, what and where (“Always” works here). To read events, connect a calendar above or add an iCal link in Meetings. Google and Outlook sign-ins here are read-only.'}>
+    <Group title="Calendar" note={err ? <span className="error">{err}</span> : 'Lets your bots add events to an iCloud, Fastmail, Nextcloud or other CalDAV calendar in a chat with you: each one asks first, showing when, what and where (“Always” works here). While this is connected, events go here, even if Google Calendar above may add too. To read events, connect a calendar above or add an iCal link in Meetings.'}>
       {connected ? (
         <Row icon={<Icon name="clock" size={15} />} title={`Adds events to ${s!.name}`} desc={`${s!.user}${s!.server ? ` · ${s!.server}` : ''}`}>
           {cals

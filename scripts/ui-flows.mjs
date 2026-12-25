@@ -1,6 +1,6 @@
 // The app's main flows clicked through in a browser, switching bots mid-reply too (Playwright from ui/: npm ci there, then
 // npx playwright install chromium), against a server set up as for scripts/e2e-flows.py, with MIMIR_UI_DIR=ui/dist:
-// node scripts/ui-flows.mjs
+// node scripts/ui-flows.mjs   (the server with OPENAI_BASE_URL=http://127.0.0.1:8899/v1, for dictation's speech to text)
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
 const { chromium } = createRequire(new URL('../ui/package.json', import.meta.url))('playwright')
@@ -14,7 +14,8 @@ if (!(await api('bots')).some(x => x.name === 'Search')) await api('save_bot', {
 // Put the viewer near midday, so even a CI run at midnight can exercise the rest of Today.
 const offset = new Date().getUTCHours() - 12
 const timezoneId = 'Etc/GMT' + (offset > 0 ? '+' : '') + offset
-const b = await chromium.launch(); const p = await b.newPage({ timezoneId, viewport: { width: 1280, height: 860 }, colorScheme: 'dark' })
+// The fake microphone (a beep), with no permission prompt, for dictation's checks.
+const b = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] }); const p = await b.newPage({ timezoneId, viewport: { width: 1280, height: 860 }, colorScheme: 'dark' })
 const errs = []; p.on('pageerror', e => errs.push('pageerror: ' + e.message)); p.on('console', m => m.type() === 'error' && errs.push('console: ' + m.text()))
 p.on('dialog', d => { errs.push('NATIVE DIALOG: ' + d.message()); d.dismiss() })
 await p.addInitScript(() => { localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1') })
@@ -303,6 +304,40 @@ check('a reply in progress shows after coming back', await until(async () => (aw
 check('and it arrives', await until(async () => (await main()).includes('OK: SLOW are you there')))
 check('the composer is back to a new message after it', await until(async () => (await placeholder())?.startsWith('Message Ada'), 5000))
 
+// A long reply (#322), on a debug build's short test limits: a slim line with Stop and Wait once it runs long; its timer
+// comes from the server, so it survives leaving the chat; Wait buys it time past its limit, so it finishes.
+sql(`INSERT OR REPLACE INTO settings(key, value) VALUES ('test:reply_limits', '{"turn":12,"more":10,"most":40,"notice_min":8,"notice_max":8,"tick_ms":200}')`)
+const longLine = p.getByTestId('long-reply')
+await say('TRICKLE 16 a long one')
+const longAt = Date.now()
+await p.waitForTimeout(1000)
+await bot('Search').click(); await p.waitForTimeout(1500)
+await bot('Ada').click()
+const elapsed = async () => Number((await p.locator('.msg-bot .elapsed').innerText().catch(() => '')).replace(/s$/, '')) || 0
+check('its timer survives leaving the chat', await until(async () => await elapsed() >= Math.floor((Date.now() - longAt) / 1000) - 1, 4500), String(await elapsed()))
+check('a long reply gets its line, with Stop and Wait', await until(async () => await longLine.isVisible() && (await longLine.innerText()).includes('Still working'), 6000)
+  && await longLine.getByRole('button', { name: 'Stop' }).isVisible() && await longLine.getByRole('button', { name: 'Wait' }).isVisible())
+check('it sits above the composer, not over the messages', await longLine.evaluate(el => !!el.closest('.composer-wrap') && !el.closest('.thread')))
+check('it isn\'t announced on every tick (the polite announcement is separate)', await longLine.getAttribute('role') === null && await p.locator('.composer-wrap .sr-only[aria-live=polite]').count() === 1)
+check('the time isn\'t said twice: the line takes over from the timer', await p.locator('.msg-bot .elapsed').count() === 0)
+await longLine.getByRole('button', { name: 'Wait' }).click()
+check('Wait says how long it now has', await until(async () => /OK, up to \d+ more minute/.test(await longLine.innerText()), 3000), await longLine.innerText().catch(() => ''))
+// Its run not known yet (it has just started): Wait asks for this chat's reply only, never the bot's incognito one.
+const waitAsks = []
+// (A look still on its way when the route goes is let through.)
+await p.route('**/api/live', async r => {
+  try { const res = await r.fetch(); const j = await res.json(); if (j?.clock) j.clock.run = null; await r.fulfill({ response: res, json: j }) } catch { await r.continue().catch(() => {}) }
+})
+await p.route('**/api/wait_run', r => { waitAsks.push(r.request().postDataJSON()); return r.fulfill({ json: 1 }).catch(() => {}) })
+await p.waitForTimeout(500)
+await longLine.getByRole('button', { name: 'Wait' }).click()
+check("without its run, Wait reaches only this chat's reply", await until(async () => waitAsks.length > 0, 3000) && waitAsks[0].chat_id === 0 && waitAsks[0].id === undefined, JSON.stringify(waitAsks))
+await p.unroute('**/api/live'); await p.unroute('**/api/wait_run')
+check('Wait took it past its limit: it finishes', await until(async () => (await main()).includes('word63'), 15000) && !(await main()).includes('the time limit for a reply'))
+check('the line goes with the reply', await until(async () => !await longLine.count(), 3000))
+check('and the composer is back to a new message', await until(async () => (await placeholder())?.startsWith('Message Ada'), 10000))
+sql("DELETE FROM settings WHERE key='test:reply_limits'")
+
 // Delegation from the app
 await say('please ASK SEARCH')
 check('delegation answer shows', await until(async () => (await main()).includes('DONE ask_bot')))
@@ -418,7 +453,7 @@ sql(`DELETE FROM goals WHERE chat_id=${ada0}`)
   check('the box quotes the whole item that will change, marked', await box.locator('.cm-quote').innerText() === '- [ ] charger'
     && await card.locator('li[data-cm="picked"]').innerText() === 'charger', await box.locator('.cm-quote').innerText())
   check('the field has focus, and says which bot', await box.getByLabel('What should change?').evaluate(e => e === document.activeElement)
-    && await box.getByRole('button', { name: 'Ask Ada' }).isVisible())
+    && await until(() => box.getByRole('button', { name: 'Ask Ada' }).isVisible(), 5000))
   await p.keyboard.type('make it SHORTER')
   await p.keyboard.press('Enter')
   check('only that part changes', await until(() => cardBody() === body.replace('- [ ] charger', '- [ ] charger (shorter)')), cardBody())
@@ -544,6 +579,8 @@ await bot('Ada').click()
   // Part of an open file can be asked about here too: only that line changes, its version is kept, and Undo works.
   await item.locator('.cm-open').click()
   await item.getByLabel('Which part').selectOption({ label: 'Passport' })
+  // The bots to choose from come a moment after the box: its button names one once they're there.
+  await item.locator('.cm-box').getByRole('button', { name: /^Ask \S/ }).waitFor()
   const fileBot = item.getByLabel('Which bot'); if (await fileBot.count()) await fileBot.selectOption({ label: 'Ada' })
   await item.getByLabel('What should change?').fill('SHORTER'); await p.keyboard.press('Enter')
   check('part of a file changes from the Library, and nothing else', await until(() => fs.readFileSync(file, 'utf8') === '# Lisbon\n- Passport (shorter)\n- Tickets\n', 15000), fs.readFileSync(file, 'utf8'))
@@ -618,13 +655,17 @@ check('the editor previews the next three scheduled runs', await until(async () 
 const advanced = p.locator('.rf-advanced')
 if (!await advanced.evaluate(el => el.open)) await advanced.locator('summary').click()
 await p.locator('.routine-inline').getByLabel('Only tell me when').fill('price <= $80')
+await p.locator('.routine-inline').getByLabel('On your phone').selectOption('always')
 check('the alert rule is checked against past runs', await until(async () => (await main()).includes('Numeric matches')))
 await prompt.fill('Brief me on tech news, edited'); await p.locator('.routine-inline').getByRole('button', { name: /Save/ }).click(); await p.waitForTimeout(800)
 check('saved alert keeps the comparison', (await main()).includes('Only when price at most $80'))
 check('edit saved', (await main()).includes('edited'))
+const phoned = (await api('routines', { chat_id: 0 })).find(r => r.prompt.includes('edited'))
+check('a routine can always reach your phone', phoned?.phone === 'always')
 await p.getByRole('button', { name: 'More for this routine' }).click(); await p.getByRole('menuitem', { name: 'Delete…' }).click(); await p.waitForTimeout(200)
 await p.locator('.ask-box').getByRole('button', { name: 'Delete' }).click(); await p.waitForTimeout(800)
 check('routine deleted', (await p.locator('.routine').count()) === 0)
+check('its phone setting goes with it', sql(`SELECT count(*) FROM settings WHERE key='push_routine:${phoned?.id}'`) === '0')
 
 // Direct scheduling in the editor, with no bot turn. A one-off never inherits a hidden end date.
 const form = p.locator('form.routine-form')
@@ -865,7 +906,7 @@ await api('target_rules', { rules: [{ kind: 'email', pattern: '!acme.com', actio
 await p.getByRole('button', { name: 'Settings', exact: true }).click()
 const settingsSearch = p.getByLabel('Search settings')
 await settingsSearch.fill('Browser notifications')
-const notificationSwitch = p.getByRole('switch', { name: 'Notify me about approvals' })
+const notificationSwitch = p.getByRole('switch', { name: 'Notifications in this browser' })
 // Headless Chromium can deny notifications even after grantPermissions. Simulate both permission
 // states and trigger the same refresh as returning from the browser's site settings.
 const permission = value => p.evaluate(v => {
@@ -894,6 +935,128 @@ check('the app can install its notification worker', await p.evaluate(async () =
   return ok
 }))
 await permission(null)
+
+// Phone notifications, without a push service: a device with its own keys (made here), its choices in Settings (the
+// browser's subscription stood in for), then the service worker fed a push as Mimir encrypts it for that device, and
+// its Allow sent back to the server. Quiet hours meanwhile, so Mimir itself pushes nothing anywhere.
+{
+  const { createECDH, createHash, createHmac, randomBytes } = await import('node:crypto')
+  const quietBefore = sql("SELECT value FROM settings WHERE key='quiet_hours'")
+  sql("INSERT OR REPLACE INTO settings(key,value) VALUES ('quiet_hours','00:00-24:00')")
+  const ecdh = createECDH('prime256v1'); ecdh.generateKeys()
+  const endpoint = 'https://fcm.googleapis.com/fcm/send/ui-flows-device'
+  const keys = { p256dh: ecdh.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') }
+  await api('web_push_subscribe', { endpoint, keys })
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 } })
+  const ph = await ctx.newPage()
+  ph.on('pageerror', e => errs.push('push settings: ' + e.message))
+  const serverKey = (await api('web_push_status', { endpoint })).public_key
+  await ph.addInitScript(({ endpoint, keys, serverKey }) => {
+    localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1'); localStorage.setItem('mimir.push', '1')
+    Object.defineProperty(Notification, 'permission', { get: () => 'granted', configurable: true })
+    const k = Uint8Array.from(atob(serverKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)).buffer
+    PushManager.prototype.getSubscription = async () => ({ endpoint, options: { applicationServerKey: k }, toJSON: () => ({ endpoint, keys }), unsubscribe: async () => true })
+  }, { endpoint, keys, serverKey })
+  await ph.goto(SERVER)
+  await ph.evaluate(async () => { await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready })
+  await ph.locator('.tab-more').click(); await ph.locator('.more-item:has-text("Settings")').click()
+  await ph.getByLabel('Search settings').fill('Browser notifications')
+  const choice = name => ph.getByRole('switch', { name, exact: true })
+  check('a phone chooses what it hears: approvals and failures on, finished work and details off', await until(async () =>
+    await ph.getByRole('switch', { name: 'Notifications in this browser' }).isChecked() && await choice('Approvals').isChecked() && await choice('Failures').isChecked()
+    && !await choice('Finished work').isChecked() && !await choice('Show details').isChecked()))
+  check('details say who can read them, and where Allow and Deny appear', /sees your lock screen can read them.*Allow and Deny.*not on iPhone.*without unlocking/s.test(await ph.locator('.row', { has: choice('Show details') }).innerText()))
+  await choice('Show details').click()
+  check('the choice is saved for this device', await until(async () => (await api('web_push_status', { endpoint })).details === true))
+  // The service worker, with its notifications recorded instead of shown (headless browsers show none).
+  const worker = ctx.serviceWorkers()[0] ?? await ctx.waitForEvent('serviceworker')
+  await worker.evaluate(() => {
+    self.shown = []
+    const note = (title, o) => ({ title, ...o, close() { self.shown = self.shown.filter(x => x !== this) } })
+    self.registration.showNotification = async (title, o = {}) => { self.shown = self.shown.filter(n => n.tag !== o.tag || !o.tag); self.shown.push(note(title, o)) }
+    self.registration.getNotifications = async () => self.shown.slice()
+    if (self.Notification) Object.defineProperty(self.Notification, 'maxActions', { get: () => 2, configurable: true })
+    // The badge recorded too: headless Chromium restarts a worker that sets one.
+    self.badges = []
+    Object.defineProperty(self.navigator, 'setAppBadge', { value: async n => { self.badges.push(n) }, configurable: true })
+    Object.defineProperty(self.navigator, 'clearAppBadge', { value: async () => { self.badges.push(0) }, configurable: true })
+  })
+  const shown = () => worker.evaluate(() => self.shown.map(n => ({ title: n.title, body: n.body, tag: n.tag, actions: (n.actions ?? []).map(a => a.action), hash: n.data?.hash })))
+  await worker.evaluate(() => Promise.all([onPush(null), onPush('{not json'), onPush(JSON.stringify({ title: 'x', body: 'y', tag: 'mimir-run-3', open: ['chat', 'javascript:alert(1)'] }))]))
+  const odd = await shown()
+  check('every push shows something, even an empty or unreadable one, and opens only the app’s own places',
+    odd.length === 3 && odd.some(n => n.body === 'Something is waiting for your approval.') && odd.some(n => n.body === 'Something needs you in Mimir.') && odd.every(n => n.hash === '#inbox'))
+  await worker.evaluate(() => { self.shown = [] })
+  // An ask a lock screen may answer, and the push Mimir would send this device for it (signed with Mimir's own key).
+  const summary = 'Add to your calendar: Fri 10:00, "Swim"'
+  const ask = () => Number(sql(`INSERT INTO approvals(bot_id, chat_id, tool, summary, created_at, expires_at, kind) VALUES (1, 0, 'calendar_create', '${summary.replace(/'/g, "''")}', unixepoch(), unixepoch() + 300, 'rule'); SELECT last_insert_rowid();`))
+  sql(`INSERT OR IGNORE INTO settings(key,value) VALUES ('secret:web_push_act_key', '${randomBytes(32).toString('base64url')}')`)
+  const actKey = Buffer.from(sql("SELECT value FROM settings WHERE key='secret:web_push_act_key'"), 'base64url')
+  const b64 = x => createHash('sha256').update(x).digest()
+  const admin = b64('testtoken-abcdefghijklmnop').toString('base64url'), d = b64(endpoint).subarray(0, 16).toString('base64url')
+  const ada = (await api('bots')).find(x => x.id === 1).name
+  const pushFor = id => {
+    const exp = Number(sql(`SELECT expires_at FROM approvals WHERE id=${id}`)), shownHash = b64(`${ada}\n${summary}`).toString('base64url')
+    const sign = a => createHmac('sha256', actKey).update(`${admin}|${d}|${id}|${a}|${exp}|${shownHash}`).digest('base64url')
+    return { title: ada, body: summary, tag: `mimir-ap-${id}`, open: ['approval', id], badge: 1, pending: [id], act: { id, exp, d, allow: sign('allow'), deny: sign('deny') } }
+  }
+  const first = ask(), second = ask()
+  await worker.evaluate(m => onPush(JSON.stringify(m)), pushFor(first))
+  const [n1] = await shown()
+  check('a short calendar ask shows whole, with Allow and Deny', n1?.title === ada && n1.body === summary && n1.actions.join() === 'allow,deny' && n1.hash === `#approval-${first}`)
+  check('the push sets the app badge', (await worker.evaluate(() => self.badges)).join() === '1')
+  // Cut to fit (a title of 41 emoji is longer than the worker shows): no buttons.
+  await worker.evaluate(m => onPush(JSON.stringify(m)), { ...pushFor(first), title: '🦷'.repeat(41), badge: undefined })
+  check('a notification cut to fit has no Allow or Deny', (await shown()).find(n => n.tag === `mimir-ap-${first}`)?.actions.length === 0)
+  // A summary of several asks says which; it stays while one of them waits.
+  await worker.evaluate(m => onPush(JSON.stringify(m)), { title: 'Mimir', body: '4 things are waiting for your approval.', tag: 'mimir-summary', open: ['inbox', 0], pending: [first, second], covers: [first] })
+  check('a summary of asks shows while they wait', (await shown()).map(n => n.tag).join() === `mimir-ap-${first},mimir-summary`)
+  // A push for another ask says which are still pending: the first one's notification goes.
+  await worker.evaluate(m => onPush(JSON.stringify(m)), { ...pushFor(second), pending: [second] })
+  check('a notification for an ask answered elsewhere is cleared by the next push', (await shown()).map(n => n.tag).join() === `mimir-ap-${second}`)
+  check('so is a summary of asks all answered elsewhere', !(await shown()).some(n => n.tag === 'mimir-summary'))
+  const tapped = (action, tamper = false) => worker.evaluate(async ({ action, tag, tamper }) => {
+    const [n] = self.shown.filter(x => x.tag === tag)
+    const data = tamper ? { ...n.data, act: { ...n.data.act, allow: n.data.act.deny } } : n.data
+    await onAction(action, data, tag)
+    return self.shown.find(x => x.tag === tag)?.body
+  }, { action, tag: `mimir-ap-${second}`, tamper })
+  check('a token for another answer is refused, and nothing changes', await tapped('allow', true) === 'Open Mimir to answer this.' && sql(`SELECT status FROM approvals WHERE id=${second}`) === 'pending')
+  await worker.evaluate(m => onPush(JSON.stringify(m)), pushFor(second))
+  check('Allow on the notification approves it, and says so there', await tapped('allow') === 'Allowed.' && sql(`SELECT status FROM approvals WHERE id=${second}`) === 'approved')
+  await worker.evaluate(m => onPush(JSON.stringify(m)), pushFor(second))
+  check('a second tap says it was already answered', await tapped('deny') === 'Already answered.' && sql(`SELECT status FROM approvals WHERE id=${second}`) === 'approved')
+  await ph.evaluate(async () => (await navigator.serviceWorker.getRegistration('/'))?.unregister())
+  await ctx.close()
+  // The browser replaces its subscription (a new address and keys): when the app is next open there, the new one takes
+  // over this device's choices and its place.
+  const renewed = endpoint + '-renewed', ecdh2 = createECDH('prime256v1'); ecdh2.generateKeys()
+  const keys2 = { p256dh: ecdh2.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') }
+  const ctx2 = await b.newContext({ viewport: { width: 390, height: 844 } })
+  const ph2 = await ctx2.newPage()
+  ph2.on('pageerror', e => errs.push('push renewed: ' + e.message))
+  await ph2.addInitScript(({ renewed, keys2, serverKey, d }) => {
+    localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1')
+    localStorage.setItem('mimir.push', '1'); localStorage.setItem('mimir.push.device', d)
+    Object.defineProperty(Notification, 'permission', { get: () => 'granted', configurable: true })
+    const k = Uint8Array.from(atob(serverKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)).buffer
+    PushManager.prototype.getSubscription = async () => ({ endpoint: renewed, options: { applicationServerKey: k }, toJSON: () => ({ endpoint: renewed, keys: keys2 }), unsubscribe: async () => true })
+  }, { renewed, keys2, serverKey, d })
+  await ph2.goto(SERVER)
+  await ph2.evaluate(async () => { await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready })
+  await ph2.locator('.tab-more').click(); await ph2.locator('.more-item:has-text("Settings")').click()
+  await ph2.getByLabel('Search settings').fill('Browser notifications')
+  check('a browser’s new subscription keeps the choices it had, in place of the old one', await until(async () => {
+    const [now, old] = [await api('web_push_status', { endpoint: renewed }), await api('web_push_status', { endpoint })]
+    return now.subscribed && now.keys && now.details && now.approvals && !old.subscribed
+  }) && await ph2.getByRole('switch', { name: 'Show details', exact: true }).isChecked())
+  await ph2.evaluate(async () => (await navigator.serviceWorker.getRegistration('/'))?.unregister())
+  await ctx2.close()
+  // Off again: the devices go before quiet hours end, so nothing held is ever sent.
+  for (const e of [endpoint, renewed]) await api('web_push_unsubscribe', { endpoint: e })
+  sql(`DELETE FROM approvals WHERE id IN (${first}, ${second})`)
+  sql(quietBefore ? `UPDATE settings SET value='${quietBefore}' WHERE key='quiet_hours'` : "DELETE FROM settings WHERE key='quiet_hours'")
+}
 await settingsSearch.fill('Usage forecast')
 await byTest('forecast-projected').waitFor()
 check('the usage forecast covers two weeks', await byTest('forecast-history').locator('li').count() === 14)
@@ -906,6 +1069,19 @@ check('a personal cap updates the forecast', await forecastRow.getAttribute('dat
 await byTest(`routine-budget-clear-${review.id}`).click()
 await byTest(`routine-budget-clear-${review.id}`).waitFor({ state: 'hidden' })
 check('removing the budget restores the default', (await api('forecast')).routines.find(r => r.id === review.id)?.own_cap === null)
+// Letting bots add events is a choice at Google's sign-in only, off unless ticked, and says what Google's screen will ask.
+await settingsSearch.fill('Read your calendar')
+const calService = p.getByRole('tablist', { name: 'Calendar service' })
+await calService.waitFor()
+const addEvents = p.getByTestId('calendar-write')
+check('the add-events choice is not offered for Outlook', await addEvents.count() === 0)
+await calService.getByRole('tab', { name: 'Google Calendar' }).click()
+check('the add-events choice appears for Google, unticked', await addEvents.isVisible() && !await addEvents.isChecked()
+  && await p.getByLabel('Let bots add events (each one asks you first)').count() === 1)
+await addEvents.check()
+check('ticked, it says Google will ask to see, create, change and delete', await p.locator('#calendar-write-why').innerText().then(t => t.includes('see, create, change and delete') && t.includes('only ever adds')))
+await calService.getByRole('tab', { name: 'Outlook / Microsoft 365' }).click()
+check('and goes away again for Outlook', await addEvents.count() === 0)
 await settingsSearch.fill('Language')
 check('settings search opens hidden options', await until(() => p.locator('details.set-more[open]').getByLabel('Language', { exact: true }).isVisible()))
 await settingsSearch.fill('')
@@ -1120,6 +1296,261 @@ check('both cancellations are recorded', await until(async () => sql(`SELECT cou
   await p.keyboard.press('Control+k'); await box.fill('zebra'); await box.press('Escape')
   check('⌘K: Escape closes it and gives focus back', !(await box.count()) && await p.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'))
 }
+// Dictation in a browser: Chromium's fake microphone (a beep) is recorded, decoded and resampled by the page, and the
+// fake AI's speech-to-text writes it out (the server runs with OPENAI_BASE_URL at the fake AI, as in CI). The words go
+// in at the cursor and nothing is sent; the microphone is let go of every time. Then Read aloud, with a stand-in for
+// the browser's voices. (Without OPENAI_BASE_URL it would go to OpenAI itself: skipped then.)
+if ((await api('transcribe_dictation', { engine: true })).goes_to !== new URL(AI).hostname) console.log(`SKIP Dictation and Read aloud: start the server with OPENAI_BASE_URL=${AI}/v1`)
+else {
+  const vc = await b.newContext({ viewport: { width: 1280, height: 860 }, timezoneId })
+  const v = await vc.newPage()
+  v.on('pageerror', e => errs.push('voice: ' + e.message)); v.on('console', m => m.type() === 'error' && !/Failed to load resource|ERR_FAILED/.test(m.text()) && errs.push('voice console: ' + m.text()))
+  v.on('dialog', d => { errs.push('NATIVE DIALOG: ' + d.message()); d.dismiss() })
+  await v.addInitScript(() => {
+    localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1')
+    // Every microphone stream the page opens (to check each is let go of), a way to make it fail or be silent, and a
+    // clock that can be moved on.
+    window.streams = []
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    navigator.mediaDevices.getUserMedia = async c => {
+      if (window.micFails) throw new DOMException('refused', window.micFails)
+      let s
+      if (window.silent) { const ctx = new AudioContext(), g = ctx.createGain(), o = ctx.createOscillator(), out = ctx.createMediaStreamDestination(); g.gain.value = 0; o.connect(g).connect(out); o.start(); s = out.stream } else s = await open(c)
+      window.streams.push(s)
+      return s
+    }
+    // A recorder that refuses to start (once), a recording that can't be decoded, and one that holds only a quick word
+    // (0.3 s, whatever the clock: a busy machine makes any real recording longer).
+    const start = MediaRecorder.prototype.start
+    MediaRecorder.prototype.start = function (...a) { if (window.recFails) { window.recFails = false; throw new DOMException('no', 'NotSupportedError') } return start.apply(this, a) }
+    const decode = OfflineAudioContext.prototype.decodeAudioData
+    OfflineAudioContext.prototype.decodeAudioData = function (...a) {
+      if (window.badDecode) return Promise.reject(new DOMException('Unable to decode audio data', 'EncodingError'))
+      if (!window.word) return decode.apply(this, a)
+      const word = new AudioBuffer({ length: 4_800, sampleRate: 16_000 })
+      word.getChannelData(0).forEach((_, i, d) => { d[i] = Math.sin(i * 0.2) * 0.5 })
+      return Promise.resolve(word)
+    }
+    const real = Date.now; window.skew = 0; Date.now = () => real() + window.skew
+    // The browser's voices: one in the cloud at first (Read aloud must not use it), on-device ones added later.
+    window.voices = [{ name: 'Cloud', lang: 'en-US', localService: false, default: true }]; window.spoken = []; window.queue = []; window.cancels = 0
+    const synth = new EventTarget()
+    synth.getVoices = () => window.voices
+    synth.speak = u => { window.spoken.push({ text: u.text, voice: u.voice?.name }); window.queue.push(u) }
+    synth.cancel = () => { window.cancels++; window.queue.splice(0).forEach(u => u.onerror?.({ error: 'canceled' })) }
+    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true })
+    window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t } }
+  })
+  let sent = 0
+  v.on('request', r => { if (r.url().endsWith('/api/transcribe_dictation') && JSON.parse(r.postData() || '{}').pcm) sent++ })
+  const mic = v.getByTestId('dictate'), vbox = v.locator('textarea').first(), say = v.locator('.dict-say')
+  const live = () => v.evaluate(() => window.streams.filter(s => s.getTracks().some(t => t.readyState === 'live')).length)
+  const pressed = async () => await mic.getAttribute('aria-pressed') === 'true'
+  const vbot = name => v.locator('.rail-item', { hasText: name }).filter({ hasNot: v.locator('text=Built-in chat') }).first()
+  const host = new URL(AI).hostname
+  await v.goto(SERVER); await vbot('Ada').click(); await mic.waitFor()
+  await vbox.fill('Hello there'); await vbox.evaluate(e => { e.focus(); e.setSelectionRange(5, 5) })
+  await mic.click()
+  check('dictation: before the first recording it says where the voice goes, and asks', await until(async () => (await v.locator('.ask-box').innerText().catch(() => '')).includes(`goes to ${host}`), 5000))
+  await v.locator('.ask-box').getByRole('button', { name: 'Cancel' }).click()
+  check('dictation: saying no records nothing', !await pressed() && await live() === 0 && await v.evaluate(() => !localStorage.getItem('mimir.dictation-to')))
+  await mic.click(); await v.locator('.ask-box').getByRole('button', { name: 'Dictate' }).click()
+  check('dictation: a click starts it, with the clock running and the microphone open', await until(pressed, 5000) && await live() === 1 && await until(async () => (await v.locator('.dict-time').innerText()) !== '0:00', 4000)
+    && await mic.getAttribute('aria-label') === 'Stop dictating')
+  await mic.click()
+  check('dictation: a second click stops; the words go in at the cursor, the microphone is let go of', await until(async () => /^Hello Fake words from \d+\.\d seconds of audio there$/.test(await vbox.inputValue()), 15000)
+    && await live() === 0 && !await pressed(), await vbox.inputValue())
+  check('dictation: nothing is sent or kept', sql(`SELECT count(*) FROM messages WHERE content LIKE '%Fake words%'`) === '0' && sql(`SELECT count(*) FROM settings WHERE value LIKE '%Fake words%'`) === '0')
+  // The keyboard: Enter starts (no question the second time), Escape drops it.
+  await vbox.fill(''); const before = sent
+  await mic.focus(); await v.keyboard.press('Enter')
+  check('dictation: Enter starts it, asked only once', await until(pressed, 5000) && !await v.locator('.ask-box').count())
+  await v.keyboard.press('Escape')
+  check('dictation: Escape drops the recording and lets go of the microphone', await until(async () => !await pressed() && await live() === 0, 3000) && await vbox.inputValue() === '' && sent === before)
+  // Cancel from the keyboard: its button goes, and focus goes back to the box rather than being lost to the page.
+  await mic.focus(); await v.keyboard.press('Enter'); await until(pressed, 5000)
+  await v.locator('.dictation').getByRole('button', { name: 'Cancel' }).focus(); await v.keyboard.press('Enter')
+  check('dictation: Cancel from the keyboard gives focus back to the box', await until(async () => !await pressed() && await live() === 0
+    && await v.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'), 3000), await v.evaluate(() => document.activeElement?.tagName))
+  // A minute's warning before the 5-minute cap, then it stops by itself and writes out what it has.
+  await mic.focus(); await v.keyboard.press('Space'); await until(pressed, 5000); await v.waitForTimeout(1200)
+  await v.evaluate(() => { window.skew = 241_000 })
+  check('dictation: a warning a minute before 5 minutes', await until(async () => (await say.innerText()).includes('One minute left'), 3000))
+  await v.evaluate(() => { window.skew = 301_000 })
+  check('dictation: at 5 minutes it stops by itself and writes it out', await until(async () => (await vbox.inputValue()).startsWith('Fake words from'), 15000) && await live() === 0)
+  await v.evaluate(() => { window.skew = 0 })
+  // Hidden for 30 s (another app, the screen off): stopped, and the microphone let go of.
+  await vbox.fill(''); await mic.click(); await until(pressed, 5000)
+  await v.evaluate(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); window.skew = 31_000 })
+  check('dictation: a page hidden for 30 s stops it and lets go of the microphone', await until(async () => !await pressed() && await live() === 0, 5000))
+  await v.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); window.skew = 0 })
+  await until(async () => (await vbox.inputValue()).length > 0, 15000)
+  // The network fails: the recording is kept, and Try again sends it.
+  await vbox.fill('')
+  await v.route('**/api/transcribe_dictation', r => JSON.parse(r.request().postData() || '{}').pcm ? r.abort() : r.continue())
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200); await mic.click()
+  check('dictation: a network failure keeps the recording and offers Try again', await until(() => v.getByRole('button', { name: 'Try again' }).isVisible(), 10000)
+    && (await say.innerText()).includes('Your recording is kept') && await vbox.inputValue() === '')
+  await v.unroute('**/api/transcribe_dictation')
+  await v.getByRole('button', { name: 'Try again' }).click()
+  check('dictation: Try again writes out the kept recording', await until(async () => (await vbox.inputValue()).startsWith('Fake words from'), 10000))
+  // Silence isn't sent at all.
+  await vbox.fill(''); await v.evaluate(() => { window.silent = true }); const quiet = sent
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1500); await mic.click()
+  check('dictation: silence says so and sends nothing', await until(async () => (await say.innerText()).includes('I didn’t hear anything'), 8000) && sent === quiet && await live() === 0)
+  await v.evaluate(() => { window.silent = false })
+  await v.locator('.dictation').getByRole('button', { name: 'OK' }).focus(); await v.keyboard.press('Enter')
+  check('dictation: OK from the keyboard closes the line and gives focus back to the box', await until(async () => await say.innerText() === '' && await v.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'), 3000))
+  // A quick word ("Yes", well under half a second) is speech too, on the page and on the server.
+  await vbox.fill(''); await v.evaluate(() => { window.word = true })
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(600); await mic.click()
+  check('dictation: a quick word under half a second is written out', await until(async () => /^Fake words from 0\.3 seconds/.test(await vbox.inputValue()), 8000), `${await vbox.inputValue()} / ${await say.innerText()}`)
+  await v.evaluate(() => { window.word = false })
+  // What went wrong, said plainly: the speech service failing, a recording that can't be read, a recorder that won't
+  // start (which lets go of the microphone too).
+  await vbox.fill('')
+  await v.route('**/api/transcribe_dictation', r => JSON.parse(r.request().postData() || '{}').pcm
+    ? r.fulfill({ status: 500, json: { error: 'error sending request for url (http://127.0.0.1:9/v1/audio/transcriptions): tcp connect error: Connection refused (os error 111)' } }) : r.continue())
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200); await mic.click()
+  check('dictation: a failing speech service is said plainly, the recording kept', await until(async () => await say.innerText() === `The speech service (${host}) couldn’t write it out this time. Your recording is kept.`, 10000)
+    && await v.getByRole('button', { name: 'Try again' }).isVisible(), await say.innerText())
+  await v.unroute('**/api/transcribe_dictation')
+  await v.locator('.dictation').getByRole('button', { name: 'Discard' }).click()
+  await v.evaluate(() => { window.badDecode = true }); const unread = sent
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200); await mic.click()
+  check('dictation: a recording that can’t be read says so plainly', await until(async () => await say.innerText() === 'That recording couldn’t be read. Try again.', 8000) && sent === unread && await live() === 0, await say.innerText())
+  await v.evaluate(() => { window.badDecode = false; window.recFails = true }); await mic.click()
+  check('dictation: a recorder that won’t start says so, and lets go of the microphone', await until(async () => await say.innerText() === 'The microphone wouldn’t start. Try again.', 4000)
+    && await live() === 0 && !await pressed(), `${await say.innerText()} / live ${await live()}`)
+  // The browser says no, or there's no microphone: what to do, in words.
+  await v.evaluate(() => { window.micFails = 'NotAllowedError' }); await mic.click()
+  check('dictation: a refused microphone says how to allow it', await until(async () => (await say.innerText()).includes('Microphone access is off'), 4000) && !await pressed())
+  await v.evaluate(() => { window.micFails = 'NotFoundError' }); await mic.click()
+  check('dictation: no microphone says so', await until(async () => (await say.innerText()).includes('No microphone found'), 4000))
+  await v.evaluate(() => { window.micFails = '' })
+  // Where the voice goes changed since you agreed: asked again.
+  await v.evaluate(() => localStorage.setItem('mimir.dictation-to', 'old.example')); await mic.click()
+  check('dictation: asked again when where it goes has changed', await until(() => v.locator('.ask-box').isVisible(), 4000))
+  await v.locator('.ask-box').getByRole('button', { name: 'Cancel' }).click()
+  // Switching chats while it records lets go of the microphone; while it's written out, the words land nowhere.
+  await mic.click(); await v.locator('.ask-box').getByRole('button', { name: 'Dictate' }).click(); await until(pressed, 5000)
+  await vbot('Search').click(); await v.waitForTimeout(500)
+  check('dictation: switching chats mid-recording lets go of the microphone', await until(async () => await live() === 0, 3000))
+  await vbot('Ada').click(); await mic.waitFor(); await vbox.fill('')
+  await v.route('**/api/transcribe_dictation', async r => { if (JSON.parse(r.request().postData() || '{}').pcm) await new Promise(f => setTimeout(f, 2500)); await r.continue() })
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200); await mic.click()
+  await until(async () => (await say.innerText()).includes('Writing it out'), 4000)
+  await v.getByRole('button', { name: 'Cancel' }).click(); await v.waitForTimeout(3500)
+  // The microphone is back for the next one: a missing button fails this check, not a click 30 s later.
+  check('dictation: Cancel while it’s written out drops the words', await vbox.inputValue() === ''
+    && await mic.getAttribute('aria-label', { timeout: 5000 }).catch(e => e.message.split('\n')[0]) === 'Dictate' && !await pressed())
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200); await mic.click()
+  await until(async () => (await say.innerText()).includes('Writing it out'), 4000)
+  await vbot('Search').click(); await v.waitForTimeout(3500)
+  const other = await vbox.inputValue()
+  await vbot('Ada').click(); await mic.waitFor(); await v.waitForTimeout(500)
+  check('dictation: words written out after a chat switch land in no chat’s box', !other.includes('Fake words') && !(await vbox.inputValue()).includes('Fake words'), other)
+  await v.unroute('**/api/transcribe_dictation')
+  // A server with no speech to text: the microphone stays, and says what to do, with the way to the setting.
+  await v.route('**/api/transcribe_dictation', r => r.fulfill({ json: { goes_to: null } }))
+  await mic.click()
+  check('dictation: without speech to text it says what to do', await until(async () => (await say.innerText()).includes('add an OpenAI-compatible key'), 4000) && await live() === 0)
+  await v.getByRole('button', { name: 'Open AI keys' }).click()
+  check('dictation: and opens that setting', await until(async () => await v.getByLabel('Search settings').inputValue() === 'AI keys', 4000))
+  await v.unroute('**/api/transcribe_dictation')
+  // Over plain http the browser keeps the microphone from the page: said in the same words as for notifications.
+  {
+    const insecure = await vc.newPage()
+    await insecure.addInitScript(() => Object.defineProperty(window, 'isSecureContext', { value: false }))
+    await insecure.goto(SERVER); await insecure.locator('.rail-item', { hasText: 'Ada' }).first().click()
+    await insecure.getByTestId('dictate').click()
+    check('dictation: over plain http it says it needs https', await until(() => insecure.getByText('Dictation needs Mimir to be reached over https:// (or on this computer as localhost).').isVisible(), 4000))
+    await insecure.close()
+  }
+
+  // Read aloud: on-device voices only, the reply as it reads (no marks, no file line, code and tables named), one at a
+  // time, a second tap stops it, and so do a recording and leaving the chat.
+  const now = Math.floor(Date.now() / 1000)
+  const reply = ['## 📌 Plan for **Friday**', 'Read [the guide](https://example.com/guide) first, then https://www.example.org/x.', '```js', 'const secret = 1', '```',
+    '| Day | Task |', '|---|---|', '| Fri | Pack |', '- [x] Book the train', '- [ ] Call Sam 🎉🎉🎉', '[[file:sent-0-abc-trip.pdf]]'].join('\n')
+  // The file it sent (so the reply shows it, as a real one would).
+  const fs = await import('node:fs'), media = `${process.env.MIMIR_HOME || '/tmp/flow-home'}/media`
+  fs.mkdirSync(media, { recursive: true }); fs.writeFileSync(`${media}/sent-0-abc-trip.pdf`, '%PDF-1.4\n')
+  const ids = [reply, 'Ik heb de afspraak voor je gemaakt, en het is niet ver van de stad.'].map((c, i) =>
+    sql(`INSERT INTO messages(chat_id, bot_id, role, content, ts) VALUES (0, 1, 'assistant', '${c.replace(/'/g, "''")}', ${now + i}); SELECT last_insert_rowid();`))
+  await v.reload(); await vbot('Ada').click(); await v.locator(`#m${ids[1]}`).waitFor()
+  const read = i => v.locator(`#m${ids[i]} .msg-tools button[aria-label="Read aloud"], #m${ids[i]} .msg-tools button[aria-label="Stop reading aloud"]`)
+  const reading = async i => await read(i).getAttribute('aria-pressed') === 'true'
+  check('read aloud: hidden when the only voice is in the cloud', await read(0).count() === 0)
+  await v.evaluate(() => { window.voices.push({ name: 'Local', lang: 'en-GB', localService: true, default: false }, { name: 'Lokaal', lang: 'nl-NL', localService: true, default: false }); speechSynthesis.dispatchEvent(new Event('voiceschanged')) })
+  await v.locator(`#m${ids[0]}`).hover()
+  check('read aloud: shown once an on-device voice appears', await until(() => read(0).isVisible(), 3000))
+  await read(0).click()
+  const spoken = await v.evaluate(() => window.spoken)
+  check('read aloud: reads what the reply shows, in short pieces, with an on-device voice', spoken.map(s => s.text).join(' ') === 'Plan for Friday. Read the guide first, then a link to example.org. A code block. A table with one row. Done: Book the train. To do: Call Sam 🎉.'
+    && spoken.every(s => s.voice === 'Local' && s.text.length <= 220) && await reading(0) && await read(0).getAttribute('aria-label') === 'Stop reading aloud', JSON.stringify(spoken))
+  await read(0).click()
+  check('read aloud: a second tap stops it', !await reading(0) && await v.evaluate(() => window.queue.length === 0))
+  await read(0).click(); await v.locator(`#m${ids[1]}`).hover(); await read(1).click()
+  check('read aloud: one reply at a time, in its own language', !await reading(0) && await reading(1) && await v.evaluate(() => window.spoken.at(-1).voice === 'Lokaal'))
+  await v.evaluate(() => window.queue.splice(0).forEach(u => u.onend?.({})))
+  check('read aloud: done when the last piece has been read', await until(async () => !await reading(1), 2000))
+  await read(0).click(); await mic.click(); await until(pressed, 5000)
+  check('read aloud: a new recording stops it', !await reading(0))
+  await v.getByRole('button', { name: 'Cancel' }).click()
+  // Today covers the chat (it stays as it was underneath): reading stops, and so does a recording, its words kept.
+  await read(0).click(); const cancels = await v.evaluate(() => window.cancels)
+  await v.locator('.rail-item', { hasText: 'Today' }).first().click(); await v.waitForTimeout(400)
+  check('read aloud: leaving the chat stops it', await v.evaluate(c => window.cancels > c && window.queue.length === 0, cancels))
+  await vbot('Ada').click(); await vbox.fill(''); await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200)
+  await v.locator('.rail-item', { hasText: 'Today' }).first().click()
+  check('dictation: leaving the chat stops the recording and lets go of the microphone', await until(async () => await live() === 0, 3000))
+  await vbot('Ada').click()
+  check('dictation: its words still go in that chat’s box', await until(async () => (await vbox.inputValue()).startsWith('Fake words from'), 10000))
+  await vbox.fill('')
+  await vc.close()
+  // On a phone the reply's long-press menu has it too.
+  const pc = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, timezoneId })
+  const ph = await pc.newPage()
+  await ph.addInitScript(() => {
+    localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1')
+    const synth = new EventTarget(); synth.getVoices = () => [{ name: 'Local', lang: 'en-GB', localService: true }]; synth.speak = () => {}; synth.cancel = () => {}
+    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true })
+  })
+  await ph.goto(`${SERVER}/#bot-1`); await ph.locator(`#m${ids[0]}`).waitFor()
+  await ph.locator(`#m${ids[0]} .msg-more`).dispatchEvent('click')
+  check('read aloud: in a reply’s menu on a phone', await until(() => ph.locator('.ctx-menu [role=menuitem]', { hasText: 'Read aloud' }).isVisible(), 3000))
+  await pc.close()
+  // The desktop app's push-to-talk stops a reply being read too. Its shell stood in for: the app's commands go to this
+  // server, push-to-talk's own ("dictate") are only counted.
+  const dc = await b.newContext({ viewport: { width: 1280, height: 860 }, timezoneId })
+  const dk = await dc.newPage()
+  dk.on('pageerror', e => errs.push('desktop: ' + e.message))
+  await dk.addInitScript(() => {
+    localStorage.setItem('mimir.onboarded', '1')
+    window.dictates = []; window.cancels = 0
+    window.__TAURI_INTERNALS__ = { metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } }, transformCallback: () => 0,
+      invoke: async (cmd, a) => {
+        if (cmd !== 'api') return null
+        if (a.cmd === 'dictate') { window.dictates.push(a.args.action); return a.args.action === 'stop' ? '' : null }
+        if (a.cmd === 'selftest') return false
+        if (a.cmd === 'meeting') return { recording: false }
+        const r = await fetch('/api/' + a.cmd, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer testtoken-abcdefghijklmnop' }, body: JSON.stringify(a.args ?? {}) })
+        const j = await r.json(); if (!r.ok) throw j.error; return j
+      } }
+    const synth = new EventTarget(); synth.getVoices = () => [{ name: 'Local', lang: 'en-GB', localService: true }]; synth.speak = () => {}; synth.cancel = () => { window.cancels++ }
+    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true })
+    window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t } }
+  })
+  await dk.goto(`${SERVER}/#bot-1`); await dk.locator(`#m${ids[0]}`).waitFor(); await dk.locator(`#m${ids[0]}`).hover()
+  await dk.locator(`#m${ids[0]} .msg-tools button[aria-label="Read aloud"]`).click()
+  const talkAt = await dk.getByRole('button', { name: 'Hold to talk' }).boundingBox()
+  await dk.mouse.move(talkAt.x + talkAt.width / 2, talkAt.y + talkAt.height / 2); await dk.mouse.down()
+  check('read aloud: the desktop app’s push-to-talk stops it', await until(() => dk.evaluate(() => window.dictates.includes('start')), 3000)
+    && await until(async () => !await dk.locator(`#m${ids[0]} .msg-tools button[aria-label="Stop reading aloud"]`).count() && await dk.evaluate(() => window.cancels > 0), 3000))
+  await dk.mouse.up(); await dc.close()
+  sql(`DELETE FROM messages WHERE id IN (${ids.join(',')})`); fs.rmSync(`${media}/sent-0-abc-trip.pdf`)
+}
 // Phone: every control is at least 44 px to a finger, or has a 44 px touch area that answers 21 px from its middle
 // (ui/src/touch.css; the chat, Today and the frame size their own). Links inside a sentence are exempt.
 {
@@ -1198,6 +1629,16 @@ check('both cancellations are recorded', await until(async () => sql(`SELECT cou
   await moreTo('Activity'); await phone.locator('.runrow').first().click(); await phone.waitForTimeout(500); await sweep('Activity')
   await phone.getByRole('button', { name: /Delete this chat/ }).click(); await phone.waitForTimeout(300); await sweep('a dialog'); await phone.keyboard.press('Escape')
   await moreTo('Settings'); await sweep('Settings')
+  // The add-events choice on a phone: there, in reach of a finger, nothing wider than the screen.
+  await phone.getByLabel('Search settings').fill('Read your calendar')
+  await phone.getByRole('tablist', { name: 'Calendar service' }).getByRole('tab', { name: 'Google Calendar' }).click()
+  await phone.getByTestId('calendar-write').check()
+  check('on a phone the add-events choice shows, with no sideways scroll', await phone.locator('#calendar-write-why').isVisible()
+    && await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  // The sweep passes a tick box whose label reaches past it; the label itself is what a finger hits.
+  check('its tick box line is at least 44 px tall', await phone.locator('label.check-row').evaluate(e => e.getBoundingClientRect().height >= 43.5))
+  await sweep('Settings, adding to Google Calendar')
+  await phone.getByLabel('Search settings').fill('')
   check('phone controls are at least 44 px (every main screen, the chat, approval cards, menus, dialogs)', !found.size, [...found].slice(0, 12).join(' | '))
   check('text fields are 16 px on a phone, so iOS doesn\'t zoom', await phone.locator('.place-scroll input.input').first().evaluate(e => parseFloat(getComputedStyle(e).fontSize) >= 16))
   await phone.context().close()
