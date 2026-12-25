@@ -79,8 +79,8 @@ over quiet stretches ("Thanks for watching").
 
 **whisper.cpp is built into the app.** Nothing to install; on a Mac it runs on the GPU (about 0.15 s per stretch). The
 speech model (`base`, ~150 MB; setting `whisper_model`: tiny, base, small, medium, large-v3-turbo, large-v3) downloads
-once, when you first press Start. Without the built-in engine (the server or CLI build), an installed `whisper-cli` is
-used, or your OpenAI-compatible key.
+once, when you first press Start. A server or CLI built without it (the Docker image has it) uses an installed
+`whisper-cli`, or your OpenAI-compatible key.
 
 **On the wall clock.** The computer's sound sends nothing while nothing plays, so each stream is kept in step with
 the clock (gaps are filled with silence; a long gap, like the laptop sleeping, is capped). Lines from both sides then
@@ -146,8 +146,8 @@ and speaker models are in `~/.mimir/whisper/`. No audio is kept after a meeting 
 
 ## Transcribing a recording
 
-`mimir transcribe <file>` turns an audio or video file into text (ffmpeg converts it first), with an installed
-`whisper-cli` or your OpenAI-compatible key.
+`mimir transcribe <file>` turns an audio or video file into text (ffmpeg converts it first), with the built-in
+whisper.cpp in the Docker image, else an installed `whisper-cli` or your OpenAI-compatible key.
 
 ## Troubleshooting
 

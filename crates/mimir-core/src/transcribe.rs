@@ -111,7 +111,7 @@ pub async fn voice_note(db: &crate::db::Db, audio: Vec<u8>, name: &str) -> Optio
             if !audio.starts_with(b"OggS") {
                 // Slack's clips (mp4, webm) and the rest: ffmpeg, if it's installed. It tells the format from the
                 // content; not the sender's file name, since `.m3u8` would make it a playlist that can read local files.
-                let file = temp_file("audio", &audio)?;
+                let file = temp_file(&home, "audio", &audio)?;
                 return transcribe_file(&home, &model, &file.0).await;
             }
             let samples = tokio::task::spawn_blocking(move || ogg_opus_16k(&audio)).await??;
@@ -140,8 +140,9 @@ pub fn ogg_opus_16k(bytes: &[u8]) -> Result<Vec<f32>> {
     Ok(out)
 }
 
-/// A new file in the temp folder that only this account can read (on Linux it's shared): it holds what was said.
-/// Deleted when dropped: after use, on an error, and when the request it's for is dropped halfway (the page closed).
+/// A new file that only this account can read: it holds what was said. In Mimir's own `tmp` folder, not the shared
+/// one: deleted when dropped (after use, on an error, when the request it's for is dropped halfway), and what a crash
+/// or a kill left there is cleared when Mimir next starts (Host::new).
 struct TempFile(PathBuf);
 
 impl Drop for TempFile {
@@ -150,9 +151,10 @@ impl Drop for TempFile {
     }
 }
 
-fn temp_file(ext: &str, bytes: &[u8]) -> Result<TempFile> {
+fn temp_file(home: &Path, ext: &str, bytes: &[u8]) -> Result<TempFile> {
     use std::io::Write;
-    let file = TempFile(std::env::temp_dir().join(format!("mimir-{}.{ext}", crate::random_hex(6)?)));
+    std::fs::create_dir_all(home.join("tmp"))?;
+    let file = TempFile(home.join("tmp").join(format!("audio-{}.{ext}", crate::random_hex(6)?)));
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
@@ -166,7 +168,7 @@ pub async fn transcribe_samples(home: &Path, model: &str, samples: &[f32]) -> Re
     if !has_speech(samples) {
         return Ok(String::new());
     }
-    let wav = temp_file("wav", &wav_bytes(samples))?;
+    let wav = temp_file(home, "wav", &wav_bytes(samples))?;
     transcribe_wav(home, model, &wav.0).await
 }
 
@@ -532,7 +534,7 @@ pub async fn transcribe_segments(home: &Path, model: &str, wav: &Path) -> Result
 pub async fn transcribe_file(home: &Path, model: &str, file: &Path) -> Result<String> {
     let ffmpeg = which("ffmpeg").context("transcribing a file needs ffmpeg (brew install ffmpeg)")?;
     // Made first, owner-only; ffmpeg writes over it (-y) and the permissions stay.
-    let wav = temp_file("wav", &[])?;
+    let wav = temp_file(home, "wav", &[])?;
     let out = tokio::process::Command::new(ffmpeg)
         .args(["-y", "-loglevel", "error", "-i"])
         .arg(file)
@@ -752,9 +754,10 @@ pub fn resample_16k(samples: &[f32], from: u32) -> Vec<f32> {
 }
 
 /// Is there anything worth transcribing? (whisper invents words on silence.)
-/// Any half second loud enough to be speech: a short reply in a long, quiet chunk still counts.
+/// Any half second loud enough to be speech: a short reply in a long, quiet chunk still counts. So does the last
+/// piece when it's at least 0.15 s: a quick "Yes" is shorter than half a second.
 pub fn has_speech(samples: &[f32]) -> bool {
-    samples.as_chunks::<8_000>().0.iter().any(|w| (w.iter().map(|s| s * s).sum::<f32>() / 8_000.0).sqrt() > 0.004)
+    samples.chunks(8_000).filter(|w| w.len() >= 2_400).any(|w| (w.iter().map(|s| s * s).sum::<f32>() / w.len() as f32).sqrt() > 0.004)
 }
 
 /// Where speech starts at or after sample `from` (16 kHz): the first 0.1 s window in the next 2 s that isn't quiet,
@@ -855,16 +858,39 @@ mod tests {
         assert!(super::dictation_goes(None, Some("local")).unwrap_err().to_string().contains("add an OpenAI-compatible key"));
     }
 
-    /// What was said lands on disk only owner-readable, and is gone once the file is dropped: after use, on an error,
-    /// or when the request it was for is dropped halfway.
-    #[test]
-    fn temp_audio_is_private_and_deleted() {
-        let f = super::temp_file("wav", b"RIFF").unwrap();
+    /// What was said lands on disk only owner-readable, in Mimir's own folder, and is gone once the file is dropped:
+    /// after use, on an error, or when the request it was for is dropped halfway. One a crash or a kill left behind is
+    /// gone when Mimir next starts.
+    #[tokio::test]
+    async fn temp_audio_is_private_and_deleted() {
+        let home = std::env::temp_dir().join(format!("mimir-test-temp-audio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let f = super::temp_file(&home, "wav", b"RIFF").unwrap();
         let path = f.0.clone();
+        assert!(path.starts_with(home.join("tmp")), "{path:?}");
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
         drop(f);
         assert!(!path.exists());
+        // Killed mid-transcription: the drop never runs.
+        let left = super::temp_file(&home, "audio", b"OggS").unwrap();
+        let path = left.0.clone();
+        std::mem::forget(left);
+        let db = crate::db::Db::open(&home.join("mimir.db")).unwrap();
+        let _host = crate::host::Host::new(db.clone(), home.clone(), std::sync::Arc::new(crate::host::DbSecrets(db)), tokio::runtime::Handle::current(), "server");
+        assert!(!path.exists(), "a crash's recording is cleared at the next start");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A quick one-word answer ("Yes", under half a second) is speech too; a click or a blip of 0.1 s isn't.
+    #[test]
+    fn a_short_word_is_speech() {
+        let tone = |n: usize| (0..n).map(|i| (i as f32 * 0.05).sin() * 0.3).collect::<Vec<f32>>();
+        assert!(super::has_speech(&tone(5_600)), "0.35 s");
+        let mut after = vec![0.0; 16_000];
+        after.extend(tone(4_000));
+        assert!(super::has_speech(&after), "a short word after a second of quiet");
+        assert!(!super::has_speech(&tone(1_600)), "0.1 s");
     }
 
     #[test]

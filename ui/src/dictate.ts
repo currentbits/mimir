@@ -49,7 +49,8 @@ export async function record(ended: () => void): Promise<Recording> {
     void ctx?.close().catch(() => {})
   }
   stream.getAudioTracks().forEach(t => t.addEventListener('ended', () => { if (!done) ended() }))
-  rec.start()
+  // Some browsers refuse to start here (an unsupported format, a device in a bad state): the microphone is let go of.
+  try { rec.start() } catch (e) { release(); throw e }
   return {
     stop: () => new Promise((resolve, reject) => {
       rec.onstop = () => { release(); resolve(new Blob(parts, { type: rec.mimeType })) }
@@ -68,7 +69,8 @@ export async function record(ended: () => void): Promise<Recording> {
 }
 
 /** A recording → 16 kHz mono 16-bit PCM, base64 (little-endian, as every phone and computer stores it), at most
- *  MAX_SECS. `silent`: nothing loud enough to be speech in any half second (as the server checks), so it isn't sent. */
+ *  MAX_SECS. `silent`: nothing loud enough to be speech in any half second, or in the last piece if that's at least
+ *  0.15 s (a quick "Yes"), as the server checks; then it isn't sent. */
 export async function toPcm(blob: Blob): Promise<{ pcm: string; silent: boolean }> {
   if (!blob.size) return { pcm: '', silent: true }
   const Offline = window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext
@@ -92,7 +94,7 @@ export async function toPcm(blob: Blob): Promise<{ pcm: string; silent: boolean 
       pcm[j] = s * 0x7fff
       sum += s * s
     }
-    if (end - i === 8_000 && Math.sqrt(sum / 8_000) > 0.004) loud = true
+    if (end - i >= 2_400 && Math.sqrt(sum / (end - i)) > 0.004) loud = true
   }
   return { pcm: base64(new Uint8Array(pcm.buffer)), silent: !loud }
 }

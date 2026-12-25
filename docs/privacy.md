@@ -32,8 +32,8 @@ to the services you connected.
   on. **Push-to-talk** in the app always transcribes on your computer. **Dictation** in the web app sends the
   recording to your server, which transcribes it itself if it can (the Docker image can), else sends it to your
   OpenAI-compatible key's service; Mimir tells you which before the first recording, and asks first for the second.
-  The recording isn't kept: not in the database, the logs or backups (a temporary file, readable only by Mimir, is
-  deleted at once). Nothing of it is in an incognito chat either. **Read aloud** uses only voices on your own device.
+  The recording isn't kept: not in the database, the logs or backups (a temporary file in Mimir's folder, readable
+  only by Mimir, is deleted at once, or when Mimir next starts if it was stopped halfway). Nothing of it is in an incognito chat either. **Read aloud** uses only voices on your own device.
 - **Scanned PDFs**: their pages go to the bot's AI account as photos, unless you set a local document model
   (Settings → Scanned PDFs). Then they go to Ollama at the address you gave (this computer by default), and only
   their text, plus any page it couldn't read, reaches the AI account.

@@ -1144,6 +1144,18 @@ else {
       window.streams.push(s)
       return s
     }
+    // A recorder that refuses to start (once), a recording that can't be decoded, and one that holds only a quick word
+    // (0.3 s, whatever the clock: a busy machine makes any real recording longer).
+    const start = MediaRecorder.prototype.start
+    MediaRecorder.prototype.start = function (...a) { if (window.recFails) { window.recFails = false; throw new DOMException('no', 'NotSupportedError') } return start.apply(this, a) }
+    const decode = OfflineAudioContext.prototype.decodeAudioData
+    OfflineAudioContext.prototype.decodeAudioData = function (...a) {
+      if (window.badDecode) return Promise.reject(new DOMException('Unable to decode audio data', 'EncodingError'))
+      if (!window.word) return decode.apply(this, a)
+      const word = new AudioBuffer({ length: 4_800, sampleRate: 16_000 })
+      word.getChannelData(0).forEach((_, i, d) => { d[i] = Math.sin(i * 0.2) * 0.5 })
+      return Promise.resolve(word)
+    }
     const real = Date.now; window.skew = 0; Date.now = () => real() + window.skew
     // The browser's voices: one in the cloud at first (Read aloud must not use it), on-device ones added later.
     window.voices = [{ name: 'Cloud', lang: 'en-US', localService: false, default: true }]; window.spoken = []; window.queue = []; window.cancels = 0
@@ -1180,6 +1192,11 @@ else {
   check('dictation: Enter starts it, asked only once', await until(pressed, 5000) && !await v.locator('.ask-box').count())
   await v.keyboard.press('Escape')
   check('dictation: Escape drops the recording and lets go of the microphone', await until(async () => !await pressed() && await live() === 0, 3000) && await vbox.inputValue() === '' && sent === before)
+  // Cancel from the keyboard: its button goes, and focus goes back to the box rather than being lost to the page.
+  await mic.focus(); await v.keyboard.press('Enter'); await until(pressed, 5000)
+  await v.locator('.dictation').getByRole('button', { name: 'Cancel' }).focus(); await v.keyboard.press('Enter')
+  check('dictation: Cancel from the keyboard gives focus back to the box', await until(async () => !await pressed() && await live() === 0
+    && await v.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'), 3000), await v.evaluate(() => document.activeElement?.tagName))
   // A minute's warning before the 5-minute cap, then it stops by itself and writes out what it has.
   await mic.focus(); await v.keyboard.press('Space'); await until(pressed, 5000); await v.waitForTimeout(1200)
   await v.evaluate(() => { window.skew = 241_000 })
@@ -1207,6 +1224,29 @@ else {
   await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1500); await mic.click()
   check('dictation: silence says so and sends nothing', await until(async () => (await say.innerText()).includes('I didn’t hear anything'), 8000) && sent === quiet && await live() === 0)
   await v.evaluate(() => { window.silent = false })
+  await v.locator('.dictation').getByRole('button', { name: 'OK' }).focus(); await v.keyboard.press('Enter')
+  check('dictation: OK from the keyboard closes the line and gives focus back to the box', await until(async () => await say.innerText() === '' && await v.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'), 3000))
+  // A quick word ("Yes", well under half a second) is speech too, on the page and on the server.
+  await vbox.fill(''); await v.evaluate(() => { window.word = true })
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(600); await mic.click()
+  check('dictation: a quick word under half a second is written out', await until(async () => /^Fake words from 0\.3 seconds/.test(await vbox.inputValue()), 8000), `${await vbox.inputValue()} / ${await say.innerText()}`)
+  await v.evaluate(() => { window.word = false })
+  // What went wrong, said plainly: the speech service failing, a recording that can't be read, a recorder that won't
+  // start (which lets go of the microphone too).
+  await vbox.fill('')
+  await v.route('**/api/transcribe_dictation', r => JSON.parse(r.request().postData() || '{}').pcm
+    ? r.fulfill({ status: 500, json: { error: 'error sending request for url (http://127.0.0.1:9/v1/audio/transcriptions): tcp connect error: Connection refused (os error 111)' } }) : r.continue())
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200); await mic.click()
+  check('dictation: a failing speech service is said plainly, the recording kept', await until(async () => await say.innerText() === `The speech service (${host}) couldn’t write it out this time. Your recording is kept.`, 10000)
+    && await v.getByRole('button', { name: 'Try again' }).isVisible(), await say.innerText())
+  await v.unroute('**/api/transcribe_dictation')
+  await v.locator('.dictation').getByRole('button', { name: 'Discard' }).click()
+  await v.evaluate(() => { window.badDecode = true }); const unread = sent
+  await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200); await mic.click()
+  check('dictation: a recording that can’t be read says so plainly', await until(async () => await say.innerText() === 'That recording couldn’t be read. Try again.', 8000) && sent === unread && await live() === 0, await say.innerText())
+  await v.evaluate(() => { window.badDecode = false; window.recFails = true }); await mic.click()
+  check('dictation: a recorder that won’t start says so, and lets go of the microphone', await until(async () => await say.innerText() === 'The microphone wouldn’t start. Try again.', 4000)
+    && await live() === 0 && !await pressed(), `${await say.innerText()} / live ${await live()}`)
   // The browser says no, or there's no microphone: what to do, in words.
   await v.evaluate(() => { window.micFails = 'NotAllowedError' }); await mic.click()
   check('dictation: a refused microphone says how to allow it', await until(async () => (await say.innerText()).includes('Microphone access is off'), 4000) && !await pressed())
@@ -1226,7 +1266,9 @@ else {
   await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200); await mic.click()
   await until(async () => (await say.innerText()).includes('Writing it out'), 4000)
   await v.getByRole('button', { name: 'Cancel' }).click(); await v.waitForTimeout(3500)
-  check('dictation: Cancel while it’s written out drops the words', await vbox.inputValue() === '')
+  // The microphone is back for the next one: a missing button fails this check, not a click 30 s later.
+  check('dictation: Cancel while it’s written out drops the words', await vbox.inputValue() === ''
+    && await mic.getAttribute('aria-label', { timeout: 5000 }).catch(e => e.message.split('\n')[0]) === 'Dictate' && !await pressed())
   await mic.click(); await until(pressed, 5000); await v.waitForTimeout(1200); await mic.click()
   await until(async () => (await say.innerText()).includes('Writing it out'), 4000)
   await vbot('Search').click(); await v.waitForTimeout(3500)
@@ -1304,6 +1346,34 @@ else {
   await ph.locator(`#m${ids[0]} .msg-more`).dispatchEvent('click')
   check('read aloud: in a reply’s menu on a phone', await until(() => ph.locator('.ctx-menu [role=menuitem]', { hasText: 'Read aloud' }).isVisible(), 3000))
   await pc.close()
+  // The desktop app's push-to-talk stops a reply being read too. Its shell stood in for: the app's commands go to this
+  // server, push-to-talk's own ("dictate") are only counted.
+  const dc = await b.newContext({ viewport: { width: 1280, height: 860 }, timezoneId })
+  const dk = await dc.newPage()
+  dk.on('pageerror', e => errs.push('desktop: ' + e.message))
+  await dk.addInitScript(() => {
+    localStorage.setItem('mimir.onboarded', '1')
+    window.dictates = []; window.cancels = 0
+    window.__TAURI_INTERNALS__ = { metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } }, transformCallback: () => 0,
+      invoke: async (cmd, a) => {
+        if (cmd !== 'api') return null
+        if (a.cmd === 'dictate') { window.dictates.push(a.args.action); return a.args.action === 'stop' ? '' : null }
+        if (a.cmd === 'selftest') return false
+        if (a.cmd === 'meeting') return { recording: false }
+        const r = await fetch('/api/' + a.cmd, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer testtoken-abcdefghijklmnop' }, body: JSON.stringify(a.args ?? {}) })
+        const j = await r.json(); if (!r.ok) throw j.error; return j
+      } }
+    const synth = new EventTarget(); synth.getVoices = () => [{ name: 'Local', lang: 'en-GB', localService: true }]; synth.speak = () => {}; synth.cancel = () => { window.cancels++ }
+    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true })
+    window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t } }
+  })
+  await dk.goto(`${SERVER}/#bot-1`); await dk.locator(`#m${ids[0]}`).waitFor(); await dk.locator(`#m${ids[0]}`).hover()
+  await dk.locator(`#m${ids[0]} .msg-tools button[aria-label="Read aloud"]`).click()
+  const talkAt = await dk.getByRole('button', { name: 'Hold to talk' }).boundingBox()
+  await dk.mouse.move(talkAt.x + talkAt.width / 2, talkAt.y + talkAt.height / 2); await dk.mouse.down()
+  check('read aloud: the desktop app’s push-to-talk stops it', await until(() => dk.evaluate(() => window.dictates.includes('start')), 3000)
+    && await until(async () => !await dk.locator(`#m${ids[0]} .msg-tools button[aria-label="Stop reading aloud"]`).count() && await dk.evaluate(() => window.cancels > 0), 3000))
+  await dk.mouse.up(); await dc.close()
   sql(`DELETE FROM messages WHERE id IN (${ids.join(',')})`); fs.rmSync(`${media}/sent-0-abc-trip.pdf`)
 }
 // Phone: every control is at least 44 px to a finger, or has a 44 px touch area that answers 21 px from its middle

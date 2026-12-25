@@ -282,15 +282,25 @@ function ReadAloudButton({ id, text }: { id: string; text: string }) {
 
 /** Dictation's line under the box in a browser or on a phone: listening (for how long, the voice's level, Cancel),
  *  writing it out, or what went wrong (with Try again while the recording is kept). Its words are a live region, so a
- *  screen reader hears each change; the running clock isn't. */
-function Dictation({ talk, state, openSettings }: { talk: WebTalk; state: TalkState; openSettings?: (find: string) => void }) {
+ *  screen reader hears each change; the running clock isn't. Its buttons come and go with it: when the focused one
+ *  goes (pressed, or it moved on by itself), focus goes `back` to the box, not lost to the page. */
+function Dictation({ talk, state, openSettings, back }: { talk: WebTalk; state: TalkState; openSettings?: (find: string) => void; back: () => void }) {
   const tap = matchMedia('(pointer: coarse)').matches ? 'tap' : 'click'
   const dot = useRef<HTMLSpanElement>(null)
   useEffect(() => { talk.meter(dot.current); return () => talk.meter(null) })
+  const line = useRef<HTMLDivElement>(null), backTo = useRef(back)
+  useLayoutEffect(() => { backTo.current = back })
+  useEffect(() => {
+    const el = line.current
+    // A focused button taken away fires focusout while still in the page; once it's gone, focus is on nothing.
+    const lost = (e: FocusEvent) => { const t = e.target as Element; setTimeout(() => { if (!t.isConnected && (!document.activeElement || document.activeElement === document.body)) backTo.current() }) }
+    el?.addEventListener('focusout', lost)
+    return () => el?.removeEventListener('focusout', lost)
+  }, [])
   const say = state === 'listening' ? (talk.warn ? `One minute left: it stops at ${MAX_SECS / 60} minutes.` : (talk.first ? talk.first + ' ' : '') + (talk.hold ? 'Listening… let go to stop.' : `Listening… ${tap} the stop button when you’re done.`))
     : state === 'writing' ? 'Writing it out…' : talk.note?.text ?? ''
   return (
-    <div className={'dictation' + (say ? ' on' : '') + (talk.note && state === 'idle' ? ' note' : '')}>
+    <div ref={line} className={'dictation' + (say ? ' on' : '') + (talk.note && state === 'idle' ? ' note' : '')}>
       {state === 'listening' && <><span className="dict-level" ref={dot} aria-hidden="true" />
         <span className="dict-time" aria-hidden="true">{Math.floor(talk.secs / 60)}:{String(talk.secs % 60).padStart(2, '0')}</span></>}
       <span className="dict-say" role="status">{say}</span>
@@ -430,6 +440,12 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
     if (inDesktop || matchMedia('(pointer: fine)').matches) el?.focus()
   }, e => setErr(`Couldn't dictate: ${e}`))
   const speaking = useSpeaking(), canSpeak = useCanSpeak()
+  // A new recording stops a reply being read aloud (the desktop's push-to-talk and the browser's dictation alike).
+  useEffect(() => { if (talk.state === 'listening') stopSpeaking() }, [talk.state])
+  const mic = useRef<HTMLButtonElement>(null)
+  // Where focus goes when dictation's line lets go of it: the box where a pointer types into it, else the microphone
+  // (a phone's keyboard isn't brought up for it).
+  const backToBox = () => (matchMedia('(pointer: fine)').matches && !box.current?.disabled ? box.current : mic.current ?? box.current)?.focus()
   // Leaving the chat stops a reply being read aloud; so does covering it with Today or a page (it stays there, inert,
   // as it was), which also stops a recording, its words still going in this chat's box.
   const stopTalk = useRef(talk.web?.stop)
@@ -1033,7 +1049,7 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
                   <button type="button" className={'composer-btn' + (talk.state === 'listening' ? ' on' : '')} aria-label="Hold to talk" title={`Hold to talk (or hold ${talkLabel} while typing)`} {...talk.press}><Icon name="mic" size={16} /></button>
                 )}
                 {talk.web && (!working || steerable || talk.state !== 'idle') && (
-                  <button type="button" className={'composer-btn mic' + (talk.state === 'listening' ? ' on' : '')} aria-pressed={talk.state === 'listening'} data-testid="dictate"
+                  <button ref={mic} type="button" className={'composer-btn mic' + (talk.state === 'listening' ? ' on' : '')} aria-pressed={talk.state === 'listening'} data-testid="dictate"
                     aria-label={talk.state === 'listening' ? 'Stop dictating' : 'Dictate'} title={talk.state === 'listening' ? 'Stop dictating' : 'Dictate: speak, and the words go in the box'} {...talk.press}>
                     <Icon name={talk.state === 'listening' ? 'stop' : 'mic'} size={16} />
                   </button>
@@ -1048,7 +1064,7 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
                   : <button className="send" aria-label="Send" disabled={!text.trim() && !photos.length}><Icon name="send" size={15} /></button>}
               </form>
               {!talk.web && talk.state !== 'idle' && <p className="composer-note">{talk.state === 'listening' ? 'Listening… let go to stop' : 'Writing it out…'}</p>}
-              {talk.web && <Dictation talk={talk.web} state={talk.state} openSettings={openSettings} />}
+              {talk.web && <Dictation talk={talk.web} state={talk.state} openSettings={openSettings} back={backToBox} />}
             </>
           ) : (
             <p className="composer-note">Reply from {CHANNEL[chat.channel]?.name ?? 'the app'}; this is a read-only view.</p>

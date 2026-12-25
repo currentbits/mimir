@@ -4,7 +4,6 @@ import { Face, type Mood } from './face'
 import { pigment, type Look } from './format'
 import { inDesktop, invoke, localInvoke, platform } from './api'
 import { allowMic, MAX_SECS, micBlocked, record, toPcm, WARN_SECS, type Recording } from './dictate'
-import { stopSpeaking } from './speak'
 
 // ---------------- icons (24px grid, stroked) ----------------
 
@@ -338,6 +337,9 @@ type Talk = {
 /** Where this browser last agreed its recordings may go ("local", or the service's host): asked again if it changes. */
 const AGREED = 'mimir.dictation-to'
 const SILENT = 'I didn’t hear anything. Check the microphone and try again.'
+/** The server's own words about a recording it refused (already plain); anything else (a library's or a network's
+ *  reason) is said plainly here instead. */
+const OWN = /over \d+ minutes|isn't readable|OpenAI-compatible key/
 
 /** Dictation in a browser or on a phone (dictate.ts records and resamples; the server writes it out). A finger or a
  *  key taps to start and taps to stop; a mouse holds as on the desktop, and a short click starts it too. The words go
@@ -408,7 +410,9 @@ function useWebTalk(add: (words: string) => void): Talk {
         return finish()
       }
       finish()
-      setNote({ text: e instanceof TypeError ? 'Couldn’t reach Mimir. Your recording is kept.' : `Couldn’t write it out: ${e}. Your recording is kept.`, retry: true })
+      setNote({ retry: true, text: e instanceof TypeError ? 'Couldn’t reach Mimir. Your recording is kept.'
+        : OWN.test(String(e)) ? `Couldn’t write it out: ${e}.`
+        : `${k.to === 'local' ? 'The server' : `The speech service (${k.to})`} couldn’t write it out this time. Your recording is kept.` })
     }
   }
 
@@ -423,7 +427,7 @@ function useWebTalk(add: (words: string) => void): Talk {
       if (!silent) return send({ pcm, to: to.current }, g)
       finish()
       setNote({ text: SILENT })
-    }).catch(e => { if (g === gen.current) { finish(); setNote({ text: `Couldn’t read that recording: ${e}` }) } })
+    }).catch(() => { if (g === gen.current) { finish(); setNote({ text: 'That recording couldn’t be read. Try again.' }) } })
   }
 
   const start = async () => {
@@ -438,12 +442,14 @@ function useWebTalk(add: (words: string) => void): Talk {
     const g = ++gen.current
     let where: string | null
     try { where = await agreed() } catch (e) {
-      if (g === gen.current) { busy.current = false; setNote({ text: e instanceof TypeError ? 'Couldn’t reach Mimir. Check the connection and try again.' : String(e) }) }
+      if (g === gen.current) {
+        busy.current = false
+        setNote({ text: e instanceof TypeError ? 'Couldn’t reach Mimir. Check the connection and try again.' : 'Dictation isn’t available right now. Try again in a moment.' })
+      }
       return
     }
     if (!where || g !== gen.current) { if (g === gen.current) busy.current = false; return }
     try {
-      stopSpeaking()
       const r = await record(() => stop())
       if (g !== gen.current) return r.cancel()
       rec.current = r
@@ -458,7 +464,7 @@ function useWebTalk(add: (words: string) => void): Talk {
       setNote({ text: name === 'NotAllowedError' || name === 'SecurityError' ? allowMic()
         : name === 'NotFoundError' || name === 'OverconstrainedError' ? 'No microphone found. Connect one (or check it’s switched on), then try again.'
         : name === 'NotReadableError' || name === 'AbortError' ? 'The microphone is busy in another app, or wouldn’t start. Close that app and try again.'
-        : `Couldn’t start the microphone: ${e}` })
+        : 'The microphone wouldn’t start. Try again.' })
     }
   }
 
