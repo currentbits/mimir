@@ -935,18 +935,19 @@ impl Host {
                 boxed(|| crate::hooks::post(&url, &body)).await?;
                 ok(())
             }
-            // Reading your calendar through its service's own read-only sign-in (Outlook over Microsoft Graph, Google
-            // Calendar), with the person's own app: like Outlook mail's, `_wait` on the desktop, `_paste` on a server.
-            // A sign-in of its own, asking only to read calendars; the app IDs are kept for next time, the rest in the
-            // secret store. `sign_in_cancel` stops it.
+            // Reading your calendar through its service's own sign-in (Outlook over Microsoft Graph, Google Calendar),
+            // with the person's own app: like Outlook mail's, `_wait` on the desktop, `_paste` on a server. A sign-in of
+            // its own, asking only to read calendars, and with Google to add events too if the person ticks `write`; the
+            // app IDs are kept for next time, the rest in the secret store. `sign_in_cancel` stops it.
             "calendar_cloud" => ok(crate::calendar_cloud::status(&self.db)),
             "calendar_cloud_sign_in" => {
                 let provider = crate::calendar_cloud::Provider::parse(&arg::<String>(a, "provider")?)?;
                 let client_id: String = arg(a, "client_id")?;
                 let tenant = arg::<Option<String>>(a, "tenant")?.unwrap_or_default();
                 let client_secret = arg::<Option<String>>(a, "client_secret")?.unwrap_or_default();
+                let write = arg::<Option<bool>>(a, "write")?.unwrap_or(false);
                 let paste = self.mode == "server";
-                let url = boxed(|| crate::calendar_cloud::sign_in(provider, &client_id, &tenant, &client_secret, !paste)).await?;
+                let url = boxed(|| crate::calendar_cloud::sign_in(provider, &client_id, &tenant, &client_secret, !paste, write)).await?;
                 crate::calendar_cloud::remember(&self.db, provider, &client_id, &tenant)?;
                 ok(json!({"url": url, "paste": paste}))
             }
@@ -960,10 +961,12 @@ impl Host {
                     let url: String = arg(a, "url")?;
                     boxed(|| crate::oauth::paste(&url)).await?
                 };
-                let (provider, user, events) = boxed(|| crate::calendar_cloud::signed_in(&answer)).await?;
-                ok(json!({"provider": provider, "name": provider.name(), "user": user, "events": events}))
+                let d = boxed(|| crate::calendar_cloud::signed_in(&answer)).await?;
+                ok(json!({"provider": d.provider, "name": d.provider.name(), "user": d.user, "events": d.events, "write": d.write, "write_refused": d.asked && !d.write}))
             }
             "calendar_cloud_disconnect" => ok(crate::calendar_cloud::disconnect()?),
+            // Bots stop adding events with the Google sign-in at once; it keeps reading. On again is a new sign-in.
+            "calendar_cloud_adding_off" => ok(crate::calendar_cloud::adding_off()?),
             // Adding events to your calendar (calendar_create) over CalDAV: the server, the login and which calendar.
             // Saving signs in and lists the calendars; no password given keeps the saved one (or the email's, same login).
             "caldav_settings" => {

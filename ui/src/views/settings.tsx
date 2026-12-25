@@ -21,7 +21,7 @@ export const SETTING_WORDS: Record<string, string> = {
   'AI keys': 'api key token openai openrouter xai grok anthropic model provider chatgpt sign in plan',
   'Email': 'mail imap smtp gmail icloud fastmail inbox app password send draft',
   'Calendar': 'caldav icloud fastmail nextcloud events schedule google outlook microsoft',
-  'Read your calendar': 'google outlook microsoft 365 events schedule sign in',
+  'Read your calendar': 'google outlook microsoft 365 events schedule sign in add events',
   'Browser notifications': 'web push approvals install mobile iphone android home screen',
   'Web search': 'brave searxng google internet search engine x twitter tweets posts bearer token',
   'Scanned PDFs': 'ocr scan local model ollama dots.ocr vision photos pages private',
@@ -796,7 +796,7 @@ function EmailSettings() {
 
 type CalDav = { name?: string; user?: string; url?: string; server?: string; guess?: string; calendars?: { url: string; name: string }[] } | null
 
-/** Adding events to your calendar (calendar_create) over CalDAV: iCloud, Fastmail, Nextcloud. Reading is the link in Meetings. */
+/** Adding events to your calendar (calendar_create) over CalDAV: iCloud, Fastmail, Nextcloud. Reading is a sign-in above or the link in Meetings. */
 function CalendarSettings() {
   const st = useLoad(() => invoke<CalDav>('caldav_settings', {}), [])
   const [d, setD] = useState<{ server: string; user: string; password: string } | null>(null)
@@ -811,7 +811,7 @@ function CalendarSettings() {
   }
   const connected = !!s?.name
   return (
-    <Group title="Calendar" note={err ? <span className="error">{err}</span> : 'Lets your bots add events to your calendar in a chat with you: each one asks first, showing when, what and where (“Always” works here). To read events, connect a calendar above or add an iCal link in Meetings. Google and Outlook sign-ins here are read-only.'}>
+    <Group title="Calendar" note={err ? <span className="error">{err}</span> : 'Lets your bots add events to an iCloud, Fastmail, Nextcloud or other CalDAV calendar in a chat with you: each one asks first, showing when, what and where (“Always” works here). While this is connected, events go here, even if Google Calendar above may add too. To read events, connect a calendar above or add an iCal link in Meetings.'}>
       {connected ? (
         <Row icon={<Icon name="clock" size={15} />} title={`Adds events to ${s!.name}`} desc={`${s!.user}${s!.server ? ` · ${s!.server}` : ''}`}>
           {cals

@@ -194,6 +194,7 @@ A bot's file workspace is on the server (`files/chat-<id>/` in the data folder; 
 not on the computer you open the web UI from: see [Where the files are](memory.md#files).
 
 Email, web search, the file workspaces and the skill library work the same on a server: set them up in the web UI's
-Settings ([Connect your email, calendar and web search](connect.md)). The calendar link is set under Meetings, which
-is in the desktop app only, so a server's bots can't read a calendar yet (add-to-calendar links work everywhere). The
-server doesn't update itself: see [Updating](#updating).
+Settings ([Connect your email, calendar and web search](connect.md)). A server's bots read your calendar through
+**Settings → Read your calendar** (a Google or Microsoft sign-in) and add events through Google Calendar (with adding
+ticked) or a CalDAV calendar; only the iCal link, set under Meetings, is desktop-only. The server doesn't update
+itself: see [Updating](#updating).

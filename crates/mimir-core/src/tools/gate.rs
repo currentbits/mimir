@@ -75,11 +75,11 @@ pub(super) fn usable(ctx: &ToolCtx, tool: &str) -> bool {
         && (tool != "web_search" || search_service(&ctx.db).is_some())
         // X search once an X API token is saved.
         && (tool != "x_search" || crate::host::api_key("x").is_some())
-        // Your calendar, once one is linked (its iCal link or a read-only Outlook / Google sign-in), and like meetings
-        // only in a conversation with you alone.
+        // Your calendar, once one is linked (its iCal link or an Outlook / Google sign-in), and like meetings only in a
+        // conversation with you alone.
         && (tool != "calendar_list" || (crate::calendar::linked() && ctx.db.chat_private(ctx.chat_id)))
-        // Adding to it, once one is connected for that (CalDAV), likewise.
-        && (tool != "calendar_create" || (crate::caldav::account(&ctx.db).is_some() && ctx.db.chat_private(ctx.chat_id)))
+        // Adding to it, once one is connected for that (CalDAV, or a Google sign-in allowed to add), likewise.
+        && (tool != "calendar_create" || (crate::calendar::writer(&ctx.db).is_some() && ctx.db.chat_private(ctx.chat_id)))
         // The browser keeps a profile (history, cookies) on disk, so it's out too.
         && !(ctx.incognito() && (tool.starts_with("memory_") || tool.starts_with("meeting_") || tool.starts_with("email_") || tool.starts_with("calendar_create") || tool == "calendar_list" || tool == "chat_search" || tool == "skill_save" || tool.starts_with("routine_") || tool.starts_with("card_") || tool == "ask_bot" || tool.starts_with("browser__")))
 }
@@ -260,6 +260,8 @@ pub(super) fn off_brief(ctx: &ToolCtx, name: &str, args: &Value) -> bool {
         "email_send" => format!("{} {}", args["to"].as_str().unwrap_or(""), args["cc"].as_str().unwrap_or("")),
         "memory_forget" => ctx.db.entries(&ctx.scope()).ok().and_then(|v| v.into_iter().find(|e| e.id == id)).map(|e| format!("{id} {} {}", e.title, e.body)).unwrap_or(id.to_string()),
         "routine_delete" => ctx.db.routine(id).ok().flatten().map(|r| format!("{id} {}", r.prompt)).unwrap_or(id.to_string()),
+        // The event as the bot gave it, not what Mimir adds to the call (gate::pin).
+        "calendar_create" => ["title", "start", "location", "notes"].iter().filter_map(|f| args[*f].as_str()).collect::<Vec<_>>().join(" "),
         _ => {
             let mut all = vec![];
             crate::ext::strings(args, &mut all);
@@ -594,6 +596,39 @@ pub(super) fn target_rule(ctx: &ToolCtx, name: &str, args: &Value) -> Option<Tar
     hits.iter().find(|r| r.action == "deny").or(hits.first()).cloned()
 }
 
+/// What Mimir itself puts in a call before anything else looks at it, never the bot: a command's folder; for an event,
+/// which calendar it goes to (its id, and its name for the card and the log), the zone its time is read in, an id made
+/// for this one call (so sending the same call again can't add it twice, while two calls for the same event add two),
+/// and its text as card and calendar both get it. Kept with the call while it waits for an OK.
+pub(super) fn pin(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Option<Value>> {
+    let mut a = args.clone();
+    match name {
+        "shell_run" => a["folder"] = json!(ctx.db.bot(ctx.bot_id)?.workdir),
+        "calendar_create" => {
+            let w = crate::calendar::writer(&ctx.db);
+            a["calendar"] = json!(w.as_ref().map(|w| w.id()).unwrap_or_default());
+            a["calendar_name"] = json!(w.as_ref().map(|w| w.label()).unwrap_or_default());
+            a["zone"] = json!(w.as_ref().map(|w| w.zone()).unwrap_or_default());
+            a["event_id"] = json!(format!("mimir{}", crate::random_hex(16)?));
+            for (f, lines) in [("title", false), ("location", false), ("notes", true)] {
+                if let Some(t) = args[f].as_str() {
+                    a[f] = json!(event_text(t, lines));
+                }
+            }
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(a))
+}
+
+/// The zone an event's time is read in: the one pinned to the call, else (a call not pinned yet) the calendar's.
+fn event_zone(ctx: &ToolCtx, args: &Value) -> String {
+    match args["zone"].as_str() {
+        Some(z) => z.to_string(),
+        None => crate::calendar::writer(&ctx.db).map(|w| w.zone()).unwrap_or_default(),
+    }
+}
+
 /// Human-readable one-liner for an approval card.
 pub(super) fn describe(ctx: &ToolCtx, name: &str, args: &Value) -> String {
     // A change to the part of a file or card the person commented on: which part, from what to what.
@@ -692,11 +727,11 @@ pub(super) fn describe(ctx: &ToolCtx, name: &str, args: &Value) -> String {
         "meeting_read" => format!("Read meeting #{}", args["id"]),
         "calendar_list" => format!("Look at your calendar{}", args["from"].as_str().map(|f| format!(" from {f}")).unwrap_or_default()),
         "calendar_add" => format!("Calendar link: {} at {}", args["title"].as_str().unwrap_or("?"), args["start"].as_str().unwrap_or("?")),
-        // When first, then what and where: the whole event is on the card.
+        // Which calendar and account, when (in the zone it's read in), then what and where: the whole event is on the card.
         "calendar_create" => format!(
             "Add to {}: {}, \"{}\"{}{}",
-            crate::caldav::account(&ctx.db).map(|c| c.name).unwrap_or_else(|| "your calendar".into()),
-            event_when(args["start"].as_str().unwrap_or(""), args["minutes"].as_i64().unwrap_or(60)).map(|w| w.1).unwrap_or_else(|_| args["start"].as_str().unwrap_or("?").to_string()),
+            args["calendar_name"].as_str().filter(|n| !n.is_empty()).map(String::from).or_else(|| crate::calendar::writer(&ctx.db).map(|w| w.label())).unwrap_or_else(|| "your calendar".into()),
+            event_when(args["start"].as_str().unwrap_or(""), args["minutes"].as_i64().unwrap_or(60), &event_zone(ctx, args)).map(|w| w.1).unwrap_or_else(|_| args["start"].as_str().unwrap_or("?").to_string()),
             args["title"].as_str().unwrap_or("?"),
             args["location"].as_str().filter(|l| !l.trim().is_empty()).map(|l| format!(" at {l}")).unwrap_or_default(),
             args["notes"].as_str().filter(|n| !n.trim().is_empty()).map(|n| format!(" — {n}")).unwrap_or_default()
@@ -1035,16 +1070,28 @@ pub(super) fn precheck(ctx: &ToolCtx, name: &str, args: &Value) -> Result<()> {
                 bail!("20 emails were sent from this chat in the last day; draft this one instead");
             }
         }
-        // Before anyone is asked: a real time, and an event short enough to be read whole on the card.
+        // Before anyone is asked: a real time, not long past (a day's grace, to note what just happened), and an event
+        // short enough to be read whole on the card, whatever comes before it there.
         "calendar_create" => {
             if len("title") == 0 || len("title") > 200 || len("location") > 300 || len("notes") > 800 {
                 bail!("a title (up to 200 characters), a place (300) and notes (800)");
             }
-            let (when, _) = event_when(s(args, "start")?, args["minutes"].as_i64().unwrap_or(60))?;
-            if let crate::caldav::When::At(from, _) = when
-                && from < crate::db::now() - 86400
-            {
+            let zone = event_zone(ctx, args);
+            let past = match event_when(s(args, "start")?, args["minutes"].as_i64().unwrap_or(60), &zone)?.0 {
+                crate::caldav::When::At(from, _) => from < crate::db::now() - 86400,
+                crate::caldav::When::Day(d) => {
+                    let today = match zone.parse::<chrono_tz::Tz>() {
+                        Ok(tz) => chrono::Utc::now().with_timezone(&tz).date_naive(),
+                        Err(_) => chrono::Local::now().date_naive(),
+                    };
+                    d < today - chrono::Duration::days(1)
+                }
+            };
+            if past {
                 bail!("that's in the past");
+            }
+            if describe(ctx, name, args).chars().count() > 1000 {
+                bail!("too long to show whole on the approval card: shorten the notes");
             }
         }
         "email_draft" => {
