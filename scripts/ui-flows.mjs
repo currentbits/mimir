@@ -321,8 +321,11 @@ await longLine.getByRole('button', { name: 'Wait' }).click()
 check('Wait says how long it now has', await until(async () => /OK, up to \d+ more minute/.test(await longLine.innerText()), 3000), await longLine.innerText().catch(() => ''))
 // Its run not known yet (it has just started): Wait asks for this chat's reply only, never the bot's incognito one.
 const waitAsks = []
-await p.route('**/api/live', async r => { const res = await r.fetch(); const j = await res.json(); if (j?.clock) j.clock.run = null; await r.fulfill({ response: res, json: j }) })
-await p.route('**/api/wait_run', r => { waitAsks.push(r.request().postDataJSON()); return r.fulfill({ json: 1 }) })
+// (A look still on its way when the route goes is let through.)
+await p.route('**/api/live', async r => {
+  try { const res = await r.fetch(); const j = await res.json(); if (j?.clock) j.clock.run = null; await r.fulfill({ response: res, json: j }) } catch { await r.continue().catch(() => {}) }
+})
+await p.route('**/api/wait_run', r => { waitAsks.push(r.request().postDataJSON()); return r.fulfill({ json: 1 }).catch(() => {}) })
 await p.waitForTimeout(500)
 await longLine.getByRole('button', { name: 'Wait' }).click()
 check("without its run, Wait reaches only this chat's reply", await until(async () => waitAsks.length > 0, 3000) && waitAsks[0].chat_id === 0 && waitAsks[0].id === undefined, JSON.stringify(waitAsks))
