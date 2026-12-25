@@ -61,10 +61,14 @@ impl Writer {
 
     /// Add the event with the id made for this call. Returns its link, when the calendar gives one.
     pub async fn add(&self, ev: &crate::caldav::NewEvent<'_>, id: &str, zone: &str) -> Result<String> {
-        match self {
+        let out = match self {
             Writer::CalDav(c) => crate::caldav::add(c, ev, id).await.map(|_| String::new()),
             Writer::Google(c) => crate::calendar_cloud::insert(c, ev, id, zone).await,
-        }
+        };
+        // Added, or maybe (an answer lost on the way): the link's copy, read for the overlap check just before, is stale.
+        // (Google's own look is forgotten in insert.)
+        *CACHE.lock().unwrap() = None;
+        out
     }
 }
 
@@ -439,6 +443,29 @@ mod tests {
         for host in [addr, closed] {
             let e = format!("{:#}", fetch(&format!("http://{host}/calendar/ical/me/private-KEY123/basic.ics")).await.unwrap_err());
             assert!(!e.contains("private-KEY123"), "{e}");
+        }
+    }
+
+    /// An event added, or maybe added (no answer, a server error), makes the next look fetch the link again: the copy
+    /// calendar_create's overlap check read just before can't show it, and the bot, told to look, would add it twice.
+    #[tokio::test]
+    async fn adding_forgets_the_links_copy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            for status in ["201 Created", "500 Internal Server Error"] {
+                let (mut s, _) = l.accept().await.unwrap();
+                let _ = s.read(&mut vec![0u8; 16384]).await;
+                let _ = s.write_all(format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes()).await;
+            }
+        });
+        let w = Writer::CalDav(crate::caldav::Cal { url: format!("http://127.0.0.1:{port}/cal/home"), name: "Home".into(), user: "me".into(), pass: "pw".into() });
+        let ev = crate::caldav::NewEvent { title: "Dentist", when: crate::caldav::When::At(1_791_810_000, 1_791_811_800), location: "", notes: "" };
+        for ok in [true, false] {
+            *CACHE.lock().unwrap() = Some(("https://cal.example/me.ics".into(), Instant::now(), "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".into()));
+            assert_eq!(w.add(&ev, "mimirabc123", "").await.is_ok(), ok);
+            assert!(CACHE.lock().unwrap().is_none(), "the link is read again (added: {ok})");
         }
     }
 

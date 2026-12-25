@@ -796,7 +796,7 @@ function EmailSettings() {
 
 type CalDav = { name?: string; user?: string; url?: string; server?: string; guess?: string; calendars?: { url: string; name: string }[] } | null
 
-/** Adding events to your calendar (calendar_create) over CalDAV: iCloud, Fastmail, Nextcloud. Reading is the link in Meetings. */
+/** Adding events to your calendar (calendar_create) over CalDAV: iCloud, Fastmail, Nextcloud. Reading is a sign-in above or the link in Meetings. */
 function CalendarSettings() {
   const st = useLoad(() => invoke<CalDav>('caldav_settings', {}), [])
   const [d, setD] = useState<{ server: string; user: string; password: string } | null>(null)

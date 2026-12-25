@@ -38,6 +38,8 @@
   .task-step-check { width: 44px; height: 44px; margin: 0 -10px 0 -14px; }
   .task-step-text { height: 44px; }
   .task-deps label { min-height: 44px; padding-left: 15px; }
+  /* A tick box with its words beside it (Let bots add events): the whole line is the target. */
+  .check-row { min-height: 44px; align-items: center; }
   .task-toggle, .task-open { min-height: 44px; }
   .tasks-toast-undo, .tasks-quick-input { height: 44px; }
 

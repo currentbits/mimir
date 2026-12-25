@@ -147,8 +147,9 @@ ticked.
   ever adds: it never changes or deletes an event, never invites anyone, and sends no invitations or emails.
 - **You can untick it on Google's screen.** Mimir then says *Google didn't allow adding events*, keeps reading your
   calendar, and bots give you add-to-calendar links as before.
-- **Stop adding** turns it off at once; reading carries on. To take the permission back at Google too, sign in again
-  with the box unticked, or remove the app in your Google account's third-party connections.
+- **Stop adding** turns it off at once in Mimir; reading carries on. Google still lists the permission: signing in
+  again with the box unticked doesn't take it back. To end it at Google, remove your app under your Google account's
+  third-party connections, then sign in again (box unticked) if you still want bots to read your calendar.
 - **Testing status lasts seven days.** While your app's consent screen is *External* and in *Testing*, Google ends
   the sign-in after seven days (for reading too): Mimir then says the sign-in expired, and **Sign in again** fixes it
   for another week. To stop that, open **Google Auth Platform → Audience** and choose **Publish app**. Google may show

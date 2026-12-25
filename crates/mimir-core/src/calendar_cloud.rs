@@ -575,6 +575,8 @@ const UNSURE: &str = "Google Calendar didn't answer in time, so the event may or
 /// Add one event to the account's primary calendar, with the id made for this approved call: if a first try did land
 /// (an answer lost on the way back), trying again finds it instead of adding it twice. Never repeated blindly: after a
 /// timeout, a 429 or a 5xx it first asks Google whether the event is there. Returns the event's link.
+/// Once a request has gone out, whatever came of it, every look reads the calendar again (`changed`): after "may or may
+/// not have been added" the bot is told to look with calendar_list, which must not answer from a look taken before.
 pub async fn insert(c: &Connected, ev: &crate::caldav::NewEvent<'_>, id: &str, zone: &str) -> Result<String> {
     if !event_id_ok(id) {
         bail!("not a Google Calendar event id");
@@ -584,73 +586,73 @@ pub async fn insert(c: &Connected, ev: &crate::caldav::NewEvent<'_>, id: &str, z
     let body = event_body(ev, id, zone);
     let wait_for = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(wait_for).build()?;
-    let (mut refreshed, mut again) = (false, false);
-    loop {
-        let token = crate::oauth::access_token(&c.key, name).await?;
-        let sent = http.post(url.clone()).bearer_auth(token).header(reqwest::header::ACCEPT, "application/json").json(&body).send().await;
-        let resp = match sent {
-            Ok(r) => r,
-            // It never got there.
-            Err(e) if e.is_connect() => bail!("couldn't reach {name}; nothing was added"),
-            // Sent, but no answer: it may have landed.
-            Err(_) if !again => {
-                again = true;
-                match look(&http, &api, c, id).await? {
-                    Seen::There(link) => return found(link),
-                    Seen::Missing => continue,
+    let (mut refreshed, mut again, mut sent) = (false, false, false);
+    let out = async {
+        loop {
+            let token = crate::oauth::access_token(&c.key, name).await?;
+            let answer = http.post(url.clone()).bearer_auth(token).header(reqwest::header::ACCEPT, "application/json").json(&body).send().await;
+            sent |= !matches!(&answer, Err(e) if e.is_connect());
+            let resp = match answer {
+                Ok(r) => r,
+                // It never got there.
+                Err(e) if e.is_connect() => bail!("couldn't reach {name}; nothing was added"),
+                // Sent, but no answer: it may have landed.
+                Err(_) if !again => {
+                    again = true;
+                    match look(&http, &api, c, id).await? {
+                        Seen::There(link) => return Ok(link),
+                        Seen::Missing => continue,
+                    }
                 }
-            }
-            Err(_) => bail!(UNSURE),
-        };
-        let status = resp.status().as_u16();
-        let wait = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(1).min(5);
-        let v: Value = crate::tools::capped_text(resp, 1_000_000).await.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let why = v["error"]["message"].as_str().unwrap_or("").chars().take(200).collect::<String>();
-        let reasons = google_reasons(&v);
-        let busy = status == 429 || (status == 403 && reasons.iter().any(|r| r.contains("ratelimit") || r.contains("quota")));
-        match status {
-            200..=299 => {
-                changed();
-                return Ok(link_of(&v));
-            }
-            401 if !refreshed => {
-                refreshed = true;
-                crate::oauth::forget_access(&c.key);
-            }
-            401 => bail!("{name} didn't accept the sign-in any more; sign in again in Settings → Read your calendar. Nothing was added"),
-            // The id is taken: by this same call, which got there before.
-            409 => match look(&http, &api, c, id).await? {
-                Seen::There(link) => return found(link),
-                Seen::Missing => bail!("{name} says this event is there already; nothing new was added"),
-            },
-            _ if (busy || status >= 500) && !again => {
-                again = true;
-                tokio::time::sleep(Duration::from_secs(wait)).await;
-                if let Seen::There(link) = look(&http, &api, c, id).await? {
-                    return found(link);
+                Err(_) => bail!(UNSURE),
+            };
+            let status = resp.status().as_u16();
+            let wait = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(1).min(5);
+            let v: Value = crate::tools::capped_text(resp, 1_000_000).await.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let why = v["error"]["message"].as_str().unwrap_or("").chars().take(200).collect::<String>();
+            let reasons = google_reasons(&v);
+            let busy = status == 429 || (status == 403 && reasons.iter().any(|r| r.contains("ratelimit") || r.contains("quota")));
+            match status {
+                200..=299 => return Ok(link_of(&v)),
+                401 if !refreshed => {
+                    refreshed = true;
+                    crate::oauth::forget_access(&c.key);
                 }
+                401 => bail!("{name} didn't accept the sign-in any more; sign in again in Settings → Read your calendar. Nothing was added"),
+                // The id is taken: by this same call, which got there before.
+                409 => match look(&http, &api, c, id).await? {
+                    Seen::There(link) => return Ok(link),
+                    Seen::Missing => bail!("{name} says this event is there already; nothing new was added"),
+                },
+                _ if (busy || status >= 500) && !again => {
+                    again = true;
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                    if let Seen::There(link) = look(&http, &api, c, id).await? {
+                        return Ok(link);
+                    }
+                }
+                _ if busy => bail!("{name} is busy (too many requests); nothing was added. Try again in a minute"),
+                403 if reasons.iter().any(|r| r.contains("scope") || r.contains("insufficientpermissions")) => {
+                    // Taken back in Google's settings since: stop offering it until the person signs in again.
+                    let _ = adding_off();
+                    bail!("Google didn't allow adding events with this sign-in (any more). Nothing was added. To turn it on: Settings → Read your calendar → Let bots add events, and leave it ticked on Google's screen")
+                }
+                403 if reasons.iter().any(|r| r.contains("accessnotconfigured") || r.contains("service_disabled")) => {
+                    bail!("the Google Calendar API is turned off in the Google Cloud project of the app you signed in with: turn it on there (APIs & Services → Library → Google Calendar API). Nothing was added")
+                }
+                s if s >= 500 => match look(&http, &api, c, id).await? {
+                    Seen::There(link) => return Ok(link),
+                    Seen::Missing => bail!("{name} had a problem ({s}) and the event isn't there; try again later"),
+                },
+                s => bail!("{name} didn't add the event ({s}{})", if why.is_empty() { String::new() } else { format!(": {why}") }),
             }
-            _ if busy => bail!("{name} is busy (too many requests); nothing was added. Try again in a minute"),
-            403 if reasons.iter().any(|r| r.contains("scope") || r.contains("insufficientpermissions")) => {
-                // Taken back in Google's settings since: stop offering it until the person signs in again.
-                let _ = adding_off();
-                bail!("Google didn't allow adding events with this sign-in (any more). Nothing was added. To turn it on: Settings → Read your calendar → Let bots add events, and leave it ticked on Google's screen")
-            }
-            403 if reasons.iter().any(|r| r.contains("accessnotconfigured") || r.contains("service_disabled")) => {
-                bail!("the Google Calendar API is turned off in the Google Cloud project of the app you signed in with: turn it on there (APIs & Services → Library → Google Calendar API). Nothing was added")
-            }
-            s if s >= 500 => match look(&http, &api, c, id).await? {
-                Seen::There(link) => return found(link),
-                Seen::Missing => bail!("{name} had a problem ({s}) and the event isn't there; try again later"),
-            },
-            s => bail!("{name} didn't add the event ({s}{})", if why.is_empty() { String::new() } else { format!(": {why}") }),
         }
     }
-}
-
-fn found(link: String) -> Result<String> {
-    changed();
-    Ok(link)
+    .await;
+    if sent {
+        changed();
+    }
+    out
 }
 
 /// Google's reasons for a refusal, lower case: `errors[].reason` and `details[].reason`.
@@ -1023,6 +1025,59 @@ pub(crate) mod tests {
         assert!(!e.contains("tok") && !e.contains("127.0.0.1"), "no token or address in an error: {e}");
         assert!(insert(&c, &ev, "Not-An-Id", "").await.is_err());
         crate::oauth::sign_out("oauth:calendar:w2").unwrap();
+    }
+
+    /// "May or may not have been added" tells the bot to look with calendar_list. That look reads the calendar again: the
+    /// one calendar_create's overlap check took just before the add can't show an event that did land, and trusting it
+    /// would have the bot ask for (and add) it twice. Both ways there: no answer to the POST, and a 503; then no answer
+    /// to the look-up either.
+    #[tokio::test]
+    async fn after_an_unsure_add_the_next_look_reads_again() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        let _one = crate::oauth::SERIAL.lock().await;
+        secrets();
+        signed_in_as("oauth:calendar:w4", "tok");
+        let t = crate::db::now();
+        let (landed, busy) = (std::sync::Arc::new(AtomicUsize::new(0)), std::sync::Arc::new(AtomicBool::new(false)));
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let (landed2, busy2) = (landed.clone(), busy.clone());
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let (landed, busy) = (landed2.clone(), busy2.clone());
+                tokio::spawn(async move {
+                    let req = request(&mut s).await;
+                    let item = |s: &str| json!({"summary": s, "start": {"dateTime": rfc3339(t + 3600)}, "end": {"dateTime": rfc3339(t + 7200)}});
+                    let body = if req.starts_with("POST ") {
+                        landed.fetch_add(1, SeqCst);
+                        if !busy.load(SeqCst) {
+                            return tokio::time::sleep(Duration::from_secs(10)).await;
+                        }
+                        (503, "{}".to_string())
+                    } else if req.contains("/events/") {
+                        return tokio::time::sleep(Duration::from_secs(10)).await;
+                    } else {
+                        let mut items = vec![item("Before")];
+                        items.extend((0..landed.load(SeqCst)).map(|_| item("Dentist")));
+                        (200, json!({"items": items}).to_string())
+                    };
+                    let msg = format!("HTTP/1.1 {} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.0, body.1.len(), body.1);
+                    let _ = s.write_all(msg.as_bytes()).await;
+                });
+            }
+        });
+        own_record(Some(&format!("{base}/calendar/v3")));
+        google_account("oauth:calendar:w4", "me@gmail.com", true, "");
+        let c = connected().unwrap();
+        let ev = new_event(crate::caldav::When::At(t + 3600, t + 7200));
+        for (round, five) in [(1, false), (2, true)] {
+            busy.store(five, SeqCst);
+            assert_eq!(events(&c, t, t + 86400).await.unwrap().len(), round, "the look the overlap check takes");
+            let e = insert(&c, &ev, &format!("mimir0c{round}"), "").await.unwrap_err().to_string();
+            assert!(e.contains("may or may not have been added"), "{e}");
+            assert_eq!(events(&c, t, t + 86400).await.unwrap().len(), round + 1, "calendar_list reads again, and sees what landed (503: {five})");
+        }
+        crate::oauth::sign_out("oauth:calendar:w4").unwrap();
     }
 
     /// An event added in another process (Claude's tools run in one): this one's look is read again, not kept for ten

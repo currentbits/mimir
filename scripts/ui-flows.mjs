@@ -1217,6 +1217,8 @@ check('both cancellations are recorded', await until(async () => sql(`SELECT cou
   await phone.getByTestId('calendar-write').check()
   check('on a phone the add-events choice shows, with no sideways scroll', await phone.locator('#calendar-write-why').isVisible()
     && await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  // The sweep passes a tick box whose label reaches past it; the label itself is what a finger hits.
+  check('its tick box line is at least 44 px tall', await phone.locator('label.check-row').evaluate(e => e.getBoundingClientRect().height >= 43.5))
   await sweep('Settings, adding to Google Calendar')
   await phone.getByLabel('Search settings').fill('')
   check('phone controls are at least 44 px (every main screen, the chat, approval cards, menus, dialogs)', !found.size, [...found].slice(0, 12).join(' | '))

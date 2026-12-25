@@ -12,7 +12,7 @@ pub struct Cal {
     pub url: String,
     pub name: String,
     pub user: String,
-    pass: String,
+    pub(crate) pass: String,
 }
 
 /// The CalDAV server for an email provider whose app password works for both.
