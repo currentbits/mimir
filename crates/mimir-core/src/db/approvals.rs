@@ -1,4 +1,4 @@
-use super::*;
+use super::{runs::CUT_BY_MIMIR, *};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Approval {
@@ -162,7 +162,7 @@ pub struct PushRun {
     pub bot_id: i64,
     pub chat_id: i64,
     pub routine_id: Option<i64>,
-    /// A routine's run; else a reply that took long.
+    /// A routine's run; else a reply that took long, or that Mimir stopped (not `ok`).
     pub routine: bool,
     pub ok: bool,
     pub error: String,
@@ -708,16 +708,16 @@ impl Db {
     }
 
     /// Runs that ended in (after, upto] a phone may hear about: a routine's (its failures and what it said), and a
-    /// reply you asked for that took 5 minutes or more. Only in your own chats (`MY_CHATS`: never a guest's or a family
-    /// group's, a chat API token's or incognito), and not someone else's message in one; never housekeeping, a
-    /// rehearsal or a task handed to another bot.
+    /// reply you asked for that took 5 minutes or more, or that Mimir stopped (its time limit, nothing happening).
+    /// Only in your own chats (`MY_CHATS`: never a guest's or a family group's, a chat API token's or incognito), and
+    /// not someone else's message in one; never housekeeping, a rehearsal or a task handed to another bot.
     pub fn push_runs(&self, after: i64, upto: i64) -> Result<Vec<PushRun>> {
         let c = self.c();
         let mut st = c.prepare(&format!(
             "SELECT id, bot_id, chat_id, routine_id, trigger = 'routine', status = 'ok', coalesce(error, ''), coalesce(reply, '') FROM runs
              WHERE id IN (SELECT id FROM runs ORDER BY id DESC LIMIT 500) AND ended_at > ?2 AND ended_at <= ?3 AND {MY_CHATS}
                AND (trigger = 'routine' AND routine_id IS NOT NULL AND status IN ('ok', 'error')
-                 OR trigger = 'message' AND status = 'ok' AND ended_at - started_at >= 300 AND person IS NULL
+                 OR trigger = 'message' AND (status = 'ok' AND ended_at - started_at >= 300 OR status = 'error' AND {CUT_BY_MIMIR}) AND person IS NULL
                    AND coalesce(conv, chat_id) NOT IN (SELECT CAST(value AS INTEGER) FROM settings WHERE key LIKE 'topic:%:-1'))
              ORDER BY id"
         ))?;
@@ -934,6 +934,16 @@ mod tests {
         let long = run(0, "message", None, "ok", 300, t - 5, "Done");
         run(0, "message", None, "ok", 299, t - 5, "Quick");
         run(0, "message", None, "error", 400, t - 5, "");
+        // Stopped by Mimir while you were away: you hear of it. Stopped by you: you know.
+        let stopped = |chat: i64, error: &str| {
+            let id = run(chat, "message", None, "error", 400, t - 5, "");
+            db.c().execute("UPDATE runs SET error=?2 WHERE id=?1", params![id, error]).unwrap();
+            id
+        };
+        let limit = stopped(0, &crate::db::cut_error(crate::live::Cut::Limit(600)));
+        let idle = stopped(5, &crate::db::cut_error(crate::live::Cut::Idle(300)));
+        stopped(0, "Stopped by you");
+        stopped(6, &crate::db::cut_error(crate::live::Cut::Limit(600)));
         run(6, "routine", Some(5), "ok", 10, t - 5, "a guest's");
         run(7_000_000_000_000_001, "message", None, "ok", 400, t - 5, "a token's");
         run(crate::INCOGNITO_CHAT, "message", None, "ok", 400, t - 5, "incognito");
@@ -946,7 +956,7 @@ mod tests {
         let someone = run(0, "message", None, "ok", 400, t - 5, "for someone else");
         db.c().execute("UPDATE runs SET person=9 WHERE id=?1", [someone]).unwrap();
         let got = db.push_runs(t - 20, t).unwrap();
-        assert_eq!(got.iter().map(|r| r.id).collect::<Vec<_>>(), vec![mine, local, long]);
+        assert_eq!(got.iter().map(|r| r.id).collect::<Vec<_>>(), vec![mine, local, long, limit, idle]);
         assert!(got[0].routine && got[0].ok && got[0].reply == "Rain at 4" && !got[1].ok && !got[2].routine);
     }
 }

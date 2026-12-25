@@ -284,7 +284,7 @@ export function WebPush() {
 /** What this browser may tell you about, each its own choice. */
 const CHOICES: [keyof Prefs, string, string][] = [
   ['approvals', 'Approvals', 'When something waits for your OK.'],
-  ['failures', 'Failures', 'When a routine starts failing, and when Mimir pauses one that keeps failing.'],
+  ['failures', 'Failures', 'When a routine starts failing or gets paused for it, and when Mimir stops a reply that took too long.'],
   ['finished', 'Finished work', 'When a routine has something to tell you, or a reply you asked for took 5 minutes or more.'],
   ['details', 'Show details', 'Which bot and routine or chat, and the first words. Anyone who can see your lock screen can read them. On small requests that are easy to undo, Allow and Deny appear too, on Android and in Chrome, Edge and Firefox (on an iPhone, tapping opens the app), and some phones let anyone holding them tap those without unlocking.'],
 ]

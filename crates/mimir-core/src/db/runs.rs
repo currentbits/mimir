@@ -272,6 +272,9 @@ pub fn cut_error(why: crate::live::Cut) -> String {
     }
 }
 
+/// Whether a run's `error` is one of those (`cut_error`), in SQL.
+pub(super) const CUT_BY_MIMIR: &str = "(error LIKE 'Stopped: nothing happened for %' OR error LIKE 'Stopped at the time limit (%')";
+
 /// "5 min", "1 min", "40 s" (seconds below a minute: the tests' limits). Whole minutes gone by, never rounded up: at
 /// 2:59 it has been 2 min, as the app's line says too.
 pub fn minutes(secs: u64) -> String {

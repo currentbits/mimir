@@ -32,6 +32,26 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   rewrites only that part. **Undo** puts it back.
 - **Searching your memories no longer counts as a bot using them.**
 
+### Away from your desk
+- **Choose what your phone tells you.** On each device, pick approvals, failures and finished work. Any routine can always
+  tell you, or never. Notifications only say that something happened until you turn on **Show details**, and they are
+  encrypted for that device.
+- **Allow or Deny from the notification,** on phones and browsers that show buttons. Allow appears only when details are
+  on and the whole request fits, which today means adding an event to your own calendar. Anything else opens in Mimir.
+- **Fewer buzzes.** While you're using Mimir, your phone waits up to a minute. Several things at once, or during your
+  quiet hours, arrive as a summary. A request you answer elsewhere disappears from the phone.
+- **Dictate in the browser and on your phone.** Tap the microphone and speak; the words go in the box, ready to edit.
+  Mimir asks first if your voice would leave your server, and never keeps the recording. The Docker image can now
+  transcribe on its own, without a key.
+- **Read aloud** on a bot's reply uses your device's own voices.
+- **Long replies say they're still going,** in the app and in chat apps: "Still working, 6 min", with **Stop** and
+  **Wait**. Each Wait gives 10 more minutes, up to an hour. In a chat app, `/wait` does the same.
+- **A reply that gets stuck stops by itself** when nothing has happened for 5 minutes, or the time you choose. It never
+  does while waiting for your answer or while a tool is running. A reply Mimir stops says why, and keeps what it wrote.
+- **Bots can add events to Google Calendar,** if you allow it when you sign in. Each event asks you first and invites no
+  one. Settings shows which calendar new events go to.
+- **A quick "Yes" is heard.** One spoken word is no longer taken for silence, in dictation and in voice notes.
+
 ### Reliability and safety
 - **A reply cut off by a restart says so.** If Mimir stops in the middle of a reply (a crash, a quit, an update), your
   message stays in the chat with a note naming anything it had already done. It isn't run again on its own. In the app,
@@ -63,7 +83,7 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 ### Personalization and integrations
 - **About you** groups preferences, people, facts and commitments. Search by date and inspect why a memory matched.
 - **Compare results** by sorting a table, filtering rows and starring a shortlist. Copy or save visible rows as CSV.
-- **Connect accounts** with Google sign-in for Gmail and separate read-only Google Calendar and Outlook sign-ins.
+- **Connect accounts** with Google sign-in for Gmail and separate Google Calendar and Outlook sign-ins, which only read.
 - **Install Mimir on your phone** and opt in to private approval alerts from your server.
 - **Preview your first task** and rehearse it with sample data before choosing whether to start it.
 

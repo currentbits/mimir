@@ -477,12 +477,12 @@ impl Push {
             What::Failed { run, paused } => {
                 let (tag, open) = (format!("mimir-run-{}", run.id), ("run", run.id));
                 if !details {
-                    let body = if *paused { "A routine kept failing, so Mimir paused it." } else { "A routine failed." };
+                    let body = if *paused { "A routine kept failing, so Mimir paused it." } else if run.routine { "A routine failed." } else { "Mimir stopped a long reply." };
                     return Note { title: "Mimir".into(), body: body.into(), tag, open, act: None };
                 }
                 // Its first line, as Needs you shows it, masked.
                 let error = clip(db, run.error.lines().next().unwrap_or_default(), 100);
-                let body = if *paused { format!("Paused after failing again and again: {error}") } else { format!("Failed: {error}") };
+                let body = if *paused { format!("Paused after failing again and again: {error}") } else if run.routine { format!("Failed: {error}") } else { error };
                 Note { title: self.named(run.bot_id, self.routine_place(run.routine_id, run.chat_id)), body, tag, open, act: None }
             }
             What::Finished(run) => {
@@ -502,7 +502,7 @@ impl Push {
         let n = |c| cats.iter().filter(|x| **x == c).count();
         let parts: Vec<String> = [
             (n(Cat::Approval), "Something is waiting for your approval", "{n} things are waiting for your approval"),
-            (n(Cat::Failed), "A routine failed", "{n} routines failed"),
+            (n(Cat::Failed), "Something failed", "{n} things failed"),
             (n(Cat::Finished), "Something finished", "{n} things finished"),
         ].into_iter().filter(|p| p.0 > 0).map(|(k, one, many)| count(k, one, many)).collect();
         Note { title: "Mimir".into(), body: format!("{}.", parts.join(". ")), tag: tag.into(), open, act: None }
@@ -562,6 +562,8 @@ impl Push {
                         continue;
                     }
                 }
+                // A reply of yours that Mimir stopped (`push_runs` leaves out what you stopped yourself).
+                (false, false, _) => What::Failed { run, paused: false },
                 _ => continue,
             };
             st.held.push(Item { what, at: t, quiet: false });
@@ -995,6 +997,11 @@ mod tests {
         // A reply you asked for that took 5 minutes: finished work.
         run(0, "message", None, "ok", "", "Here's the report");
         assert_eq!(texts(&pass()?), ["Here's the report"]);
+        // One Mimir stopped at its time limit counts as a failure, in its own words; one you stopped is no news.
+        run(0, "message", None, "error", "Stopped at the time limit (10 min)", "");
+        assert_eq!(texts(&pass()?), ["Mimir stopped a long reply.", "Stopped at the time limit (10 min)"]);
+        run(0, "message", None, "error", "Stopped by you", "");
+        assert!(pass()?.is_empty());
         Ok(())
     }
 
@@ -1041,7 +1048,7 @@ mod tests {
             db.approval_create(1, 0, "calendar_create", "Add it", 300, "rule", None)?;
         }
         let outs = push.pass()?;
-        assert_eq!(texts(&outs)[0], "3 things are waiting for your approval. A routine failed.");
+        assert_eq!(texts(&outs)[0], "3 things are waiting for your approval. Something failed.");
         assert!(outs.iter().all(|o| o.1.body.as_ref().unwrap().get("covers").is_none()));
         // The calendar tool's own card, with its account (an @), brackets, dash and quotes: shown whole, with buttons.
         let card = "Add to Google Calendar (name@example.com): Fri 9 Jan 2026 15:00–16:00, \"Dentist\"";
@@ -1105,7 +1112,7 @@ mod tests {
         }
         assert!(push.pass()?.is_empty());
         db.set_setting("quiet_hours", "")?;
-        assert_eq!(texts(&push.pass()?), ["2 routines failed.", "2 things finished."]);
+        assert_eq!(texts(&push.pass()?), ["2 things failed.", "2 things finished."]);
         Ok(())
     }
 

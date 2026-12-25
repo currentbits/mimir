@@ -67,7 +67,8 @@ open Mimir from the Home Screen. In **Settings → Browser notifications**, turn
 and allow notifications. Choose **Send a test**. Repeat on each device you want to notify.
 
 Each device chooses what it hears about: **Approvals** (on), **Failures** (on: a routine's first failure in a row, and
-when Mimir pauses one that keeps failing), **Finished work** (off: a routine that has something to tell you, and a
+when Mimir pauses one that keeps failing; and a reply Mimir stopped, at its time limit or because nothing
+happened), **Finished work** (off: a routine that has something to tell you, and a
 reply you asked for that took 5 minutes or more), and **Show details** (off). Without details a notification is one
 generic line, like "A routine failed"; with them, the bot, the routine or chat and the first words (secrets masked).
 Anyone who can see the lock screen can read those. Each routine can also say **Always tell me** or **Never**
