@@ -968,9 +968,13 @@ await permission(null)
   const [n1] = await shown()
   check('a short calendar ask shows whole, with Allow and Deny', n1?.title === ada && n1.body === summary && n1.actions.join() === 'allow,deny' && n1.hash === `#approval-${first}`)
   check('the push sets the app badge', (await worker.evaluate(() => self.badges)).join() === '1')
+  // A summary of several asks says which; it stays while one of them waits.
+  await worker.evaluate(m => onPush(JSON.stringify(m)), { title: 'Mimir', body: '4 things are waiting for your approval.', tag: 'mimir-summary', open: ['inbox', 0], pending: [first, second], covers: [first] })
+  check('a summary of asks shows while they wait', (await shown()).map(n => n.tag).join() === `mimir-ap-${first},mimir-summary`)
   // A push for another ask says which are still pending: the first one's notification goes.
   await worker.evaluate(m => onPush(JSON.stringify(m)), { ...pushFor(second), pending: [second] })
   check('a notification for an ask answered elsewhere is cleared by the next push', (await shown()).map(n => n.tag).join() === `mimir-ap-${second}`)
+  check('so is a summary of asks all answered elsewhere', !(await shown()).some(n => n.tag === 'mimir-summary'))
   const tapped = (action, tamper = false) => worker.evaluate(async ({ action, tag, tamper }) => {
     const [n] = self.shown.filter(x => x.tag === tag)
     const data = tamper ? { ...n.data, act: { ...n.data.act, allow: n.data.act.deny } } : n.data
@@ -982,12 +986,36 @@ await permission(null)
   check('Allow on the notification approves it, and says so there', await tapped('allow') === 'Allowed.' && sql(`SELECT status FROM approvals WHERE id=${second}`) === 'approved')
   await worker.evaluate(m => onPush(JSON.stringify(m)), pushFor(second))
   check('a second tap says it was already answered', await tapped('deny') === 'Already answered.' && sql(`SELECT status FROM approvals WHERE id=${second}`) === 'approved')
-  // Off again: the device goes before quiet hours end, so nothing held is ever sent.
-  await api('web_push_unsubscribe', { endpoint })
-  sql(`DELETE FROM approvals WHERE id IN (${first}, ${second})`)
-  sql(quietBefore ? `UPDATE settings SET value='${quietBefore}' WHERE key='quiet_hours'` : "DELETE FROM settings WHERE key='quiet_hours'")
   await ph.evaluate(async () => (await navigator.serviceWorker.getRegistration('/'))?.unregister())
   await ctx.close()
+  // The browser replaces its subscription (a new address and keys): when the app is next open there, the new one takes
+  // over this device's choices and its place.
+  const renewed = endpoint + '-renewed', ecdh2 = createECDH('prime256v1'); ecdh2.generateKeys()
+  const keys2 = { p256dh: ecdh2.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') }
+  const ctx2 = await b.newContext({ viewport: { width: 390, height: 844 } })
+  const ph2 = await ctx2.newPage()
+  ph2.on('pageerror', e => errs.push('push renewed: ' + e.message))
+  await ph2.addInitScript(({ renewed, keys2, serverKey, d }) => {
+    localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1')
+    localStorage.setItem('mimir.push', '1'); localStorage.setItem('mimir.push.device', d)
+    Object.defineProperty(Notification, 'permission', { get: () => 'granted', configurable: true })
+    const k = Uint8Array.from(atob(serverKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)).buffer
+    PushManager.prototype.getSubscription = async () => ({ endpoint: renewed, options: { applicationServerKey: k }, toJSON: () => ({ endpoint: renewed, keys: keys2 }), unsubscribe: async () => true })
+  }, { renewed, keys2, serverKey, d })
+  await ph2.goto(SERVER)
+  await ph2.evaluate(async () => { await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready })
+  await ph2.locator('.tab-more').click(); await ph2.locator('.more-item:has-text("Settings")').click()
+  await ph2.getByLabel('Search settings').fill('Browser notifications')
+  check('a browser’s new subscription keeps the choices it had, in place of the old one', await until(async () => {
+    const [now, old] = [await api('web_push_status', { endpoint: renewed }), await api('web_push_status', { endpoint })]
+    return now.subscribed && now.keys && now.details && now.approvals && !old.subscribed
+  }) && await ph2.getByRole('switch', { name: 'Show details', exact: true }).isChecked())
+  await ph2.evaluate(async () => (await navigator.serviceWorker.getRegistration('/'))?.unregister())
+  await ctx2.close()
+  // Off again: the devices go before quiet hours end, so nothing held is ever sent.
+  for (const e of [endpoint, renewed]) await api('web_push_unsubscribe', { endpoint: e })
+  sql(`DELETE FROM approvals WHERE id IN (${first}, ${second})`)
+  sql(quietBefore ? `UPDATE settings SET value='${quietBefore}' WHERE key='quiet_hours'` : "DELETE FROM settings WHERE key='quiet_hours'")
 }
 await settingsSearch.fill('Usage forecast')
 await byTest('forecast-projected').waitFor()

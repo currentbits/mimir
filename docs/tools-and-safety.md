@@ -95,8 +95,9 @@ words and carries on with that, instead of only saying it wasn't done. A routine
 answer, so your reason goes into that chat's conversation for the bot's next turn there.
 
 **From a lock screen.** A phone notification with details on shows **Allow** and **Deny** only for a plain ask of
-your own, with nothing to edit, short enough to show whole (120 characters, one line, nothing that hides or reorders
-text, nothing masked), for a tool on a short list of things that only add to your own stuff and are easy to put back:
+your own, with nothing to edit, short enough to show whole (120 characters, one line, nothing masked, only letters,
+digits, plain spaces, punctuation, symbols and emoji: nothing that hides or reorders text, and no right-to-left words,
+which can move the times around them), for a tool on a short list of things that only add to your own stuff and are easy to put back:
 today only adding an event to your own calendar. Never for sending or posting, deleting, commands, files, sign-ins,
 saved logins, the browser or the computer, tool servers, a new bot or a guest's or incognito chat. The button carries
 a token for that one request, that answer and that phone; Mimir checks it, that the phone still gets notifications,

@@ -19,7 +19,7 @@ const ACT_KEY: &str = "web_push_act_key";
 const DEVICES: &str = "web_push_devices";
 /// More new things than this at once become one summary.
 const BURST: usize = 3;
-/// Bad Allow / Deny tries in `BAD_WINDOW` seconds before every try is refused until it's over.
+/// Bad Allow / Deny tries for one device in `BAD_WINDOW` seconds before its every try is refused until it's over.
 const BAD_TRIES: u32 = 20;
 const BAD_WINDOW: i64 = 600;
 
@@ -112,7 +112,9 @@ fn encrypt(p256dh: &str, auth: &str, plain: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// A browser that gets notifications, and what it chose to hear about. No keys: one from before, which only gets an
-/// empty push for approvals until the app is next open there and sends them (`syncWebPush`).
+/// empty push for approvals until the app is next open there and sends them (`syncWebPush`). Gone: its push service
+/// said the address is no more; it gets nothing, and is kept only so the browser's new address can take over its
+/// choices (`subscribe`).
 #[derive(Clone, Debug)]
 pub(crate) struct Device {
     endpoint: String,
@@ -122,6 +124,7 @@ pub(crate) struct Device {
     failures: bool,
     finished: bool,
     details: bool,
+    gone: bool,
 }
 
 impl Device {
@@ -131,17 +134,20 @@ impl Device {
 
     /// From before keys: just an address, hearing of approvals only, as it did.
     fn old(endpoint: String) -> Self {
-        Device { endpoint, p256dh: String::new(), auth: String::new(), approvals: true, failures: false, finished: false, details: false }
+        Device { endpoint, p256dh: String::new(), auth: String::new(), approvals: true, failures: false, finished: false, details: false, gone: false }
     }
 
     fn read(v: &Value) -> Option<Self> {
         let (text, on) = (|k: &str| v[k].as_str().unwrap_or_default().to_string(), |k: &str, or: bool| v[k].as_bool().unwrap_or(or));
         let endpoint = v["endpoint"].as_str()?.to_string();
-        Some(Device { endpoint, p256dh: text("p256dh"), auth: text("auth"), approvals: on("approvals", true), failures: on("failures", false), finished: on("finished", false), details: on("details", false) })
+        Some(Device {
+            endpoint, p256dh: text("p256dh"), auth: text("auth"), approvals: on("approvals", true), failures: on("failures", false), finished: on("finished", false),
+            details: on("details", false), gone: on("gone", false),
+        })
     }
 
     fn json(&self) -> Value {
-        json!({"endpoint": self.endpoint, "p256dh": self.p256dh, "auth": self.auth, "approvals": self.approvals, "failures": self.failures, "finished": self.finished, "details": self.details})
+        json!({"endpoint": self.endpoint, "p256dh": self.p256dh, "auth": self.auth, "approvals": self.approvals, "failures": self.failures, "finished": self.finished, "details": self.details, "gone": self.gone})
     }
 }
 
@@ -231,7 +237,8 @@ pub struct Push {
     admin: String,
     // Only the server process edits subscriptions. Never hold this over a network request.
     state: Mutex<State>,
-    bad: Mutex<(i64, u32)>,
+    /// Bad Allow / Deny tries per device (its id): since when, how many.
+    bad: Mutex<HashMap<String, (i64, u32)>>,
 }
 
 /// Collapsed to one line, masked like a webhook's text, and cut to `n` characters.
@@ -251,7 +258,7 @@ impl Push {
             state.streaks = fails.into_keys().collect();
             state.paused = paused;
         }
-        Self { store: DbSecrets(db), admin: B64.encode(digest::digest(&digest::SHA256, token.as_bytes())), state: Mutex::new(state), bad: Mutex::new((0, 0)) }
+        Self { store: DbSecrets(db), admin: B64.encode(digest::digest(&digest::SHA256, token.as_bytes())), state: Mutex::new(state), bad: Mutex::new(HashMap::new()) }
     }
 
     fn db(&self) -> &Db {
@@ -274,6 +281,11 @@ impl Push {
         Ok(if admin.as_str() == Some(&self.admin) { devices } else { vec![] })
     }
 
+    /// The devices that get notifications (not those gone).
+    fn live(&self) -> Result<Vec<Device>> {
+        Ok(self.devices()?.into_iter().filter(|d| !d.gone).collect())
+    }
+
     /// Change the devices under the state's lock (another edit or the pass may be reading them).
     fn edit(&self, f: impl FnOnce(&mut Vec<Device>) -> Result<()>) -> Result<()> {
         let _guard = self.lock();
@@ -283,21 +295,47 @@ impl Push {
     }
 
     /// Add this browser, or give a device from before its keys (it keeps hearing of approvals only until you choose).
-    fn subscribe(&self, endpoint: &str, keys: &Value) -> Result<()> {
+    /// `replaces`: the id this browser's previous address had (the app keeps it), when the browser replaced its
+    /// subscription: the new address takes over that device's choices and its place. Says the device's id.
+    fn subscribe(&self, endpoint: &str, keys: &Value, replaces: &str) -> Result<String> {
         let (p256dh, auth) = (keys["p256dh"].as_str().unwrap_or_default(), keys["auth"].as_str().unwrap_or_default());
         if !p256dh.is_empty() || !auth.is_empty() {
             check_keys(p256dh, auth)?;
         }
         parse_endpoint(endpoint)?;
         self.edit(|devices| {
-            match devices.iter_mut().find(|d| d.endpoint == endpoint) {
-                Some(d) if !p256dh.is_empty() => (d.p256dh, d.auth) = (p256dh.into(), auth.into()),
-                Some(_) => {}
-                None => {
-                    ensure!(devices.len() < 32, "Too many browsers connected");
-                    let keyed = !p256dh.is_empty();
-                    devices.push(Device { endpoint: endpoint.into(), p256dh: p256dh.into(), auth: auth.into(), approvals: true, failures: keyed, finished: false, details: false });
+            if let Some(d) = devices.iter_mut().find(|d| d.endpoint == endpoint) {
+                if !p256dh.is_empty() {
+                    (d.p256dh, d.auth) = (p256dh.into(), auth.into());
                 }
+                d.gone = false;
+                return Ok(());
+            }
+            let keyed = !p256dh.is_empty();
+            let mut new = Device { endpoint: endpoint.into(), p256dh: p256dh.into(), auth: auth.into(), approvals: true, failures: keyed, finished: false, details: false, gone: false };
+            if let Some(i) = devices.iter().position(|d| !replaces.is_empty() && device_id(&d.endpoint) == replaces) {
+                let old = devices.remove(i);
+                (new.approvals, new.failures, new.finished, new.details) = (old.approvals, old.failures, old.finished, old.details);
+            }
+            // Full: a gone one makes room first.
+            if devices.len() >= 32
+                && let Some(i) = devices.iter().position(|d| d.gone)
+            {
+                devices.remove(i);
+            }
+            ensure!(devices.len() < 32, "Too many browsers connected");
+            devices.push(new);
+            Ok(())
+        })?;
+        Ok(device_id(endpoint))
+    }
+
+    /// Its push service no longer knows this address: nothing more goes there, and its choices wait for the browser's
+    /// new one.
+    fn expired(&self, endpoint: &str) -> Result<()> {
+        self.edit(|devices| {
+            for d in devices.iter_mut().filter(|d| d.endpoint == endpoint) {
+                d.gone = true;
             }
             Ok(())
         })
@@ -313,7 +351,7 @@ impl Push {
     /// This browser's choices: only the person, in the app's settings, signed in.
     fn prefs(&self, endpoint: &str, args: &Value) -> Result<()> {
         self.edit(|devices| {
-            let d = devices.iter_mut().find(|d| d.endpoint == endpoint).context("Turn notifications on in this browser first")?;
+            let d = devices.iter_mut().find(|d| d.endpoint == endpoint && !d.gone).context("Turn notifications on in this browser first")?;
             ensure!(d.keyed(), "Turn notifications off and on again in this browser first");
             for (name, field) in [("approvals", &mut d.approvals), ("failures", &mut d.failures), ("finished", &mut d.finished), ("details", &mut d.details)] {
                 if let Some(v) = args[name].as_bool() {
@@ -354,10 +392,11 @@ impl Push {
         let endpoint = args["endpoint"].as_str().unwrap_or_default();
         match cmd {
             "web_push_status" => {
-                let d = self.devices()?.into_iter().find(|d| d.endpoint == endpoint);
+                let d = self.live()?.into_iter().find(|d| d.endpoint == endpoint);
                 return Ok(json!({
                     "public_key": B64.encode(self.pair()?.public_key().as_ref()),
                     "subscribed": d.is_some(),
+                    "device": d.as_ref().map(|d| device_id(&d.endpoint)),
                     "keys": d.as_ref().is_some_and(Device::keyed),
                     "approvals": d.as_ref().is_some_and(|d| d.approvals),
                     "failures": d.as_ref().is_some_and(|d| d.failures),
@@ -365,11 +404,11 @@ impl Push {
                     "details": d.as_ref().is_some_and(|d| d.details),
                 }));
             }
-            "web_push_subscribe" => self.subscribe(endpoint, &args["keys"])?,
+            "web_push_subscribe" => return Ok(json!(self.subscribe(endpoint, &args["keys"], args["replaces"].as_str().unwrap_or_default())?)),
             "web_push_unsubscribe" => self.unsubscribe(endpoint)?,
             "web_push_prefs" => self.prefs(endpoint, args)?,
             "web_push_test" => {
-                let d = self.devices()?.into_iter().find(|d| d.endpoint == endpoint).context("Enable notifications in this browser first")?;
+                let d = self.live()?.into_iter().find(|d| d.endpoint == endpoint).context("Enable notifications in this browser first")?;
                 let body = d.keyed().then(|| json!({"title": "Mimir", "body": "Test: notifications reach this device.", "tag": "mimir-test", "open": ["inbox", 0]}));
                 self.send(&d, &Out { topic: "test".into(), urgency: "normal", ttl: 120, body }).await?
             }
@@ -390,7 +429,7 @@ impl Push {
         };
         let status = req.send().await.map_err(|_| anyhow::anyhow!("Could not reach the push service"))?.status();
         if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
-            self.unsubscribe(&d.endpoint)?;
+            self.expired(&d.endpoint)?;
             bail!("Browser subscription expired. Enable notifications again.");
         }
         ensure!(status.is_success(), "Push service returned {status}. Check MIMIR_PUSH_CONTACT on the server.");
@@ -424,10 +463,12 @@ impl Push {
         }
         let db = self.db();
         let place = db.approval_routine(a.id).ok().flatten().and_then(|r| db.routine(r).ok().flatten()).map(|r| r.prompt).or_else(|| self.chat_place(a.chat_id));
-        // Allow only on what's shown whole, exactly as it would act: nothing masked, nothing cut.
-        let whole = a.lock_screen_allow() && mimir_core::redact::mask(db, &a.summary).text == a.summary;
+        // Allow only on what's shown whole, exactly as it would act: nothing masked, nothing cut, and nothing in the
+        // title above it (a bot's, a routine's or a chat's name) that hides or reorders text either.
+        let title = self.named(a.bot_id, place);
+        let whole = a.lock_screen_allow() && mimir_core::redact::mask(db, &a.summary).text == a.summary && mimir_core::db::plain_line(&title);
         let body = if whole { a.summary.clone() } else { clip(db, &a.summary, 110) };
-        Note { title: self.named(a.bot_id, place), body, tag, open, act: whole.then_some(a.id) }
+        Note { title, body, tag, open, act: whole.then_some(a.id) }
     }
 
     fn run_note(&self, what: &What, details: bool) -> Note {
@@ -525,7 +566,7 @@ impl Push {
             };
             st.held.push(Item { what, at: t, quiet: false });
         }
-        let devices = self.devices()?;
+        let devices = self.live()?;
         if devices.is_empty() {
             st.held.clear();
             return Ok(vec![]);
@@ -539,7 +580,8 @@ impl Push {
             st.held.drain(..over);
             return Ok(vec![]);
         }
-        // Looking at Mimir: a minute's wait, then what's still waiting goes; what finished meanwhile you saw.
+        // Looking at Mimir: a minute's wait, then what's still waiting goes; what finished or failed meanwhile you saw
+        // (Needs you shows a failure).
         let here = db.app_here();
         let (go, keep): (Vec<Item>, Vec<Item>) = std::mem::take(&mut st.held).into_iter().partition(|i| !here || t - i.at >= mimir_core::db::HOLD_SECS);
         st.held = keep;
@@ -547,7 +589,7 @@ impl Push {
         drop(st);
         let go: Vec<Item> = go.into_iter().filter(|i| match &i.what {
             What::Approval(id) => current.contains_key(id),
-            What::Failed { run, .. } => !db.inbox_dismissed("run", run.id).unwrap_or(false),
+            What::Failed { run, .. } => !here && !db.inbox_dismissed("run", run.id).unwrap_or(false),
             What::Finished(_) => !here,
         }).collect();
         if go.is_empty() {
@@ -577,8 +619,11 @@ impl Push {
                     notes.push((Self::summary(&n, tag, open), cat, 86400));
                 }
             }
+            // A summary of asks alone says which, so the phone can close it once they're all answered.
+            let mut covers = None;
             if fresh.len() > BURST {
                 let cats: Vec<Cat> = fresh.iter().map(|i| i.what.cat()).collect();
+                covers = cats.iter().all(|c| *c == Cat::Approval).then(|| fresh.iter().filter_map(|i| if let What::Approval(id) = i.what { Some(id) } else { None }).collect::<Vec<_>>());
                 let cat = if cats.contains(&Cat::Approval) { Cat::Approval } else { Cat::Failed };
                 notes.push((Self::summary(&cats, "mimir-summary", ("inbox", 0)), cat, if cat == Cat::Approval { approval_ttl() } else { 86400 }));
             } else {
@@ -594,6 +639,9 @@ impl Push {
             }
             for (note, cat, ttl) in notes {
                 let mut body = json!({"title": note.title, "body": note.body, "tag": note.tag, "open": [note.open.0, note.open.1], "badge": badge, "pending": pending});
+                if let Some(ids) = covers.as_ref().filter(|_| note.tag == "mimir-summary") {
+                    body["covers"] = json!(ids);
+                }
                 if let (Some(id), true) = (note.act, d.details) {
                     let exp = approvals.iter().find(|a| a.id == id).map_or(t, |a| a.expires_at).min(t + 86400);
                     let shown = format!("{}\n{}", note.title, note.body);
@@ -611,34 +659,35 @@ impl Push {
 
     /// Allow or Deny tapped on a notification: the token must be this device's, for this approval and action, not
     /// run out, and the approval still waiting, unchanged (the same words as shown) and still one a lock screen may
-    /// answer; then it's decided the one way every place does, just this once. Bad tries are counted and, past a few,
-    /// every try is refused for a while.
+    /// answer; then it's decided the one way every place does, just this once. A device's bad signatures are counted
+    /// and, past a few, its every try is refused for a while. Only its own: its id is in no notification anyone can read
+    /// (each is encrypted for it), so nobody else can count against it and switch its buttons off; a try for no device
+    /// can never pass, so it needs no counting.
     pub fn act(&self, device: &str, id: i64, action: &str, exp: i64, sig: &str) -> Acted {
         let t = now();
+        let Some(d) = self.live().ok().and_then(|v| v.into_iter().find(|d| device_id(&d.endpoint) == device)) else { return Acted::Refused };
         {
             let mut bad = self.bad.lock().unwrap_or_else(|e| e.into_inner());
-            if t - bad.0 >= BAD_WINDOW {
-                *bad = (t, 0);
-            }
-            if bad.1 >= BAD_TRIES {
+            bad.retain(|_, (since, _)| t - *since < BAD_WINDOW);
+            if bad.get(device).is_some_and(|b| b.1 >= BAD_TRIES) {
                 return Acted::Refused;
             }
         }
-        let refuse = || {
-            self.bad.lock().unwrap_or_else(|e| e.into_inner()).1 += 1;
+        let bad_try = || {
+            self.bad.lock().unwrap_or_else(|e| e.into_inner()).entry(device.to_string()).or_insert((t, 0)).1 += 1;
             Acted::Refused
         };
-        let Some(d) = self.devices().ok().and_then(|v| v.into_iter().find(|d| device_id(&d.endpoint) == device)) else { return refuse() };
         if !matches!(action, "allow" | "deny") || !d.keyed() || !d.details || exp <= t {
-            return refuse();
+            return Acted::Refused;
         }
         let db = self.db();
-        let Some(a) = db.approval_status(id).ok().and(db.approval(id).ok().flatten()) else { return refuse() };
+        let Some(a) = db.approval_status(id).ok().and(db.approval(id).ok().flatten()) else { return Acted::Refused };
         let note = self.approval_note(&a, true);
-        let (Ok(key), Ok(sig)) = (self.act_key(), B64.decode(sig)) else { return refuse() };
+        let Ok(key) = self.act_key() else { return Acted::Refused };
+        let Ok(sig) = B64.decode(sig) else { return bad_try() };
         // Signed for exactly what the notification showed: a request that changed since doesn't match.
         if hmac::verify(&key, self.signed(device, id, action, exp, &format!("{}\n{}", note.title, note.body)).as_bytes(), &sig).is_err() {
-            return refuse();
+            return bad_try();
         }
         // Answered elsewhere says so; run out (or cancelled) is for the app to explain, not "already answered".
         if a.status != "pending" {
@@ -749,12 +798,12 @@ mod tests {
         let push = Push::new(db.clone(), "original");
         for bad in ["http://fcm.googleapis.com/p", "https://localhost/p", "https://fcm.googleapis.com.example.org/p",
             "https://example.org@web.push.apple.com/p", "https://web.push.apple.com:444/p"] {
-            assert!(push.subscribe(bad, &keys()).is_err());
+            assert!(push.subscribe(bad, &keys(), "").is_err());
         }
         // Keys must be a point on the curve and a 16-byte secret.
         let off_curve = B64.encode([&[4u8][..], &[1u8; 64]].concat());
         for (p, a) in [(off_curve.as_str(), AUTH), (&UA_PUBLIC[..20], AUTH), (UA_PUBLIC, "c2hvcnQ"), ("", AUTH)] {
-            assert!(push.subscribe(ENDPOINT, &json!({"p256dh": p, "auth": a})).is_err(), "{p} {a}");
+            assert!(push.subscribe(ENDPOINT, &json!({"p256dh": p, "auth": a}), "").is_err(), "{p} {a}");
         }
         let args = json!({"endpoint": ENDPOINT, "keys": keys()});
         assert!(push.call("web_push_test", &args).await.is_err());
@@ -787,12 +836,49 @@ mod tests {
         assert!(!d.keyed() && d.approvals && !d.failures && !d.finished && !d.details);
         assert!(push.prefs(ENDPOINT, &json!({"failures": true})).is_err(), "nothing to choose without keys");
         // syncWebPush sends its keys: still approvals only, now encrypted, until you choose more.
-        push.subscribe(ENDPOINT, &keys())?;
+        push.subscribe(ENDPOINT, &keys(), "")?;
         let d = &push.devices()?[0];
         assert!(d.keyed() && d.approvals && !d.failures && !d.finished);
         // Another admin's list from before isn't read as this one's.
         push.store.set(DEVICES, &serde_json::to_string(&("someone else", [ENDPOINT]))?)?;
         assert!(push.devices()?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_browsers_new_address_takes_over_its_old_ones_choices() -> Result<()> {
+        let db = db();
+        let push = Push::new(db.clone(), "admin");
+        let old = push.subscribe(ENDPOINT, &keys(), "")?;
+        assert_eq!(old, device_id(ENDPOINT));
+        push.prefs(ENDPOINT, &json!({"details": true, "finished": true, "failures": false}))?;
+        let choices = |e: &str| push.devices().unwrap().into_iter().find(|d| d.endpoint == e).map(|d| (d.approvals, d.failures, d.finished, d.details));
+        // Its push service says the old address is gone: nothing goes there, nothing to choose for it, its choices wait.
+        push.expired(ENDPOINT)?;
+        assert!(push.live()?.is_empty() && push.prefs(ENDPOINT, &json!({"details": false})).is_err());
+        assert_eq!(push.call("web_push_status", &json!({"endpoint": ENDPOINT})).await?["subscribed"], false);
+        // The app names the address it had: the new one takes over its choices and its place.
+        assert_eq!(push.subscribe(OTHER, &keys(), &old)?, device_id(OTHER));
+        assert_eq!(choices(OTHER), Some((true, false, true, true)));
+        assert_eq!(push.devices()?.len(), 1);
+        // A live one is replaced the same way; an id nobody has, or none, starts from the defaults.
+        let third = "https://web.push.apple.com/third";
+        push.subscribe(third, &keys(), &device_id(OTHER))?;
+        assert_eq!((choices(third), choices(OTHER)), (Some((true, false, true, true)), None));
+        push.subscribe(ENDPOINT, &keys(), "no-such-device")?;
+        assert_eq!(choices(ENDPOINT), Some((true, true, false, false)));
+        // The same address again (gone, then back) keeps its own choices.
+        push.prefs(ENDPOINT, &json!({"details": true}))?;
+        push.expired(ENDPOINT)?;
+        push.subscribe(ENDPOINT, &keys(), "")?;
+        assert_eq!((choices(ENDPOINT), push.live()?.len()), (Some((true, true, false, true)), 2));
+        // Full: a gone one makes room.
+        push.expired(third)?;
+        for i in 0..31 {
+            push.subscribe(&format!("https://fcm.googleapis.com/fcm/send/{i}"), &keys(), "")?;
+        }
+        assert!(choices(third).is_none() && push.devices()?.len() == 32);
+        assert!(push.subscribe("https://fcm.googleapis.com/fcm/send/one-more", &keys(), "").is_err());
         Ok(())
     }
 
@@ -843,8 +929,8 @@ mod tests {
     fn what_each_device_hears_and_how_much_it_says() -> Result<()> {
         let (db, c) = shared("what_each_de");
         let push = Push::new(db.clone(), "admin");
-        push.subscribe(ENDPOINT, &keys())?;
-        push.subscribe(OTHER, &keys())?;
+        push.subscribe(ENDPOINT, &keys(), "")?;
+        push.subscribe(OTHER, &keys(), "")?;
         push.prefs(OTHER, &json!({"details": true, "finished": true}))?;
         let t = now();
         push.lock().mark = t - 60;
@@ -916,8 +1002,8 @@ mod tests {
     fn approvals_say_only_what_details_allow_and_allow_only_what_is_shown_whole() -> Result<()> {
         let (db, c) = shared("approvals_sa");
         let push = Push::new(db.clone(), "admin");
-        push.subscribe(ENDPOINT, &keys())?;
-        push.subscribe(OTHER, &keys())?;
+        push.subscribe(ENDPOINT, &keys(), "")?;
+        push.subscribe(OTHER, &keys(), "")?;
         push.prefs(OTHER, &json!({"details": true}))?;
         let short = db.approval_create(1, 0, "calendar_create", "Add to your calendar: Tue 13 Oct 15:00, \"Dentist\"", 300, "rule", None)?;
         let outs = push.pass()?;
@@ -940,11 +1026,33 @@ mod tests {
         assert!(outs[0]["body"].as_str().unwrap().contains("(a secret, not shown)"), "{}", outs[0]["body"]);
         assert!(outs[1]["body"].as_str().unwrap().ends_with('…') && outs[1]["body"].as_str().unwrap().chars().count() == 110);
         assert_eq!(outs[2]["body"], "Something is waiting for your approval.");
-        // Four at once: one summary.
-        for _ in 0..4 {
+        // Four at once: one summary, saying which asks it's about, so the phone closes it once they're answered.
+        let four: Vec<i64> = (0..4).map(|_| db.approval_create(1, 0, "calendar_create", "Add it", 300, "rule", None).unwrap()).collect();
+        let outs = push.pass()?;
+        assert_eq!(texts(&outs), ["4 things are waiting for your approval.", "4 things are waiting for your approval."]);
+        assert!(outs.iter().all(|o| o.1.body.as_ref().unwrap()["covers"] == json!(four)));
+        // With something else in it, it isn't about asks alone: no list.
+        let r = db.routine_create(1, 0, "0 9 * * *", "Check", false)?.id;
+        db.set_setting(&format!("routine-fails:{r}"), "1")?;
+        c.execute("INSERT INTO runs(bot_id, chat_id, trigger, routine_id, provider, status, error, started_at, ended_at) VALUES (1,0,'routine',?1,'x','error','boom',?2,?2)",
+            rusqlite::params![r, now() - 3])?;
+        push.lock().mark = now() - 10;
+        for _ in 0..3 {
             db.approval_create(1, 0, "calendar_create", "Add it", 300, "rule", None)?;
         }
-        assert_eq!(texts(&push.pass()?), ["4 things are waiting for your approval.", "4 things are waiting for your approval."]);
+        let outs = push.pass()?;
+        assert_eq!(texts(&outs)[0], "3 things are waiting for your approval. A routine failed.");
+        assert!(outs.iter().all(|o| o.1.body.as_ref().unwrap().get("covers").is_none()));
+        // The calendar tool's own card, with its account (an @), brackets, dash and quotes: shown whole, with buttons.
+        let card = "Add to Google Calendar (name@example.com): Fri 9 Jan 2026 15:00–16:00, \"Dentist\"";
+        db.approval_create(1, 0, "calendar_create", card, 300, "rule", None)?;
+        let b = push.pass()?.into_iter().find(|o| o.0.endpoint == OTHER).unwrap().1.body.unwrap();
+        assert!(b["body"] == card && b["act"]["allow"].is_string(), "{b}");
+        // A title that hides or reorders text (a chat's name from outside): no buttons.
+        db.pair(5, "Mum\u{202e}gniteem")?;
+        db.approval_create(1, 5, "calendar_create", card, 300, "rule", None)?;
+        let b = push.pass()?.into_iter().find(|o| o.0.endpoint == OTHER).unwrap().1.body.unwrap();
+        assert!(b["body"] == card && b.get("act").is_none(), "{b}");
         Ok(())
     }
 
@@ -952,7 +1060,7 @@ mod tests {
     fn looking_at_mimir_holds_a_minute_then_sends_what_still_waits() -> Result<()> {
         let (db, c) = shared("looking_at_m");
         let push = Push::new(db.clone(), "admin");
-        push.subscribe(ENDPOINT, &keys())?;
+        push.subscribe(ENDPOINT, &keys(), "")?;
         push.prefs(ENDPOINT, &json!({"finished": true}))?;
         let t = now();
         push.lock().mark = t - 60;
@@ -961,13 +1069,17 @@ mod tests {
         let answered = db.approval_create(1, 0, "calendar_create", "Add that", 300, "rule", None)?;
         c.execute("INSERT INTO runs(bot_id, chat_id, trigger, routine_id, provider, status, started_at, ended_at, reply) VALUES (1,0,'message',NULL,'x','ok',?1,?2,'Done')",
             rusqlite::params![t - 400, t - 5]).unwrap();
+        let r = db.routine_create(1, 0, "0 9 * * *", "Check the weather", false)?.id;
+        db.set_setting(&format!("routine-fails:{r}"), "1")?;
+        c.execute("INSERT INTO runs(bot_id, chat_id, trigger, routine_id, provider, status, error, started_at, ended_at) VALUES (1,0,'routine',?1,'x','error','boom',?2,?3)",
+            rusqlite::params![r, t - 400, t - 5]).unwrap();
         assert!(push.pass()?.is_empty(), "held while you look");
         mimir_core::tools::answer(&db, answered, true, None, mimir_core::db::Surface::App, None)?;
         for i in &mut push.lock().held {
             i.at -= mimir_core::db::HOLD_SECS;
         }
         db.app_seen();
-        // A minute on and still here: what still waits goes; what finished, you saw.
+        // A minute on and still here: what still waits goes; what finished or failed, you saw (Needs you shows it).
         let outs = push.pass()?;
         assert_eq!(outs.len(), 1);
         assert_eq!(outs[0].1.body.as_ref().unwrap()["tag"], format!("mimir-ap-{waits}"));
@@ -978,7 +1090,7 @@ mod tests {
     fn after_quiet_hours_one_summary_of_each_kind() -> Result<()> {
         let (db, c) = shared("after_quiet_");
         let push = Push::new(db.clone(), "admin");
-        push.subscribe(ENDPOINT, &keys())?;
+        push.subscribe(ENDPOINT, &keys(), "")?;
         push.prefs(ENDPOINT, &json!({"finished": true, "details": true}))?;
         db.set_setting("quiet_hours", "00:00-24:00")?;
         let t = now();
@@ -1007,8 +1119,8 @@ mod tests {
     fn allow_from_a_lock_screen_acts_once_on_exactly_what_was_shown() -> Result<()> {
         let (db, c) = shared("allow_from_a");
         let push = Push::new(db.clone(), "admin");
-        push.subscribe(ENDPOINT, &keys())?;
-        push.subscribe(OTHER, &keys())?;
+        push.subscribe(ENDPOINT, &keys(), "")?;
+        push.subscribe(OTHER, &keys(), "")?;
         for e in [ENDPOINT, OTHER] {
             push.prefs(e, &json!({"details": true}))?;
         }
@@ -1050,21 +1162,32 @@ mod tests {
         assert_eq!(Push::new(db.clone(), "rotated").act(b["act"]["d"].as_str().unwrap(), edited, "allow", b["act"]["exp"].as_i64().unwrap(), b["act"]["allow"].as_str().unwrap()), Acted::Refused);
         push.unsubscribe(ENDPOINT)?;
         assert_eq!(tap(&push, &b, "allow"), Acted::Refused);
-        push.subscribe(ENDPOINT, &keys())?;
+        push.subscribe(ENDPOINT, &keys(), "")?;
         push.prefs(ENDPOINT, &json!({"details": true}))?;
         // Run out: refused.
         c.execute("UPDATE approvals SET expires_at=?2 WHERE id=?1", [edited, now() - 1])?;
         assert_eq!(tap(&push, &b, "allow"), Acted::Refused);
         assert_eq!(db.approval_status(edited)?, "expired");
-        // Too many bad tries: everything is refused for a while, even a good one.
+        // Bad tries from anyone else, without a device or with another's, never switch this phone's buttons off.
         let good = ask("Add to your calendar: Fri, \"Swim\"");
+        let outs = push.pass()?;
+        let (b, other) = (outs[0].1.body.clone().unwrap(), device_id(&outs[1].0.endpoint));
+        for _ in 0..BAD_TRIES * 2 {
+            push.act("nobody", good, "allow", now() + 60, "AAAA");
+            push.act(&other, good, "allow", now() + 60, "AAAA");
+        }
+        assert_eq!(tap(&push, &b, "allow"), Acted::Allowed);
+        // Too many bad tries for this phone itself: its every try is refused for a while, even a good one.
+        let good = ask("Add to your calendar: Sat, \"Swim\"");
         let b = push.pass()?.remove(0).1.body.unwrap();
         for _ in 0..BAD_TRIES {
-            push.act("nobody", good, "allow", now() + 60, "AAAA");
+            push.act(b["act"]["d"].as_str().unwrap(), good, "allow", now() + 60, "AAAA");
         }
         assert_eq!(tap(&push, &b, "allow"), Acted::Refused);
         assert_eq!(db.approval_status(good)?, "pending");
-        push.bad.lock().unwrap().0 -= BAD_WINDOW;
+        for b in push.bad.lock().unwrap().values_mut() {
+            b.0 -= BAD_WINDOW;
+        }
         assert_eq!(tap(&push, &b, "allow"), Acted::Allowed);
         Ok(())
     }

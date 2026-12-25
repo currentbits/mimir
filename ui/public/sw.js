@@ -40,7 +40,18 @@ function read(data) {
     title: text(m.title, 80) || 'Mimir', body: text(m.body, 300) || 'Something needs you in Mimir.', tag, hash: place(m.open), act,
     badge: Number.isSafeInteger(m.badge) && m.badge >= 0 ? m.badge : null,
     pending: Array.isArray(m.pending) ? m.pending.filter(Number.isSafeInteger) : null,
+    covers: Array.isArray(m.covers) ? m.covers.filter(Number.isSafeInteger) : null,
   }
+}
+
+/** A notification only about asks that are all answered now: one ask's, a summary of asks (it says which), or the
+ *  plain approval line once none wait. The app's notify.ts decides the same. */
+function settled(note, pending) {
+  const id = /^mimir-ap-(\d+)$/.exec(note.tag)?.[1]
+  if (id) return !pending.includes(Number(id))
+  const covers = note.data?.covers
+  if (note.tag === 'mimir-summary' && Array.isArray(covers) && covers.length) return !covers.some(c => pending.includes(c))
+  return note.tag === 'mimir-approval' && pending.length === 0
 }
 
 async function badge(n) {
@@ -54,13 +65,10 @@ async function onPush(data) {
     ? [{ action: 'allow', title: 'Allow' }, { action: 'deny', title: 'Deny' }] : []
   await self.registration.showNotification(n.title, {
     body: n.body, tag: n.tag, renotify: true, icon: ICON, actions,
-    data: { hash: n.hash, act: actions.length ? n.act : null },
+    data: { hash: n.hash, act: actions.length ? n.act : null, covers: n.covers },
   })
   if (n.pending) {
-    for (const old of await self.registration.getNotifications()) {
-      const id = /^mimir-ap-(\d+)$/.exec(old.tag)?.[1]
-      if (id && !n.pending.includes(Number(id))) old.close()
-    }
+    for (const old of await self.registration.getNotifications()) if (settled(old, n.pending)) old.close()
   }
   if (n.badge !== null && n.badge !== undefined) await badge(n.badge)
 }

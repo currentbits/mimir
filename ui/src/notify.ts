@@ -18,9 +18,16 @@ export function settleNotifications(pending: number[], waiting: number) {
   void (waiting > 0 ? nav.setAppBadge?.(waiting) : nav.clearAppBadge?.())?.catch(() => {})
   if (inDesktop) return
   void navigator.serviceWorker?.getRegistration('/').then(reg => reg?.getNotifications()).then(list => {
-    for (const n of list ?? []) {
-      const id = /^mimir-ap-(\d+)$/.exec(n.tag)?.[1]
-      if (id && !pending.includes(Number(id))) n.close()
-    }
+    for (const n of list ?? []) if (settled(n, pending)) n.close()
   }).catch(() => {})
+}
+
+/** A notification only about asks that are all answered now: one ask's, a summary of asks (it says which), or the
+ *  plain approval line once none wait. public/sw.js decides the same. */
+function settled(n: Notification, pending: number[]) {
+  const id = /^mimir-ap-(\d+)$/.exec(n.tag)?.[1]
+  if (id) return !pending.includes(Number(id))
+  const covers = (n.data as { covers?: unknown } | null)?.covers
+  if (n.tag === 'mimir-summary' && Array.isArray(covers) && covers.length) return !covers.some(c => pending.includes(c as number))
+  return n.tag === 'mimir-approval' && pending.length === 0
 }

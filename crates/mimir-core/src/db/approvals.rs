@@ -86,18 +86,49 @@ impl Approval {
     /// Whether a phone notification may offer Allow (and Deny) for this pending ask, from a lock screen, just this
     /// once: a plain ask of the person's own (not a guest's or a family group's, not incognito, not a chat API
     /// token's), with no draft to edit, for one of `LOCK_SCREEN_TOOLS`, and its whole request short enough to show
-    /// uncut on one notification, with nothing in it that could make it read as something else (line breaks, control or
-    /// direction characters). Anything else opens the app. The phone also needs details on, and the text must survive
-    /// masking unchanged (web_push.rs); both are checked again on the tap.
+    /// uncut on one notification, with nothing in it that could make it read as something else (`plain_line`). Anything
+    /// else opens the app. The phone also needs details on, and the text must survive masking unchanged (web_push.rs);
+    /// both are checked again on the tap.
     pub fn lock_screen_allow(&self) -> bool {
-        let disguised = |c: char| {
-            c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{061c}' | '\u{feff}' | '⁇')
-        };
         self.kind == "rule" && !self.guest && self.draft.is_none()
             && self.chat_id != crate::INCOGNITO_CHAT && !crate::host::is_api_chat(self.chat_id)
             && LOCK_SCREEN_TOOLS.contains(&self.tool.as_str())
-            && !self.summary.trim().is_empty() && self.summary.chars().count() <= LOCK_SCREEN_CHARS && !self.summary.chars().any(disguised)
+            && !self.summary.trim().is_empty() && self.summary.chars().count() <= LOCK_SCREEN_CHARS && plain_line(&self.summary)
     }
+}
+
+/// One line that shows exactly what it holds, beside Mimir's English (left-to-right) words on a lock screen. Only what
+/// may appear, not a list of what may not: letters and digits of left-to-right scripts, plain spaces, ordinary
+/// punctuation, and the symbols and emoji people put in event titles. An emoji may join the next with a zero-width
+/// joiner (U+200D) or ask for its colour form (U+FE0F), but nothing else may: those two are refused anywhere else. So no
+/// control, format or invisible character (zero-width, direction, tag, filler, soft hyphen, interlinear…), no other
+/// space, no combining mark that isn't part of a letter (overlays such as a strike-through; decomposed accents too), no
+/// "⁇" (how a card shows a direction character), and no right-to-left letter, which can move the times and words around
+/// it. Refused text still opens the app.
+pub fn plain_line(s: &str) -> bool {
+    let pictograph = |c: char| {
+        matches!(c, '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{2122}' | '\u{2139}' | '\u{2190}'..='\u{21ff}' | '\u{2300}'..='\u{23ff}' | '\u{24c2}'
+            | '\u{25a0}'..='\u{27bf}' | '\u{2934}' | '\u{2935}' | '\u{2b00}'..='\u{2bff}' | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}' | '\u{1f000}'..='\u{1faff}')
+    };
+    let symbol = |c: char| {
+        matches!(c, '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{bf}' | '\u{d7}' | '\u{f7}' | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{2046}' | '\u{2048}'..='\u{205e}'
+            | '\u{20a0}'..='\u{20c0}' | '\u{2100}'..='\u{218b}' | '\u{2190}'..='\u{24ff}' | '\u{2500}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}' | '\u{3001}'..='\u{303f}'
+            | '\u{ff01}'..='\u{ff65}')
+    };
+    let rtl = |c: char| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}');
+    let mark = |c: char| matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}');
+    // Letters as far as Unicode goes, that show nothing.
+    let filler = |c: char| matches!(c, '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{3164}' | '\u{ffa0}');
+    let shown = |c: char| c == ' ' || c.is_ascii_graphic() || symbol(c) || pictograph(c) || (c.is_alphanumeric() && !rtl(c) && !mark(c) && !filler(c));
+    let chars: Vec<char> = s.chars().collect();
+    chars.iter().enumerate().all(|(i, &c)| {
+        let (prev, next) = (i.checked_sub(1).map(|j| chars[j]), chars.get(i + 1).copied());
+        match c {
+            '\u{fe0f}' => prev.is_some_and(pictograph),
+            '\u{200d}' => prev.is_some_and(|p| pictograph(p) || p == '\u{fe0f}') && next.is_some_and(pictograph),
+            _ => shown(c),
+        }
+    })
 }
 
 /// The tools a plain ask may be allowed for from a lock screen (`Approval::lock_screen_allow`): each only adds to the
@@ -848,6 +879,24 @@ mod tests {
         for bad in ["x".repeat(LOCK_SCREEN_CHARS + 1), format!("{short}\nand invite everyone"), format!("{short}\u{202e}tnemyap"), format!("{short}\u{200b}"),
             format!("{short}\u{7}"), format!("{short}\u{2028}x"), format!("{short} ⁇"), "  ".into()] {
             assert!(!Approval { summary: bad.clone(), ..ok.clone() }.lock_screen_allow(), "{bad:?}");
+        }
+        // The card the calendar tool writes, as it is: account in brackets with an @, an en dash, quotes, a zone, a place, notes.
+        for card in ["Add to Google Calendar (name@example.com): Fri 9 Jan 2026 15:00–16:00, \"Dentist\"",
+            "Add to Google Calendar (name@example.com): Fri 9 Jan 2026 15:00–16:00 (Europe/Amsterdam), \"Dentist\" at Main St",
+            "Add to Home (name@icloud.com): Fri 9 Jan 2026 (all day), \"Mum's birthday\" — bring the cake",
+            // What people put in titles: accents, other scripts, symbols, emoji, joined emoji, skin tones and flags.
+            "Add to your calendar: Fri 10:00, \"Café ½ · €5 ★ ✓ 🦷 ❤️ 👍🏽 🇳🇱 👨‍👩‍👧 歯医者 Zahnärztin Стоматолог दंत\""] {
+            assert!(card.chars().count() <= LOCK_SCREEN_CHARS, "{card}");
+            assert!(Approval { summary: card.into(), ..ok.clone() }.lock_screen_allow(), "{card:?}");
+        }
+        // Anything that hides text, lays it over other text, or is a space that isn't one; a joiner or colour selector
+        // outside an emoji; right-to-left letters, which reorder the times around them.
+        for hidden in ["Sw\u{ad}im", "Swim\u{e0041}\u{e0042}", "Swim\u{206a}", "Swim\u{180e}", "Swim\u{3164}", "Swim\u{115f}", "Swim\u{ffa0}",
+            "Swim\u{fff9}x\u{fffa}y\u{fffb}", "S\u{336}w\u{336}i\u{336}m", "Swim\u{20e5}", "Cafe\u{301}", "Swim\u{a0}now", "Swim\u{3000}now",
+            "Swim\u{2800}", "Swim\u{fe00}", "Sw\u{200d}im", "Swim\u{fe0f}", "🦷\u{200d}", "\u{200d}🦷", "🦷\u{200d}\u{200d}🦷", "Swim\u{1d173}",
+            "Swim\u{e000}", "Swim\u{110bd}", "Swim\u{600}", "Fri 10:00, \"שלום 12:00\" at 3", "Fri 10:00, \"مرحبا\" at 3", "Fri \u{661}\u{662}:00"] {
+            let s = format!("Add to your calendar: {hidden}");
+            assert!(!Approval { summary: s.clone(), ..ok.clone() }.lock_screen_allow(), "{s:?}");
         }
     }
 

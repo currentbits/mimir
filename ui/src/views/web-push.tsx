@@ -8,13 +8,20 @@ import { inDesktop, invoke } from '../api'
 import { Group, Icon, Row, Switch } from '../ui'
 
 type Prefs = { approvals: boolean; failures: boolean; finished: boolean; details: boolean }
-type Status = { public_key: string; subscribed: boolean; keys: boolean } & Prefs
+type Status = { public_key: string; subscribed: boolean; keys: boolean; device: string | null } & Prefs
 type Install = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> }
 
 /** You turned it on in this browser: keep the server in step when the browser changes its address. */
 const OPT_IN = 'mimir.push'
 const optedIn = () => { try { return localStorage.getItem(OPT_IN) === '1' } catch { return false } }
-const setOptedIn = (on: boolean) => { try { if (on) localStorage.setItem(OPT_IN, '1'); else localStorage.removeItem(OPT_IN) } catch { /* private mode */ } }
+/** Which device Mimir knows this browser as (an id, not its address): when the browser replaces its subscription, the
+ *  new one takes over that device's choices. */
+const DEVICE = 'mimir.push.device'
+const lastDevice = () => { try { return localStorage.getItem(DEVICE) ?? '' } catch { return '' } }
+const setDevice = (id: string | null | undefined) => { try { if (id) localStorage.setItem(DEVICE, id); else localStorage.removeItem(DEVICE) } catch { /* private mode */ } }
+const setOptedIn = (on: boolean) => {
+  try { if (on) localStorage.setItem(OPT_IN, '1'); else { localStorage.removeItem(OPT_IN); setDevice(null) } } catch { /* private mode */ }
+}
 
 const ua = navigator.userAgent
 const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
@@ -40,6 +47,9 @@ function sameKey(sub: PushSubscription, key: Uint8Array) {
 
 /** What the server needs to encrypt for this browser (the subscription's own keys, made by the browser). */
 const keysOf = (sub: PushSubscription) => { const k = sub.toJSON().keys; return k?.p256dh && k.auth ? { p256dh: k.p256dh, auth: k.auth } : undefined }
+/** Tell Mimir about this browser's subscription, as the one it replaces if the browser changed it. */
+const subscribeHere = async (sub: PushSubscription) =>
+  setDevice(await invoke<string>('web_push_subscribe', { endpoint: sub.endpoint, keys: keysOf(sub), replaces: lastDevice() }))
 
 const registration = () => ('serviceWorker' in navigator ? navigator.serviceWorker.getRegistration('/') : Promise.resolve(undefined))
 const currentSub = async () => (await registration())?.pushManager.getSubscription() ?? null
@@ -90,9 +100,9 @@ export async function syncWebPush(): Promise<void> {
   }
   // Known, and with its keys (a device from before sends them now, and keeps its approvals-only choice until you
   // change it).
-  if (sub && st.subscribed && (st.keys || !keysOf(sub))) return
+  if (sub && st.subscribed && (st.keys || !keysOf(sub))) return setDevice(st.device)
   sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
-  await invoke('web_push_subscribe', { endpoint: sub.endpoint, keys: keysOf(sub) })
+  await subscribeHere(sub)
 }
 
 /**
@@ -176,7 +186,7 @@ export function WebPush() {
         throw new Error(`This browser couldn’t set up push (${say(e)}). Some browsers turn it off: in Brave, allow Google services for push messaging in its privacy settings.`)
       }
       try {
-        await invoke('web_push_subscribe', { endpoint: sub.endpoint, keys: keysOf(sub) })
+        await subscribeHere(sub)
       } catch (e) {
         // Don't leave a subscription behind that the server doesn't know.
         await sub.unsubscribe().catch(() => {})

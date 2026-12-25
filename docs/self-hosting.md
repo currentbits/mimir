@@ -72,9 +72,11 @@ reply you asked for that took 5 minutes or more), and **Show details** (off). Wi
 generic line, like "A routine failed"; with them, the bot, the routine or chat and the first words (secrets masked).
 Anyone who can see the lock screen can read those. Each routine can also say **Always tell me** or **Never**
 ([routines](routines.md#when-routines-speak)). A guest's, a family group's or a chat API token's ask never shows more
-than the generic line, and incognito chats send nothing. Nothing goes in quiet hours: afterwards, what waited comes as
-one summary of each kind. While you're using Mimir it waits up to a minute, then sends what still waits. More than
-three at once become one summary. The app icon shows how many things wait for you, where the device has badges.
+than the generic line, and incognito chats send nothing. Nothing goes in quiet hours: afterwards, what finished or
+failed comes as one summary of each kind, and asks that still wait come as usual. While you're using Mimir it waits
+up to a minute, then sends asks that still wait; what finished or failed meanwhile you've seen there. More than three
+at once become one summary, which goes once those asks are answered. A browser that changes its subscription keeps
+its choices. The app icon shows how many things wait for you, where the device has badges.
 
 With details on, a short request that is easy to undo (today: adding an event to your own calendar) shows **Allow**
 and **Deny** on Android and in Chrome, Edge and Firefox; an iPhone or iPad opens the app instead. A button answers
