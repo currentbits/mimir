@@ -34,7 +34,9 @@ function read(data) {
   try { m = typeof data === 'string' ? JSON.parse(data) : data } catch { m = null }
   if (!m || typeof m !== 'object') return { title: 'Mimir', body: 'Something needs you in Mimir.', tag: 'mimir-other', hash: INBOX }
   const tag = /^mimir-[a-z]+(-\d+)?$/.test(m.tag) ? m.tag : 'mimir-other'
-  const act = m.act && Number.isSafeInteger(m.act.id) && Number.isSafeInteger(m.act.exp) && typeof m.act.d === 'string'
+  // Buttons only on what shows as Mimir sent it: nothing cut here.
+  const whole = typeof m.title === 'string' && m.title.length <= 80 && typeof m.body === 'string' && m.body.length <= 300
+  const act = whole && m.act && Number.isSafeInteger(m.act.id) && Number.isSafeInteger(m.act.exp) && typeof m.act.d === 'string'
     && typeof m.act.allow === 'string' && typeof m.act.deny === 'string' ? m.act : null
   return {
     title: text(m.title, 80) || 'Mimir', body: text(m.body, 300) || 'Something needs you in Mimir.', tag, hash: place(m.open), act,

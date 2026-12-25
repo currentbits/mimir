@@ -968,6 +968,9 @@ await permission(null)
   const [n1] = await shown()
   check('a short calendar ask shows whole, with Allow and Deny', n1?.title === ada && n1.body === summary && n1.actions.join() === 'allow,deny' && n1.hash === `#approval-${first}`)
   check('the push sets the app badge', (await worker.evaluate(() => self.badges)).join() === '1')
+  // Cut to fit (a title of 41 emoji is longer than the worker shows): no buttons.
+  await worker.evaluate(m => onPush(JSON.stringify(m)), { ...pushFor(first), title: '🦷'.repeat(41), badge: undefined })
+  check('a notification cut to fit has no Allow or Deny', (await shown()).find(n => n.tag === `mimir-ap-${first}`)?.actions.length === 0)
   // A summary of several asks says which; it stays while one of them waits.
   await worker.evaluate(m => onPush(JSON.stringify(m)), { title: 'Mimir', body: '4 things are waiting for your approval.', tag: 'mimir-summary', open: ['inbox', 0], pending: [first, second], covers: [first] })
   check('a summary of asks shows while they wait', (await shown()).map(n => n.tag).join() === `mimir-ap-${first},mimir-summary`)

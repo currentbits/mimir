@@ -880,15 +880,6 @@ mod tests {
             format!("{short}\u{7}"), format!("{short}\u{2028}x"), format!("{short} ⁇"), "  ".into()] {
             assert!(!Approval { summary: bad.clone(), ..ok.clone() }.lock_screen_allow(), "{bad:?}");
         }
-        // The card the calendar tool writes, as it is: account in brackets with an @, an en dash, quotes, a zone, a place, notes.
-        for card in ["Add to Google Calendar (name@example.com): Fri 9 Jan 2026 15:00–16:00, \"Dentist\"",
-            "Add to Google Calendar (name@example.com): Fri 9 Jan 2026 15:00–16:00 (Europe/Amsterdam), \"Dentist\" at Main St",
-            "Add to Home (name@icloud.com): Fri 9 Jan 2026 (all day), \"Mum's birthday\" — bring the cake",
-            // What people put in titles: accents, other scripts, symbols, emoji, joined emoji, skin tones and flags.
-            "Add to your calendar: Fri 10:00, \"Café ½ · €5 ★ ✓ 🦷 ❤️ 👍🏽 🇳🇱 👨‍👩‍👧 歯医者 Zahnärztin Стоматолог दंत\""] {
-            assert!(card.chars().count() <= LOCK_SCREEN_CHARS, "{card}");
-            assert!(Approval { summary: card.into(), ..ok.clone() }.lock_screen_allow(), "{card:?}");
-        }
         // Anything that hides text, lays it over other text, or is a space that isn't one; a joiner or colour selector
         // outside an emoji; right-to-left letters, which reorder the times around them.
         for hidden in ["Sw\u{ad}im", "Swim\u{e0041}\u{e0042}", "Swim\u{206a}", "Swim\u{180e}", "Swim\u{3164}", "Swim\u{115f}", "Swim\u{ffa0}",
@@ -897,6 +888,15 @@ mod tests {
             "Swim\u{e000}", "Swim\u{110bd}", "Swim\u{600}", "Fri 10:00, \"שלום 12:00\" at 3", "Fri 10:00, \"مرحبا\" at 3", "Fri \u{661}\u{662}:00"] {
             let s = format!("Add to your calendar: {hidden}");
             assert!(!Approval { summary: s.clone(), ..ok.clone() }.lock_screen_allow(), "{s:?}");
+        }
+        // The card the calendar tool writes, as it is: account in brackets with an @, an en dash, quotes, a zone, a place, notes.
+        for card in ["Add to Google Calendar (name@example.com): Fri 9 Jan 2026 15:00–16:00, \"Dentist\"",
+            "Add to Google Calendar (name@example.com): Fri 9 Jan 2026 15:00–16:00 (Europe/Amsterdam), \"Dentist\" at Main St",
+            "Add to Home (name@icloud.com): Fri 9 Jan 2026 (all day), \"Mum's birthday\" — bring the cake",
+            // What people put in titles: accents, other scripts, symbols, emoji, joined emoji, skin tones and flags.
+            "Add to your calendar: Fri 10:00, \"Café ½ · €5 ★ ✓ 🦷 ❤️ 👍🏽 🇳🇱 👨‍👩‍👧 歯医者 Zahnärztin Стоматолог दंत\""] {
+            assert!(card.chars().count() <= LOCK_SCREEN_CHARS, "{card}");
+            assert!(Approval { summary: card.into(), ..ok.clone() }.lock_screen_allow(), "{card:?}");
         }
     }
 
