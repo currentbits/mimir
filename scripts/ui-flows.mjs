@@ -963,7 +963,7 @@ await permission(null)
   check('a phone chooses what it hears: approvals and failures on, finished work and details off', await until(async () =>
     await ph.getByRole('switch', { name: 'Notifications in this browser' }).isChecked() && await choice('Approvals').isChecked() && await choice('Failures').isChecked()
     && !await choice('Finished work').isChecked() && !await choice('Show details').isChecked()))
-  check('details say who can read them, and where Allow and Deny appear', /lock screen can read them.*Allow and Deny.*Android.*iPhone/s.test(await ph.locator('.row', { has: choice('Show details') }).innerText()))
+  check('details say who can read them, and where Allow and Deny appear', /sees your lock screen can read them.*Allow and Deny.*not on iPhone.*without unlocking/s.test(await ph.locator('.row', { has: choice('Show details') }).innerText()))
   await choice('Show details').click()
   check('the choice is saved for this device', await until(async () => (await api('web_push_status', { endpoint })).details === true))
   // The service worker, with its notifications recorded instead of shown (headless browsers show none).
