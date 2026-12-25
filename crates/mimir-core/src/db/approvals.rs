@@ -148,8 +148,9 @@ pub const LOCK_SCREEN_TOOLS: [&str; 1] = ["calendar_create"];
 pub const LOCK_SCREEN_CHARS: usize = 160;
 
 /// When a Mimir window in this process last told the server it was in front and used in the last 2 minutes (its inbox
-/// poll), per open database. Kept in memory: it only matters while both run.
-static APP_HERE: Mutex<Vec<(usize, i64)>> = Mutex::new(Vec::new());
+/// poll), per open database (held weakly: one opened later is never taken for one that was closed). Kept in memory: it
+/// only matters while both run.
+static APP_HERE: Mutex<Vec<(std::sync::Weak<Mutex<Connection>>, i64)>> = Mutex::new(Vec::new());
 
 /// How long something new waits for you while you're looking at Mimir already (phone pushes, decisions-chat copies),
 /// before it goes anyway: never longer, as a live ask runs out after 5 minutes.
@@ -690,16 +691,16 @@ impl Db {
 
     /// A Mimir window here is in front and was used in the last 2 minutes (said on the app's inbox poll).
     pub fn app_seen(&self) {
-        let (me, t) = (Arc::as_ptr(&self.0) as usize, now());
+        let (me, t) = (Arc::downgrade(&self.0), now());
         let mut here = APP_HERE.lock().unwrap_or_else(|e| e.into_inner());
-        here.retain(|(db, at)| *db != me && t - at < 600);
+        here.retain(|(db, at)| !db.ptr_eq(&me) && t - at < 600);
         here.push((me, t));
     }
 
     /// You're looking at Mimir right now: the app said so within the last few polls.
     pub fn app_here(&self) -> bool {
-        let me = Arc::as_ptr(&self.0) as usize;
-        APP_HERE.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(db, at)| *db == me && now() - at <= 6)
+        let me = Arc::downgrade(&self.0);
+        APP_HERE.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(db, at)| db.ptr_eq(&me) && now() - at <= 6)
     }
 
     /// Something that came at `since` waits a little while you're looking at Mimir (`HOLD_SECS`, no longer).
@@ -908,11 +909,17 @@ mod tests {
         assert!(a.clone().app_here() && a.hold_for_app(now()) && !b.app_here());
         assert!(!a.hold_for_app(now() - HOLD_SECS), "never longer than the hold");
         let mut here = APP_HERE.lock().unwrap();
-        for e in here.iter_mut().filter(|e| e.0 == Arc::as_ptr(&a.0) as usize) {
+        for e in here.iter_mut().filter(|e| e.0.ptr_eq(&Arc::downgrade(&a.0))) {
             e.1 -= 7;
         }
         drop(here);
         assert!(!a.app_here(), "the app stopped saying so");
+        // One closed while the app was in front: none opened after it, wherever it lands in memory, is taken for it.
+        for _ in 0..20 {
+            let c = Db::open(Path::new(":memory:")).unwrap();
+            assert!(!c.app_here());
+            c.app_seen();
+        }
     }
 
     #[test]
