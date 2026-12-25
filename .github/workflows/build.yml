@@ -43,7 +43,7 @@ jobs:
           (cd ui && npx playwright install --with-deps chromium)
           export MIMIR_HOME="$RUNNER_TEMP/flow-home" MIMIR_ADMIN_TOKEN=testtoken-abcdefghijklmnop MIMIR_UI_DIR=ui/dist
           python3 scripts/fake-ai.py 8899 > "$RUNNER_TEMP/fake-ai.log" 2>&1 &
-          MIMIR_CHATGPT_AUTH=http://127.0.0.1:8899 MIMIR_CHATGPT_API=http://127.0.0.1:8899/v1 \
+          MIMIR_CHATGPT_AUTH=http://127.0.0.1:8899 MIMIR_CHATGPT_API=http://127.0.0.1:8899/v1 OPENAI_BASE_URL=http://127.0.0.1:8899/v1 \
             target/debug/mimir server --listen 127.0.0.1:8789 > "$RUNNER_TEMP/server.log" 2>&1 &
           for _ in $(seq 60); do curl -so /dev/null http://127.0.0.1:8789/ && break; sleep 1; done
           python3 scripts/e2e-flows.py && node scripts/ui-flows.mjs || { tail -50 "$RUNNER_TEMP/server.log"; exit 1; }

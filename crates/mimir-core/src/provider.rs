@@ -1555,11 +1555,16 @@ fn with_image_note(user: &str, images: &[PathBuf]) -> String {
     format!("{user}\n\n[The person attached {} image(s). Look at them with the Read tool before answering: {}]", images.len(), list.join(", "))
 }
 
+/// Where `transcribe` sends audio (dictation says so first).
+pub fn transcribe_base() -> String {
+    std::env::var("OPENAI_BASE_URL").ok().filter(|b| !b.is_empty()).unwrap_or_else(|| "https://api.openai.com/v1".into())
+}
+
 /// Speech to text for voice notes, with the OpenAI-compatible API key (OpenAI, or OPENAI_BASE_URL).
 /// None when no key is set up: the subscriptions (Claude, ChatGPT) don't transcribe audio.
 pub async fn transcribe(audio: Vec<u8>, filename: &str) -> Option<Result<String>> {
     let key = crate::host::api_key("openai")?;
-    let base = std::env::var("OPENAI_BASE_URL").ok().filter(|b| !b.is_empty()).unwrap_or_else(|| "https://api.openai.com/v1".into());
+    let base = transcribe_base();
     Some(
         async {
             let part = reqwest::multipart::Part::bytes(audio).file_name(filename.to_string());

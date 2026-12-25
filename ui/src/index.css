@@ -589,6 +589,7 @@ button.chat-pill:active { transform: translateX(-50%) scale(0.97); }
 .msg-copy + .msg-copy { margin-left: 0; }
 .msg-copy:active { transform: scale(0.9); }
 .msg-copy.done { color: var(--live); }
+.msg-copy.speaking { opacity: 1; transform: none; color: var(--accent); background: var(--hover); }
 .msg-copy.done .icon { animation: pop 320ms var(--spring-soft) both; }
 /* The actions for one message, for a keyboard or screen reader on touch (a long press opens them for a finger). */
 .msg-more { display: none; }
@@ -597,7 +598,9 @@ button.chat-pill:active { transform: translateX(-50%) scale(0.97); }
 @media (hover: none) {
   .msg-tools > .msg-copy:not(.done), .msg-user > .msg-copy:not(.done) { display: none; }
   .msg-copy { opacity: 1; transform: none; }
-  .msg-copy.done { width: 44px; height: 44px; }
+  .msg-copy.done, .msg-tools > .msg-copy.speaking { width: 44px; height: 44px; }
+  /* A reply being read aloud keeps its button, to stop it with a tap. */
+  .msg-tools > .msg-copy.speaking { display: grid; }
   .msg-more {
     display: grid; place-items: center; position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%);
     border: 0; border-radius: 99px; background: none; color: var(--text-3);
@@ -658,6 +661,19 @@ button.chat-pill:active { transform: translateX(-50%) scale(0.97); }
 .composer.dropping { box-shadow: 0 10px 30px -14px rgba(0, 0, 0, 0.18), 0 0 0 3px color-mix(in srgb, var(--focus) 40%, transparent); }
 .composer-note { max-width: 696px; margin: 7px auto 0; text-align: center; font-size: 11.5px; color: var(--text-3); opacity: 0; transition: opacity 200ms ease; }
 .composer-wrap:focus-within .composer-note { opacity: 1; }
+/* Dictation in a browser: under the box while it listens (the clock, a dot that follows the voice, Cancel), writes it
+   out, or says what went wrong. Empty, it takes no room but its live region stays for a screen reader. */
+.dictation { display: contents; }
+.dictation.on { max-width: 696px; margin: 7px auto 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 12.5px; color: var(--text-2); }
+.dict-say { flex: 1 1 0; min-width: 0; }
+/* What went wrong reads on a line of its own where its buttons don't fit beside it. */
+.dictation.note .dict-say { flex: 1 1 220px; color: var(--text); }
+.dictation.note { justify-content: flex-end; }
+.dict-time { font: 12px var(--mono); color: var(--text); font-variant-numeric: tabular-nums; }
+.dict-level { --level: 0; width: 10px; height: 10px; border-radius: 50%; background: var(--danger); flex: none; box-shadow: 0 0 0 calc(var(--level) * 7px) color-mix(in srgb, var(--danger) 28%, transparent); transition: box-shadow 90ms linear; }
+.dict-level.pulse { animation: rec-pulse 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .dict-level, .dict-level.pulse { box-shadow: none; animation: none; transition: none; } }
+.composer-btn.mic.on { background: var(--danger); color: #fff; }
 .starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
 .starter { border: 0.5px solid var(--line-strong); background: var(--surface); border-radius: 99px; padding: 6px 12px; font-size: 12.5px; color: var(--text-2); box-shadow: var(--shadow-sm); }
 .starter:hover { color: var(--text); }
@@ -1443,6 +1459,15 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
   .composer .send:disabled { transform: none; border-width: 9px; background-clip: padding-box; }
   .composer .send.stop { background-clip: padding-box; }
   .composer textarea { min-height: 44px; padding: 12px 4px; }
+}
+/* A phone's width: the text gets the whole first row, the buttons the row under it (send at its end), so the box isn't
+   squeezed to a sliver beside six buttons. */
+@media (max-width: 560px) {
+  .composer { flex-wrap: wrap; border-radius: 22px; }
+  .composer textarea { order: -1; flex: 1 0 100%; padding: 10px 10px 2px; }
+  .composer .send:not(.send ~ .send) { margin-left: auto; }
+}
+@media (max-width: 760px) {
   .attach { overflow: visible; }
   .attach img { border-radius: 12px; }
   .attach button, .attach-file button { width: 28px; height: 28px; }

@@ -11,8 +11,14 @@ FROM rust:1-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-# Only the CLI/server; the desktop crate is never compiled here.
-RUN cargo build --release -p mimir
+# Only the CLI/server; the desktop crate is never compiled here. With whisper.cpp built in (feature local-whisper), so
+# dictation and voice notes are written out on the server, no key needed; cmake and libclang build it and stay in this
+# stage. GGML_NATIVE=OFF: for the image's architecture, not this build machine's own processor. On x86-64 that's AVX2
+# with FMA and F16C (2013 on); Mimir checks for them first and on an older processor uses the key or whisper-cli
+# instead (whisper.cpp without AVX is several times slower). On ARM, plain ARMv8 (a Raspberry Pi 4 and up).
+RUN apt-get update && apt-get install -y --no-install-recommends cmake libclang-dev && rm -rf /var/lib/apt/lists/*
+ENV GGML_NATIVE=OFF
+RUN cargo build --release -p mimir --features local-whisper
 
 # Node runtime so the official AI CLIs (claude, codex, grok) can run here with your own login.
 FROM node:22-bookworm-slim@sha256:c3de60bf2f9dd0ac6370e6117950ff62d6e339527e7472301c9c78a017978392

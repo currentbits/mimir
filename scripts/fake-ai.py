@@ -31,6 +31,10 @@ MIMIR_CHATGPT_AUTH=http://127.0.0.1:8899 MIMIR_CHATGPT_API=http://127.0.0.1:8899
 namespace, forbidden fields) get the 400 the real one would; web search is "not offered", and LIMIT in a message
 answers with the plan's usage limit.
 
+Speech to text (/v1/audio/transcriptions, whisper-1, for dictation and voice notes with the OpenAI-compatible key):
+start the server with OPENAI_BASE_URL=http://127.0.0.1:8899/v1. A WAV with sound in it is heard as "Fake words from
+<n.n> seconds of audio"; a silent one as "".
+
 And for xAI's device-code sign-in ("Sign in with your Grok plan"): start the server with MIMIR_XAI_AUTH=http://127.0.0.1:8899
 MIMIR_XAI_API=http://127.0.0.1:8899/v1. The code counts as confirmed on the second time Mimir asks; NOPLAN in a message
 answers with the 403 xAI gives a plan it won't serve.
@@ -85,6 +89,18 @@ class H(BaseHTTPRequestHandler):
                         "usage": {"prompt_tokens": 10, "completion_tokens": 5}}).encode()
         self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
+    def transcribe(self, raw):
+        # The multipart body's file part: a 16-bit WAV. Its length, and whether any of it is louder than a whisper.
+        wav = raw[raw.find(b"RIFF"):] if b"RIFF" in raw else b""
+        at = wav.find(b"data")
+        data = wav[at + 8:at + 8 + int.from_bytes(wav[at + 4:at + 8], "little")] if at >= 0 else b""
+        samples = [int.from_bytes(data[i:i + 2], "little", signed=True) for i in range(0, len(data) - 1, 2)]
+        if not samples:
+            return self.send_json(400, {"error": {"message": "no audio file"}})
+        loud = max(abs(x) for x in samples) > 300
+        print(f"[transcribe] {len(samples) / 16000:.1f} s loud={loud}", flush=True)
+        self.send_json(200, {"text": f"Fake words from {len(samples) / 16000:.1f} seconds of audio" if loud else ""})
+
     def send_json(self, status, v):
         b = json.dumps(v).encode()
         self.send_response(status); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
@@ -99,6 +115,8 @@ class H(BaseHTTPRequestHandler):
             return self.oauth(dict(urllib.parse.parse_qsl(raw.decode())))
         if self.path.startswith("/oauth2/"):
             return self.xai_oauth(dict(urllib.parse.parse_qsl(raw.decode())))
+        if self.path.endswith("/audio/transcriptions"):
+            return self.transcribe(raw)
         req = json.loads(raw or b"{}")
         if self.path.endswith("/responses"):
             return self.respond_api(req)

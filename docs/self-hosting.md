@@ -144,7 +144,7 @@ browser tool and the base images are fixed versions, so a rebuild doesn't change
 ## Without Docker
 
 ```sh
-cargo build --release -p mimir && (cd ui && npm ci && npm run build)
+cargo build --release -p mimir && (cd ui && npm ci && npm run build)   # --features local-whisper: transcription built in (needs cmake, libclang)
 MIMIR_UI_DIR=ui/dist mimir server --listen 127.0.0.1:8080
 ```
 
@@ -179,6 +179,17 @@ and deleting a bot deletes its tokens.
 
 Copy `~/.mimir/mimir.db` into the server's data volume before its first start, then re-enter messaging-app tokens on
 the server (the desktop keeps them in the OS keychain, not the database).
+
+## Dictation
+
+The web app's microphone button ([Dictate](bots-and-chats.md)) works only when the browser reaches Mimir over
+`https://` (the domain or `.ts.net` options above) or on `localhost`, as for notifications. The image transcribes on
+the server itself, so the recording stays there: the speech model (about 150 MB) downloads from Hugging Face the
+first time, takes about 500 MB of memory while in use, and is let go of after 10 minutes unused. Two people
+dictating at once take turns. This needs a processor with AVX2 on Intel or AMD (most since 2013–2015, but not
+many Celeron, Pentium and Atom chips in small home servers; any ARM one will do); without it, or on a server built
+without Docker, add an OpenAI-compatible key (Settings → AI keys) and recordings
+go to that service instead, or install `whisper-cli`.
 
 ## How the server works
 
