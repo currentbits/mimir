@@ -49,6 +49,11 @@ pub fn system() -> String {
     if LANGS.iter().any(|(c, _)| *c == code) { code } else { "en".into() }
 }
 
+/// Whether Mimir speaks English now (words without a row, like a step's, would be English in another language).
+pub fn english() -> bool {
+    LANG.load(Ordering::Relaxed) == 0
+}
+
 /// This English string in the current language.
 pub fn tr(en: &'static str) -> &'static str {
     tr_in(LANG.load(Ordering::Relaxed), en)
@@ -109,8 +114,8 @@ static NL: &[(&str, &str)] = &[
     ("Nothing to stop: I'm not writing anything right now.", "Niets te stoppen: ik ben nu niets aan het schrijven."),
     ("I've used today's share for you, sorry. I'm back tomorrow, or sooner if the person who runs me allows more today.", "Sorry, je deel voor vandaag is op. Morgen ben ik er weer, of eerder als degene die mij beheert vandaag meer toestaat."),
     (
-        "Hi! Just talk to me. /memory shows what I remember, /routines lists schedules, /tasks lists tasks added here, /why shows what my last reply used, /new starts a fresh conversation, /branch (as a reply to a message) starts a new one from there, /stop cuts off a reply I'm writing, /undo N takes back something from my weekly list of what I learned.",
-        "Hoi! Praat gewoon met me. /memory laat zien wat ik onthoud, /routines toont wat ik volgens schema doe, /tasks toont hier toegevoegde taken, /why laat zien wat mijn laatste antwoord gebruikte, /new begint een nieuw gesprek, /branch (als antwoord op een bericht) begint er een nieuw gesprek vanaf, /stop breekt een antwoord af dat ik aan het schrijven ben, /undo N neemt iets terug uit mijn wekelijkse lijst van wat ik heb geleerd.",
+        "Hi! Just talk to me. /memory shows what I remember, /routines lists schedules, /tasks lists tasks added here, /why shows what my last reply used, /new starts a fresh conversation, /branch (as a reply to a message) starts a new one from there, /stop cuts off a reply I'm writing, /wait gives it more time, /undo N takes back something from my weekly list of what I learned.",
+        "Hoi! Praat gewoon met me. /memory laat zien wat ik onthoud, /routines toont wat ik volgens schema doe, /tasks toont hier toegevoegde taken, /why laat zien wat mijn laatste antwoord gebruikte, /new begint een nieuw gesprek, /branch (als antwoord op een bericht) begint er een nieuw gesprek vanaf, /stop breekt een antwoord af dat ik aan het schrijven ben, /wait geeft het meer tijd, /undo N neemt iets terug uit mijn wekelijkse lijst van wat ik heb geleerd.",
     ),
     ("Not confirmed yet (saved after reading outside content; check them in the app):", "Nog niet bevestigd (opgeslagen na het lezen van inhoud van buitenaf; bekijk ze in de app):"),
     ("Nothing remembered yet.", "Nog niets onthouden."),
@@ -130,9 +135,28 @@ static NL: &[(&str, &str)] = &[
     ("Branch off a new conversation from here (reply to a message to branch from it)", "Begin hier een nieuw gesprek (antwoord op een bericht om vanaf dat bericht te beginnen)"),
     ("_Stopped before replying._", "_Gestopt voordat ik antwoordde._"),
     ("_Stopped._", "_Gestopt._"),
-    ("_Mimir restarted before I finished answering “{asked}”, so some steps may already have happened. Send it again if you still need it._", "_Mimir is opnieuw opgestart voordat ik klaar was met mijn antwoord op “{asked}”, dus misschien is een deel al gebeurd. Stuur het nog eens als je het nog nodig hebt._"),
-    ("_Mimir restarted before I finished answering this, so some steps may already have happened._", "_Mimir is opnieuw opgestart voordat ik hierop klaar was met antwoorden, dus misschien is een deel al gebeurd._"),
+    ("_Mimir restarted before I finished answering “{asked}”. I stopped at about {at}, so some steps may already have happened. Send it again if you still need it._", "_Mimir is opnieuw opgestart voordat ik klaar was met mijn antwoord op “{asked}”. Ik stopte rond {at}, dus misschien is een deel al gebeurd. Stuur het nog eens als je het nog nodig hebt._"),
+    ("_Mimir restarted before I finished answering this. I stopped at about {at}, so some steps may already have happened._", "_Mimir is opnieuw opgestart voordat ik hierop klaar was met antwoorden. Ik stopte rond {at}, dus misschien is een deel al gebeurd._"),
     ("Already done:", "Al gedaan:"),
+    // A long reply: its notice, Stop and Wait, and why Mimir stopped one.
+    ("Stop", "Stoppen"),
+    ("Wait", "Wachten"),
+    ("Stopping…", "Ik stop…"),
+    ("Already finished.", "Al klaar."),
+    ("OK, up to {n} more minutes.", "Oké, tot {n} minuten langer."),
+    ("OK, up to 1 more minute.", "Oké, tot 1 minuut langer."),
+    ("I can't take longer than {time}.", "Langer dan {time} kan ik niet doen."),
+    ("Nothing to wait for: I'm not writing anything right now.", "Er is niets om op te wachten: ik schrijf nu niets."),
+    ("Still working, {time}. {step}", "Nog bezig, {time}. {step}"),
+    ("Still working, {time}.", "Nog bezig, {time}."),
+    ("I'll stop at {at} unless you press Wait.", "Ik stop om {at}, tenzij je op Wachten drukt."),
+    ("I'll stop at {at} unless you send /wait.", "Ik stop om {at}, tenzij je /wait stuurt."),
+    ("I'll stop at {at}: that's the longest a reply can take.", "Ik stop om {at}: langer mag een antwoord niet duren."),
+    ("Send /stop to stop, or /wait to give it more time.", "Stuur /stop om te stoppen, of /wait om het meer tijd te geven."),
+    ("Done after {time}.", "Klaar na {time}."),
+    ("Stopped after {time}.", "Gestopt na {time}."),
+    ("_I stopped because nothing happened for {time}._", "_Ik ben gestopt omdat er {time} niets gebeurde._"),
+    ("_I stopped after {time}, the time limit for a reply._", "_Ik ben gestopt na {time}, de tijdslimiet voor een antwoord._"),
     ("and {n} more", "en nog {n}"),
     ("Sorry for the slow reply: I was offline when you wrote {ago}.", "Sorry voor het late antwoord: ik was offline toen je {ago} schreef."),
     ("{n} minutes ago", "{n} minuten geleden"),

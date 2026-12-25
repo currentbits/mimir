@@ -525,7 +525,7 @@ pub fn skill_slug(name: &str) -> String {
 pub fn skill_menu_name(name: &str) -> Option<String> {
     let cmd: String = skill_slug(name).replace('-', "_").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(32).collect();
     let cmd = cmd.trim_matches('_').to_string();
-    let builtin = ["start", "help", "memory", "routines", "new", "branch", "stop", "undo", "why"].contains(&cmd.as_str()) || cmd.starts_with("pair");
+    let builtin = ["start", "help", "memory", "routines", "new", "branch", "stop", "wait", "undo", "why"].contains(&cmd.as_str()) || cmd.starts_with("pair");
     (!cmd.is_empty() && !builtin).then_some(cmd)
 }
 
@@ -1986,8 +1986,9 @@ echo '{{"type":"result","result":"ok","session_id":"s1","usage":{{"input_tokens"
             let first = say("hello").await;
             assert!(read(first, "system").contains("Zebrafish") && read(first, "resume").is_empty(), "{kind}: {}", read(first, "system"));
             assert!(read(first, "user").contains("Now: ") && !read(first, "system").contains("Now: "), "{kind}: the time is in the message");
-            // #302: grok's wait for background work is bounded by the turn's; claude doesn't fork subagents.
-            let (wait, fork) = if kind == "grok" { ("600", "") } else { ("", "0") };
+            // #302: grok's wait for background work is bounded by the turn's (#322: the longest a reply may take, with
+            // every Wait); claude doesn't fork subagents.
+            let (wait, fork) = if kind == "grok" { ("3600", "") } else { ("", "0") };
             assert_eq!((read(first, "wait").as_str(), read(first, "fork").as_str()), (wait, fork), "{kind}");
             let same = say("and again").await;
             assert_eq!(read(same, "resume"), "s1", "{kind}");
@@ -2115,6 +2116,7 @@ echo '{{"type":"result","result":"ok","session_id":"s1","usage":{{"input_tokens"
         assert!(skill_command(&d, "chat:5", 1, "/caf_booking").unwrap().contains("\"Café booking\""));
         assert_eq!(super::skill_menu_name("Pair devices"), None, "would pair a chat");
         assert_eq!(super::skill_menu_name("New"), None);
+        assert_eq!(super::skill_menu_name("Wait"), None, "/wait gives a reply more time");
         assert_eq!(super::skill_menu_name("!!!"), None);
     }
 

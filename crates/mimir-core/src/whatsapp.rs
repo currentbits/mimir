@@ -390,6 +390,11 @@ impl WhatsApp {
         })
     }
 
+    /// A long reply's notice, with its buttons (two short ones always fit). It can't be edited: no id is kept.
+    pub(crate) async fn notice(&self, chat: &str, text: &str, rows: &[Row]) -> Result<Option<String>> {
+        self.send_rows(chat, text.to_string(), rows, false).await.map(|_| None)
+    }
+
     pub(crate) async fn card(&self, chat: &str, a: &Approval) -> Result<Option<String>> {
         self.send_rows(chat, card_text(a), &crate::runtime::card_buttons(a), true).await.map(Some)
     }

@@ -190,6 +190,11 @@ pub struct Totals {
     pub cost_usd: f64,
 }
 
+/// How a run the person stopped is logged (Activity says "You stopped it").
+pub const STOPPED_BY_YOU: &str = "Stopped by you";
+/// The longest a run may take (a reply given every Wait, and some): one still open after this is left over from a crash.
+pub const LONGEST: i64 = 3600 + 300;
+
 /// A new run; a reply's (`trigger` 'message') counts toward the chat's goal.
 const RUN_START: &str = "INSERT INTO runs(bot_id, chat_id, trigger, routine_id, provider, started_at, goal_id)
      VALUES (?1,?2,?3,?4,?5,?6,CASE WHEN ?3='message' THEN
@@ -218,25 +223,85 @@ pub(super) fn migrate_task(c: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The note for a reply cut off by a restart: what it was answering (in a chat app, which can't offer Try again), and
-/// what it had done already, so the person can judge whether to ask again.
-fn interrupted_note(said: &str, done: &[String], chat_app: bool) -> String {
-    use crate::say::{tr, trf};
+/// The note for a reply cut off by a restart: about when it stopped, what it was answering (in a chat app, which can't
+/// offer Try again), and what it had done already, so the person can judge whether to ask again.
+fn interrupted_note(said: &str, done: &[String], chat_app: bool, at: i64, now: i64) -> String {
+    use crate::say::trf;
     let first = crate::own_part(said).lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let asked: String = if first.chars().count() > 80 { format!("{}…", first.chars().take(80).collect::<String>().trim_end()) } else { first.to_string() };
-    let mut note = if chat_app {
-        trf("_Mimir restarted before I finished answering “{asked}”, so some steps may already have happened. Send it again if you still need it._", &[("asked", &asked)])
+    let at = about(at, now);
+    let note = if chat_app {
+        trf("_Mimir restarted before I finished answering “{asked}”. I stopped at about {at}, so some steps may already have happened. Send it again if you still need it._", &[("at", &at), ("asked", &asked)])
     } else {
-        tr("_Mimir restarted before I finished answering this, so some steps may already have happened._").to_string()
+        trf("_Mimir restarted before I finished answering this. I stopped at about {at}, so some steps may already have happened._", &[("at", &at)])
     };
-    if !done.is_empty() {
-        let mut lines: Vec<String> = done.iter().take(5).map(|d| format!("• {d}")).collect();
-        if done.len() > 5 {
-            lines.push(format!("• {}", trf("and {n} more", &[("n", &(done.len() - 5).to_string())])));
-        }
-        note = format!("{note}\n\n{}\n{}", tr("Already done:"), lines.join("\n"));
+    format!("{note}{}", already_done(done))
+}
+
+/// "Already done:" and what a reply had done before it was cut off, five at most; nothing when it had done nothing.
+pub(crate) fn already_done(done: &[String]) -> String {
+    use crate::say::{tr, trf};
+    if done.is_empty() {
+        return String::new();
     }
-    note
+    let mut lines: Vec<String> = done.iter().take(5).map(|d| format!("• {d}")).collect();
+    if done.len() > 5 {
+        lines.push(format!("• {}", trf("and {n} more", &[("n", &(done.len() - 5).to_string())])));
+    }
+    format!("\n\n{}\n{}", tr("Already done:"), lines.join("\n"))
+}
+
+/// A time on the clock, with the date when it wasn't today ("14:32", "2026-11-03 14:32": the same in every language).
+fn about(t: i64, now: i64) -> String {
+    use chrono::TimeZone;
+    let (Some(t), Some(n)) = (chrono::Local.timestamp_opt(t, 0).single(), chrono::Local.timestamp_opt(now, 0).single()) else { return String::new() };
+    t.format(if t.date_naive() == n.date_naive() { "%H:%M" } else { "%Y-%m-%d %H:%M" }).to_string()
+}
+
+/// When replies a crash or restart cut off stopped, about: the last time a reply's watch noted (`live::ALIVE_AT`),
+/// never before the run started nor after now.
+pub(super) fn cut_off_at(alive: Option<i64>, started: i64, now: i64) -> i64 {
+    alive.unwrap_or(started).clamp(started, now.max(started))
+}
+
+/// A reply's own run cut off by Mimir, not the person, as its run log says it (`Run::error`).
+pub fn cut_error(why: crate::live::Cut) -> String {
+    match why {
+        crate::live::Cut::Idle(s) => format!("Stopped: nothing happened for {}", minutes(s)),
+        crate::live::Cut::Limit(s) => format!("Stopped at the time limit ({})", minutes(s)),
+    }
+}
+
+/// "5 min", "1 min", "40 s" (seconds below a minute: the tests' limits). Whole minutes gone by, never rounded up: at
+/// 2:59 it has been 2 min, as the app's line says too.
+pub fn minutes(secs: u64) -> String {
+    if secs < 60 { format!("{secs} s") } else { format!("{} min", secs / 60) }
+}
+
+/// What a reply cut off before it finished says in its chat: what it had written so far (secrets hidden: redact.rs),
+/// that it stopped and, when Mimir cut it off (`why`), why and what its run had already done.
+pub fn cut_note(db: &Db, partial: &str, why: Option<crate::live::Cut>, run: Option<i64>) -> String {
+    use crate::say::{tr, trf};
+    let so_far = if partial.trim().is_empty() { String::new() } else { format!("{}\n\n", partial.trim_end()) };
+    let said = match why {
+        None if so_far.is_empty() => return tr("_Stopped before replying._").into(),
+        None => return format!("{so_far}{}", tr("_Stopped._")),
+        Some(crate::live::Cut::Idle(s)) => trf("_I stopped because nothing happened for {time}._", &[("time", &minutes(s))]),
+        Some(crate::live::Cut::Limit(s)) => trf("_I stopped after {time}, the time limit for a reply._", &[("time", &minutes(s))]),
+    };
+    let done = run.and_then(|r| crate::receipts::changed(db, r).ok()).unwrap_or_default();
+    format!("{so_far}{said}{}", already_done(&done))
+}
+
+/// What a reply's facts say about whether it's still at work (`Db::run_life`).
+#[derive(Debug, Default)]
+pub struct Life {
+    /// The latest a tool finished, or a helper bot started, in the run or a helper's (unix seconds).
+    pub last: Option<i64>,
+    /// It (or a helper on its part) waits for your OK.
+    pub waiting: bool,
+    /// Helper bots' runs under it that are still running.
+    pub helpers: Vec<i64>,
 }
 
 impl Db {
@@ -284,6 +349,7 @@ impl Db {
             st.query_map([crate::INCOGNITO_CHAT], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<Result<_, _>>()?
         };
         let mut notes = vec![];
+        let alive = self.setting(crate::live::ALIVE_AT)?.and_then(|v| v.parse().ok());
         for (run, bot, chat, conv, said, started) in cut {
             if self.is_guest_mode(conv) {
                 continue;
@@ -305,8 +371,9 @@ impl Db {
             let address = address.filter(|_| !part);
             // Masked like a reply (it goes straight to the outbox): what it quotes first, so a key isn't cut short of its shape.
             let asked = crate::redact::mask(self, &said).text;
-            let text = crate::redact::mask(self, &interrupted_note(&asked, &crate::receipts::changed(self, run)?, address.is_some() || part)).text;
-            notes.push((run, bot, chat, conv, said, started, text, address));
+            let at = cut_off_at(alive, started, now());
+            let text = crate::redact::mask(self, &interrupted_note(&asked, &crate::receipts::changed(self, run)?, address.is_some() || part, at, now())).text;
+            notes.push((run, bot, chat, conv, said, started, text, address, at));
         }
         let mut c = self.c();
         let tx = c.transaction()?;
@@ -317,7 +384,7 @@ impl Db {
                AND EXISTS(SELECT 1 FROM messages WHERE run_id=runs.id)",
             [],
         )?;
-        for (run, bot, chat, conv, said, started, text, address) in notes {
+        for (run, bot, chat, conv, said, started, text, address, at) in notes {
             // Saved already when it stopped, just before its reply: not twice.
             let last: Option<(String, String)> =
                 tx.query_row("SELECT role, content FROM messages WHERE bot_id=?1 AND chat_id=?2 ORDER BY id DESC LIMIT 1", [bot, conv], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
@@ -330,7 +397,7 @@ impl Db {
             if let Some((kind, ext)) = address {
                 tx.execute("INSERT INTO outbox(bot_id, chat_id, kind, ext, text, created_at) VALUES (?1,?2,?3,?4,?5,?6)", params![bot, chat, kind, ext, text, now()])?;
             }
-            tx.execute("UPDATE runs SET status='error', error='interrupted', ended_at=started_at WHERE id=?1", [run])?;
+            tx.execute("UPDATE runs SET status='error', error='interrupted', ended_at=?2 WHERE id=?1", [run, at])?;
         }
         tx.commit()?;
         Ok(())
@@ -347,8 +414,48 @@ impl Db {
     pub fn busy(&self) -> Result<Vec<(i64, i64, String)>> {
         let c = self.c();
         let mut st = c.prepare("SELECT bot_id, chat_id, trigger FROM runs WHERE status='running' AND started_at > ?1 ORDER BY id DESC")?;
-        let v = st.query_map([now() - 900], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        let v = st.query_map([now() - LONGEST], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
         Ok(v)
+    }
+
+    /// A bot's usual reply time in seconds: the middle one of its last 20 replies that ended by themselves (not a
+    /// helper's part, nor one stopped, cut off or failed). None with fewer than 5 to go by.
+    pub fn usual_secs(&self, bot: i64) -> Result<Option<i64>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT ended_at - started_at FROM runs WHERE bot_id=?1 AND trigger='message' AND parent_run IS NULL AND status='ok'
+               AND ended_at IS NOT NULL ORDER BY id DESC LIMIT 20",
+        )?;
+        let mut v: Vec<i64> = st.query_map([bot], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        if v.len() < 5 {
+            return Ok(None);
+        }
+        v.sort_unstable();
+        Ok(Some(v[v.len() / 2]))
+    }
+
+    /// Whether a reply is still at work, from what the run log has (`live::guard`): its tools and its helpers', which
+    /// may run in another process, and what waits for your OK. `run` None (incognito): only asks with no run noted.
+    pub fn run_life(&self, run: Option<i64>, bot: i64, chat: i64) -> Result<Life> {
+        let c = self.c();
+        let tree = "WITH RECURSIVE tree(id) AS (SELECT ?1 UNION SELECT r.id FROM runs r JOIN tree ON r.parent_run = tree.id)";
+        let run = run.unwrap_or(-1);
+        let last: Option<i64> = c.query_row(
+            &format!("{tree} SELECT max(t) FROM (SELECT max(ts) t FROM tool_calls WHERE run_id IN tree UNION ALL SELECT max(started_at) FROM runs WHERE id IN tree AND id != ?1)"),
+            [run],
+            |r| r.get(0),
+        )?;
+        let waiting = c.query_row(
+            &format!(
+                "{tree} SELECT EXISTS(SELECT 1 FROM approvals WHERE status='pending' AND parked_args IS NULL AND kind != 'signing' AND expires_at > ?4
+                   AND (run_id IN tree OR (run_id IS NULL AND bot_id=?2 AND chat_id=?3)))"
+            ),
+            params![run, bot, chat, now()],
+            |r| r.get(0),
+        )?;
+        let mut st = c.prepare(&format!("{tree} SELECT id FROM runs WHERE id IN tree AND id != ?1 AND status='running'"))?;
+        let helpers = st.query_map([run], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(Life { last, waiting, helpers })
     }
 
     /// What started a run: message, routine, rehearsal, delegated…
@@ -391,9 +498,15 @@ impl Db {
     }
 
     /// Close the runs a stopped reply left unfinished and deny their pending requests.
-    /// Approvals with no run noted (older tool processes) still go by chat.
-    pub fn run_stop_runs(&self, bot: i64, chat: i64, asked: &str, runs: &[i64]) -> Result<()> {
-        self.signal_add(bot, chat, "stopped", asked)?;
+    /// When you stop it, approvals with no run noted (older tool processes) still go by chat. `why`: Mimir cut it off
+    /// (its time limit, nothing happening), so it's logged as that, isn't a sign for the tidy-up that you stop such
+    /// replies, and turns down only what its own runs asked: a card in the chat from something else (a routine, a
+    /// sign-in) is yours to answer.
+    pub fn run_stop_runs(&self, bot: i64, chat: i64, asked: &str, runs: &[i64], why: Option<crate::live::Cut>) -> Result<()> {
+        let error = why.map_or_else(|| STOPPED_BY_YOU.to_string(), cut_error);
+        if why.is_none() {
+            self.signal_add(bot, chat, "stopped", asked)?;
+        }
         let mut conn = self.c();
         let c = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // A CLI's MCP subprocess can't record its helpers in the host's ReplyEnd. Follow their parent
@@ -415,10 +528,12 @@ impl Db {
         }
         let at = now();
         for r in stopped {
-            c.execute("UPDATE runs SET status='error', error='Stopped by you', ended_at=?2 WHERE id=?1 AND status='running'", params![r, at])?;
+            c.execute("UPDATE runs SET status='error', error=?3, ended_at=?2 WHERE id=?1 AND status='running'", params![r, at, error])?;
             c.execute("UPDATE approvals SET status='denied' WHERE run_id=?1 AND status='pending' AND parked_args IS NULL", [r])?;
         }
-        c.execute("UPDATE approvals SET status='denied' WHERE bot_id=?1 AND chat_id=?2 AND run_id IS NULL AND status='pending' AND parked_args IS NULL", [bot, chat])?;
+        if why.is_none() {
+            c.execute("UPDATE approvals SET status='denied' WHERE bot_id=?1 AND chat_id=?2 AND run_id IS NULL AND status='pending' AND parked_args IS NULL", [bot, chat])?;
+        }
         c.commit()?;
         Ok(())
     }
@@ -852,5 +967,93 @@ impl Db {
             })?
             .collect::<Result<_, _>>()?;
         Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::Cut;
+
+    fn db() -> Db {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("mimir-runs-{}-{n}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        Db::open(&p).unwrap()
+    }
+
+    #[test]
+    fn a_bots_usual_reply_time_is_the_middle_of_its_own_finished_replies() {
+        let d = db();
+        let took = |bot: i64, trigger: &str, secs: i64, status: &str| {
+            let r = d.run_start(bot, 0, trigger, None, "test").unwrap();
+            d.c().execute("UPDATE runs SET started_at=started_at-?2, ended_at=started_at, status=?3 WHERE id=?1", params![r, secs, status]).unwrap();
+            r
+        };
+        for s in [10, 20, 30, 40] {
+            took(1, "message", s, "ok");
+        }
+        assert_eq!(d.usual_secs(1).unwrap(), None, "four aren't enough to tell");
+        // None of these count: a stopped or failed reply, a routine, a helper's part, one still running.
+        took(1, "message", 900, "error");
+        took(1, "routine", 900, "ok");
+        let part = took(1, "message", 900, "ok");
+        d.c().execute("UPDATE runs SET parent_run=1 WHERE id=?1", [part]).unwrap();
+        d.run_start(1, 0, "message", None, "test").unwrap();
+        took(2, "message", 900, "ok");
+        assert_eq!(d.usual_secs(1).unwrap(), None);
+        took(1, "message", 50, "ok");
+        assert_eq!(d.usual_secs(1).unwrap(), Some(30));
+    }
+
+    #[test]
+    fn mimir_cutting_a_reply_off_says_why_and_isnt_taken_for_you_stopping_it() {
+        let d = db();
+        let since = now() - 1;
+        let (by_you, idle, limit) = (d.run_start(1, 5, "message", None, "test").unwrap(), d.run_start(1, 6, "message", None, "test").unwrap(), d.run_start(1, 7, "message", None, "test").unwrap());
+        let ask = d.approval_for_run(1, 6, "email_send", "Send it?", 600, "tool", None, Some(idle)).unwrap();
+        // Cards with no run noted: what you stop takes its chat's along; what Mimir stops leaves them for you.
+        let (yours, not_its) = (d.approval_create(1, 5, "email_send", "Send it?", 600, "tool", None).unwrap(), d.approval_create(1, 7, "browser_signin", "Sign in", 600, "signin", None).unwrap());
+        d.run_stop_runs(1, 5, "book padel", &[by_you], None).unwrap();
+        d.run_stop_runs(1, 6, "book padel", &[idle], Some(Cut::Idle(300))).unwrap();
+        d.run_stop_runs(1, 7, "book padel", &[limit], Some(Cut::Limit(1200))).unwrap();
+        let error = |id: i64| d.runs(None, 10).unwrap().into_iter().find(|r| r.id == id).unwrap().error;
+        assert_eq!(error(by_you).as_deref(), Some(STOPPED_BY_YOU));
+        assert_eq!(error(idle).as_deref(), Some("Stopped: nothing happened for 5 min"));
+        assert_eq!(error(limit).as_deref(), Some("Stopped at the time limit (20 min)"));
+        assert_eq!(d.approval_status(ask).unwrap(), "denied", "what it waited on is turned down as before");
+        assert_eq!((d.approval_status(yours).unwrap().as_str(), d.approval_status(not_its).unwrap().as_str()), ("denied", "pending"));
+        assert_eq!((minutes(119), minutes(120), minutes(179), minutes(45)), ("1 min".into(), "2 min".into(), "2 min".into(), "45 s".into()), "time gone by, rounded down");
+        assert_eq!(d.signals_since(5, since).unwrap(), [("stopped".to_string(), "book padel".to_string())]);
+        assert!(d.signals_since(6, since).unwrap().is_empty() && d.signals_since(7, since).unwrap().is_empty(), "no sign you stop such replies");
+        // What the chat says: what was written, why it stopped, what was done.
+        let done = d.run_start(1, 8, "message", None, "test").unwrap();
+        d.tool_call_log(Some(done), 8, "email_send", "Send an email to ana@example.com: \"Padel\"", "allow", true, "sent").unwrap();
+        let note = cut_note(&d, "Checking courts", Some(Cut::Idle(300)), Some(done));
+        assert!(note.starts_with("Checking courts\n\n_I stopped because nothing happened for 5 min._\n\nAlready done:\n• Sent an email"), "{note}");
+        assert_eq!(cut_note(&d, "", Some(Cut::Limit(40)), None), "_I stopped after 40 s, the time limit for a reply._");
+        assert_eq!(cut_note(&d, "Checking", None, Some(done)), "Checking\n\n_Stopped._", "the person knows what they stopped");
+    }
+
+    #[test]
+    fn a_restart_says_about_when_it_cut_a_reply_off() {
+        assert_eq!(cut_off_at(Some(150), 100, 200), 150);
+        assert_eq!(cut_off_at(Some(50), 100, 200), 100, "noted before this reply started: it stopped after it did");
+        assert_eq!(cut_off_at(Some(500), 100, 200), 200, "never later than now");
+        assert_eq!(cut_off_at(None, 100, 200), 100);
+        let d = db();
+        let t = now();
+        let run = d.run_start_message(1, 0, 0, "test", Some("book padel"), None).unwrap();
+        let helper = d.run_start(2, 0, "routine", None, "test").unwrap();
+        d.c().execute("UPDATE runs SET started_at=?1 WHERE id IN (?2, ?3)", params![t - 3600, run, helper]).unwrap();
+        d.set_setting(crate::live::ALIVE_AT, &(t - 1800).to_string()).unwrap();
+        d.close_interrupted().unwrap();
+        let ended: Vec<i64> = d.c().prepare("SELECT ended_at FROM runs ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(ended, [t - 1800, t - 1800], "ended when Mimir last noted it was alive, not at the restart");
+        let note = d.messages(0, 5).unwrap().pop().unwrap().content;
+        assert!(note.contains(&format!("I stopped at about {}", about(t - 1800, now()))), "{note}");
+        assert_eq!(about(t, t).len(), 5, "today: the time only");
+        assert_eq!(about(t - 3 * 86_400, t).len(), 16, "another day: with its date");
     }
 }

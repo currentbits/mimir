@@ -344,6 +344,20 @@ impl Slack {
         }))
     }
 
+    /// A long reply's notice, with its buttons: its ts, to edit.
+    pub(crate) async fn notice(&self, channel: &str, text: &str, rows: &[Row]) -> Result<Option<String>> {
+        let body = self.post(channel, notice_body(text, rows));
+        Ok(self.api("chat.postMessage", &self.bot_token, body).await?["ts"].as_str().map(String::from))
+    }
+
+    /// A notice's new text and buttons (none: they go).
+    pub(crate) async fn notice_edit(&self, channel: &str, ts: &str, text: &str, rows: &[Row]) -> Result<()> {
+        let mut body = notice_body(text, rows);
+        body["channel"] = json!(channel);
+        body["ts"] = json!(ts);
+        self.api("chat.update", &self.bot_token, body).await.map(drop)
+    }
+
     /// For `mimir doctor`: both tokens work. The bot's name and workspace.
     pub(crate) async fn check(&self) -> Result<String> {
         let auth = self.api("auth.test", &self.bot_token, json!({})).await.context("Slack rejected the bot token")?;
@@ -576,8 +590,11 @@ impl Slack {
         let who = Sender { id: p["user"]["id"].as_str().unwrap_or(""), dm: channel.starts_with('D') };
         let Some((id, d)) = parse_decision(data) else {
             match core.tap(me, channel, who, data).await {
+                // What put them up changes the message itself: what the tap did, to the person who tapped.
+                Ok(Some(did)) if did.leave => drop(self.api("chat.postEphemeral", &self.bot_token, json!({"channel": channel, "user": who.id, "text": crate::fmt::esc(&did.said)})).await?),
                 // The buttons give way to what the tap did; the message above them stays.
                 Ok(Some(did)) => {
+                    let did = did.said;
                     let mut blocks: Vec<Value> = p["message"]["blocks"].as_array().into_iter().flatten().filter(|b| b["type"] != "actions").cloned().collect();
                     blocks.push(json!({"type": "context", "elements": [{"type": "mrkdwn", "text": crate::fmt::esc(&did)}]}));
                     self.api("chat.update", &self.bot_token, json!({"channel": channel, "ts": p["message"]["ts"], "text": p["message"]["text"], "blocks": blocks})).await?;
@@ -600,6 +617,16 @@ impl Slack {
         self.api("chat.update", &self.bot_token, json!({"channel": channel, "ts": p["message"]["ts"], "text": text, "blocks": []})).await?;
         Ok(())
     }
+}
+
+/// A notice's text (escaped: a step's words can't ping the channel) with its buttons under it, as Slack blocks.
+fn notice_body(text: &str, rows: &[Row]) -> Value {
+    let mut blocks = vec![json!({"type": "section", "text": {"type": "plain_text", "text": text}})];
+    let buttons: Vec<Value> = rows.iter().flatten().map(|(label, data)| json!({"type": "button", "action_id": data.replace(':', "_"), "value": data, "text": {"type": "plain_text", "text": label}})).collect();
+    if !buttons.is_empty() {
+        blocks.push(json!({"type": "actions", "elements": buttons}));
+    }
+    json!({"text": crate::fmt::esc(text), "blocks": blocks})
 }
 
 /// What a stream's draft gained since `sent` (which becomes `text`), maybe nothing; none if it was rewritten instead.

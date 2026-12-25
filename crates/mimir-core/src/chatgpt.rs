@@ -495,7 +495,8 @@ pub async fn respond(ctx: &ToolCtx, model: Option<&str>, system: &str, history: 
     let functions: Vec<Value> =
         specs.iter().map(|(name, description, parameters)| json!({"type": "function", "name": name, "description": description, "parameters": parameters, "strict": false})).collect();
     let mut web = !specs.is_empty() && !NO_WEB_SEARCH.load(Ordering::Relaxed);
-    let http = reqwest::Client::builder().timeout(Duration::from_secs(600)).build()?;
+    // As long as the longest reply: the reply's deadline is what stops it (`live::in_time`).
+    let http = reqwest::Client::builder().timeout(crate::provider::REQUEST_TIMEOUT).build()?;
     let mut usage = Usage { model: Some(model.clone()), ..Default::default() };
     let rounds = if specs.iter().any(|s| s.0 == "computer_screenshot") { 40 } else { crate::provider::MAX_TOOL_ROUNDS };
     // Screenshots in the conversation, oldest first: only the latest two are kept.
@@ -514,7 +515,10 @@ pub async fn respond(ctx: &ToolCtx, model: Option<&str>, system: &str, history: 
         if !list.is_empty() {
             body["tools"] = json!(list);
         }
+        // Until its answer starts streaming, ChatGPT gives no signs it's at work.
+        crate::live::blind(true);
         let resp = http.post(format!("{}/responses", api_base())).bearer_auth(access_token().await?).json(&body).send().await?;
+        crate::live::blind(false);
         let status = resp.status();
         if !status.is_success() {
             let (code, msg) = error_of(&resp.json::<Value>().await.unwrap_or_default());
@@ -543,6 +547,8 @@ pub async fn respond(ctx: &ToolCtx, model: Option<&str>, system: &str, history: 
         let mut resp = resp;
         let mut bytes: Vec<u8> = vec![];
         while let Some(chunk) = resp.chunk().await? {
+            // Every event (reasoning, a search, text) says it's at work.
+            crate::live::stirred();
             bytes.extend_from_slice(&chunk);
             if bytes.len() > 32 * 1024 * 1024 {
                 bail!("ChatGPT sent a reply too big to read");
@@ -588,7 +594,9 @@ pub async fn respond(ctx: &ToolCtx, model: Option<&str>, system: &str, history: 
         for c in calls {
             let name = c["name"].as_str().unwrap_or("");
             let args: Value = serde_json::from_str(c["arguments"].as_str().unwrap_or("{}")).unwrap_or(json!({}));
+            crate::live::tool(true);
             let out = tools::call(ctx, name, &args).await.unwrap_or_else(|e| format!("error: {e}"));
+            crate::live::tool(false);
             let (shot, text) = crate::computer::tool_image(name, &out, &ctx.db.dir());
             input.push(json!({"type": "function_call_output", "call_id": c["call_id"], "output": text}));
             if let Some(data) = shot.and_then(|p| crate::computer::take_image(&p)) {

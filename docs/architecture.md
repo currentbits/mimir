@@ -224,8 +224,10 @@ Test hooks and opt-in tests:
   (Meta's check, pairing, buttons, a card, a forward, files both ways).
 - `scripts/fake-mail.py`: a fake IMAP (port 1143) and SMTP (port 1025) server, any login accepted, with a planted
   instruction in one message for outside-content tests. Point a bot's email at `127.0.0.1`.
-- `scripts/e2e-busy-chat.py <dir>`: a Telegram message to a busy bot gets an answer, not silence. Starts its own
-  `mock-telegram.py` and `fake-ai.py`; wants a `mimir` binary in `<dir>`.
+- `scripts/e2e-busy-chat.py <dir>`: a Telegram message to a busy bot gets an answer, not silence, and a long reply's
+  notice works (Stop and Wait as button presses, the time limit, the stop when nothing happens). Starts its own
+  `mock-telegram.py` and `fake-ai.py`; wants a debug `mimir` binary in `<dir>`: only a debug build reads the short
+  limits it sets (the `test:reply_limits` setting, which nothing in the app writes).
 - `scripts/learning-eval.py <mimir binary> [model] [--control] [--web]`: does learning work end to end? A simulated
   person with three hidden preferences talks to a real bot for three "days", correcting it; the tidy-up runs between
   days. Prints how many replies broke a preference each day (with learning it should drop to about zero by day 2).

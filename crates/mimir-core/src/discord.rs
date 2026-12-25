@@ -250,6 +250,19 @@ impl Discord {
         Ok(m["id"].as_str().map(|id| format!("{to}/{id}")))
     }
 
+    /// A long reply's notice, with its buttons: where it is, to edit.
+    pub(crate) async fn notice(&self, channel: &str, text: &str, rows: &[Row]) -> Result<Option<String>> {
+        let to = self.dest(channel);
+        let m = self.api(reqwest::Method::POST, &format!("/channels/{to}/messages"), Some(self.post(channel, notice_body(text, rows)))).await?;
+        Ok(m["id"].as_str().map(|id| format!("{to}/{id}")))
+    }
+
+    /// A notice's new text and buttons (none: they go).
+    pub(crate) async fn notice_edit(&self, channel: &str, posted: &str, text: &str, rows: &[Row]) -> Result<()> {
+        let (to, id) = self.at(channel, posted);
+        self.api(reqwest::Method::PATCH, &format!("/channels/{to}/messages/{id}"), Some(notice_body(text, rows))).await.map(drop)
+    }
+
     /// For `mimir doctor`: the token works. The bot's name.
     pub(crate) async fn check(&self) -> Result<String> {
         let me = self.api(reqwest::Method::GET, "/users/@me", None).await.context("Discord rejected the bot token")?;
@@ -505,7 +518,9 @@ impl Discord {
             },
             // The buttons give way to a small line saying what the tap did; the message above them stays.
             None => match core.tap(me, channel, from, data).await {
-                Ok(Some(did)) => json!({"type": 7, "data": {"content": format!("{}\n-# {}", d["message"]["content"].as_str().unwrap_or(""), crate::tools::truncate(&did, 90)), "components": []}}),
+                // What put them up changes the message itself: what the tap did, to the person who tapped.
+                Ok(Some(did)) if did.leave => private(did.said),
+                Ok(Some(did)) => json!({"type": 7, "data": {"content": format!("{}\n-# {}", d["message"]["content"].as_str().unwrap_or(""), crate::tools::truncate(&did.said, 90)), "components": []}}),
                 Ok(None) => return Ok(()),
                 Err(e) => private(e.to_string()),
             },
@@ -514,6 +529,12 @@ impl Discord {
         self.api(reqwest::Method::POST, &path, Some(body)).await?;
         Ok(())
     }
+}
+
+/// A notice's text with a row of grey buttons, mentioning nobody.
+fn notice_body(text: &str, rows: &[Row]) -> Value {
+    let row = |r: &Row| json!({"type": 1, "components": r.iter().map(|(l, d)| json!({"type": 2, "style": 2, "label": crate::tools::truncate(l, 80), "custom_id": d})).collect::<Vec<_>>()});
+    json!({"content": text, "components": rows.iter().take(5).map(row).collect::<Vec<_>>(), "allowed_mentions": {"parse": []}})
 }
 
 /// A REST path as an error may show it: an interaction's (or its webhook's) token is left out, since it can post as the
