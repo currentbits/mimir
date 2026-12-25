@@ -914,9 +914,10 @@ mod tests {
         }
         drop(here);
         assert!(!a.app_here(), "the app stopped saying so");
-        // One closed while the app was in front: none opened after it, wherever it lands in memory, is taken for it.
-        for _ in 0..20 {
-            let c = Db::open(Path::new(":memory:")).unwrap();
+        // One closed while the app was in front, and the next opened right where it was in memory: not taken for it.
+        let conns: Vec<Connection> = (0..20).map(|_| Connection::open_in_memory().unwrap()).collect();
+        for c in conns {
+            let c = Db(Arc::new(Mutex::new(c)), Default::default());
             assert!(!c.app_here());
             c.app_seen();
         }
