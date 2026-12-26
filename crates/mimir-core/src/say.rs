@@ -337,6 +337,8 @@ static NL: &[(&str, &str)] = &[
     ("Pick a number from 1 to {n}.", "Kies een nummer van 1 tot en met {n}."),
     ("Took back “{title}”.", "“{title}” teruggenomen."),
     ("“{title}” was already changed or forgotten.", "“{title}” was al aangepast of vergeten."),
+    ("high {v} ({at})", "hoogste {v} ({at})"),
+    ("low {v} ({at})", "laagste {v} ({at})"),
 ];
 
 #[cfg(test)]

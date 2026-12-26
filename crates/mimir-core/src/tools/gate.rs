@@ -28,9 +28,9 @@ pub(crate) fn is_read_only(db: &Db, tool: &str) -> bool {
 /// What a bot may do in a guest's chat: their own memory, routines, files and skills, the web, and calendar links.
 /// Nothing of yours (email, calendar, meetings, saved logins and the browser, tool servers, the computer), and no new
 /// bots in your app.
-pub(super) const GUEST_TOOLS: [&str; 27] = [
+pub(super) const GUEST_TOOLS: [&str; 28] = [
     "memory_store", "memory_search", "memory_forget", "chat_search", "routine_create", "routine_update", "routine_list", "routine_delete", "goal_set", "goal_update", "web_fetch", "web_search", "x_search",
-    "file_list", "file_read", "file_write", "file_delete", "skill_view", "skill_save", "calendar_add", "plan_propose", "ask_bot", "ask_choice", "send_file", "card_read", "card_write", "progress_set",
+    "file_list", "file_read", "file_write", "file_delete", "skill_view", "skill_save", "calendar_add", "plan_propose", "ask_bot", "ask_choice", "send_file", "card_read", "card_write", "progress_set", "chart",
 ];
 
 /// This bot may run commands: it has a working folder and the person switched commands on for it.
@@ -43,7 +43,7 @@ pub(super) fn usable(ctx: &ToolCtx, tool: &str) -> bool {
         && (GUEST_TOOLS.contains(&tool) || !ctx.db.chat_guest(ctx.chat_id))
         // Telegram guest mode (@bot in someone else's chat): like a guest's chat, as others see the reply. One reply, so
         // no buttons or files; no other bot, which wouldn't know where its answer goes.
-        && (!ctx.db.is_guest_mode(ctx.conv) || (GUEST_TOOLS.contains(&tool) && !["ask_choice", "send_file", "ask_bot"].contains(&tool)))
+        && (!ctx.db.is_guest_mode(ctx.conv) || (GUEST_TOOLS.contains(&tool) && !["ask_choice", "send_file", "ask_bot", "chart"].contains(&tool)))
         // The computer only where it's switched on and can run (a self-hosted Linux server); never incognito
         // (its browser keeps history and cookies), and like email only in a chat with you alone.
         && (!tool.starts_with("computer_") || (crate::computer::usable(&ctx.db) && !ctx.incognito() && ctx.db.chat_private(ctx.chat_id)))
@@ -54,6 +54,8 @@ pub(super) fn usable(ctx: &ToolCtx, tool: &str) -> bool {
         // A file goes with the reply to the person: not from a task handed over by another bot, nor incognito (it's kept
         // on disk to show in the chat).
         && (tool != "send_file" || (ctx.depth == 0 && !ctx.incognito()))
+        // A chart is kept with the reply until it's saved, and incognito keeps nothing.
+        && (tool != "chart" || !ctx.incognito())
         // Bots are made only in a conversation with the person (not by a bot working on another's task, nor incognito,
         // where nothing it makes may last).
         && (tool != "bot_create" || (ctx.depth == 0 && !ctx.incognito()))
@@ -85,9 +87,9 @@ pub(super) fn usable(ctx: &ToolCtx, tool: &str) -> bool {
 }
 
 /// Tools that only read; they never need approval, even after untrusted content.
-pub const READ_ONLY: [&str; 16] = [
+pub const READ_ONLY: [&str; 17] = [
     "memory_search", "chat_search", "meeting_search", "meeting_read", "calendar_list", "calendar_add", "email_search", "email_read", "file_list", "file_read",
-    "routine_list", "card_read", "skill_view", "web_fetch", "web_search", "x_search",
+    "chart", "routine_list", "card_read", "skill_view", "web_fetch", "web_search", "x_search",
 ];
 
 /// Not read-only, but a quiet check may still use them: each call waits for the person's OK in Needs you (a draft
@@ -757,6 +759,7 @@ pub(super) fn describe(ctx: &ToolCtx, name: &str, args: &Value) -> String {
         ),
         "routine_list" => "List routines".into(),
         "card_read" => "Read the pinned cards".into(),
+        "chart" => format!("Draw a chart: {}", truncate(args["title"].as_str().unwrap_or(""), 120)),
         "card_write" => format!("Update the card \"{}\"", args["title"].as_str().unwrap_or("")),
         "progress_set" => {
             let steps = args["steps"].as_array().map_or(0, Vec::len);
@@ -1175,6 +1178,7 @@ pub(crate) fn describe_tool(name: &str) -> String {
         "calendar_create" => "add calendar events",
         "calendar_list" => "look at your calendar",
         "card_write" => "update pinned cards",
+        "chart" => "draw charts",
         "chat_search" => "search earlier conversations",
         "computer_click" => "click on the computer",
         "computer_handoff" => "ask you to take over the computer",

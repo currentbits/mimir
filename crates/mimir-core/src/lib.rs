@@ -98,6 +98,7 @@ pub mod usage_stats;
 pub mod vault;
 pub mod watch;
 pub mod caldav;
+pub mod chart;
 pub mod comment;
 pub mod calendar;
 pub mod calendar_cloud;
@@ -1754,6 +1755,10 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
         } else {
             reply.text = format!("{body}\n\n_This matched \"{rule}\", but {} already came through today._", db::URGENT_PER_DAY);
         }
+    }
+    // Charts it drew go under its words, before the receipts: the app draws them, a chat app gets pictures (chart.rs).
+    if let Some(run) = ctx.run_id {
+        reply.text.push_str(&chart::blocks(&ctx.db, run));
     }
     // What the reply says, against what the run did: receipts, sources and notes under it (the asking bot checks a
     // handed-over task's reply as its own; a rehearsal did nothing by design).

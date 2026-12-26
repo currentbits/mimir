@@ -243,6 +243,19 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             }}),
         ),
         (
+            "chart",
+            // Short: the built-in tools are at their budget. The limits, gaps (null) and "no table too" come back in its
+            // errors and its result.
+            "A line (over time) or bar chart under your reply: spending, prices, habits.",
+            json!({"type":"object","properties":{
+                "title":{"type":"string"},
+                "kind":{"type":"string","enum":["line","bar"]},
+                "labels":{"type":"array","items":{"type":"string"}},
+                "series":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"values":{"type":"array","items":{"type":"number"}}}}},
+                "unit":{"type":"string"}
+            },"required":["title","kind","labels","series"]}),
+        ),
+        (
             "memory_forget",
             "Invalidate a memory by id (when the user asks to forget it or it is wrong and has no replacement).",
             json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}),

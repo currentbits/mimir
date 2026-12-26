@@ -1145,6 +1145,55 @@ mod tests {
         assert!(!planned(&[("browser__browser_navigate".into(), Some("playtomic.io".into()))], "browser__browser_navigate", Some("evil.example")), "another site isn't covered");
     }
 
+    fn chart_db(name: &str) -> (Db, Value) {
+        let p = std::env::temp_dir().join(format!("mimir-chart-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        (Db::open(&p).unwrap(), json!({"title": "Spending", "kind": "bar", "unit": "€", "labels": ["Jan", "Feb", "Mar"], "series": [{"values": [1, 2, 3]}]}))
+    }
+
+    #[tokio::test]
+    async fn a_quiet_check_may_draw_a_chart_without_an_ask_even_after_outside_content() {
+        let (db, spend) = chart_db("quiet");
+        let mut ctx = ToolCtx::new(db.clone(), 1, 0).with_run(Some(42));
+        (ctx.read_only, ctx.unattended) = (true, true);
+        ctx.taint();
+        assert!(usable(&ctx, "chart"), "a quiet check may draw one");
+        let r = call(&ctx, "chart", &spend).await.unwrap();
+        assert!(r.starts_with("It goes under your reply"), "{r}");
+        assert!(db.approvals_pending().unwrap().is_empty(), "it only reads: no ask");
+        assert!(crate::chart::blocks(&db, 42).starts_with("\n\n[[chart:bar:€]] Spending\n"));
+    }
+
+    #[tokio::test]
+    async fn a_chart_is_kept_beside_the_reply_only_until_its_run_ends() {
+        let (db, spend) = chart_db("kept");
+        let ctx = ToolCtx::new(db.clone(), 1, 0).with_run(Some(43));
+        call(&ctx, "chart", &spend).await.unwrap();
+        assert!(!crate::chart::blocks(&db, 43).is_empty());
+        db.run_finish(43, Err("done")).unwrap();
+        assert_eq!(crate::chart::blocks(&db, 43), "", "nothing kept beside the reply once its run is over");
+    }
+
+    #[tokio::test]
+    async fn incognito_draws_no_chart_so_nothing_is_kept() {
+        // A chart is kept until its reply is saved, and incognito keeps nothing.
+        let (db, spend) = chart_db("incognito");
+        let incognito = ToolCtx::new(db.clone(), 1, crate::INCOGNITO_CHAT);
+        assert!(!usable(&incognito, "chart"));
+        assert!(call(&incognito, "chart", &spend).await.is_err());
+    }
+
+    #[test]
+    fn telegram_guest_mode_draws_no_chart() {
+        // One reply, posted in someone else's chat: no pictures after it.
+        let (db, _) = chart_db("guest");
+        let mut guest = ToolCtx::new(db.clone(), 1, 0);
+        guest.conv = db.guest_mode_conv(0).unwrap();
+        assert!(!usable(&guest, "chart"));
+        guest.conv = 0;
+        assert!(usable(&guest, "chart"), "your own chat may");
+    }
+
     #[tokio::test]
     async fn a_quiet_check_may_draft_an_email_but_it_waits_in_needs_you() {
         let p = std::env::temp_dir().join(format!("mimir-quiet-draft-{}.db", std::process::id()));
