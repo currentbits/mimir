@@ -584,8 +584,15 @@ enum TapFor {
     Choice { question: String, options: Vec<String> },
     /// A one-off's result (a reminder): Done, Snooze 1h, Tomorrow.
     Remind { prompt: String, due: i64, tainted: bool },
-    /// A routine's result: 👍, 👎, Less like this, Pause, For tomorrow…
-    Routine { id: i64, prompt: String, said: String, outside: bool },
+    /// A routine's result: 👍, 👎, Less like this, Pause, For tomorrow… `run`: the run it came from (any tap reads it).
+    Routine {
+        id: i64,
+        prompt: String,
+        said: String,
+        outside: bool,
+        #[serde(default)]
+        run: Option<i64>,
+    },
     /// A message that hit the plan's usage limit: Answer at <reset>, and Answer now with <fallback account> if set.
     Later { asked: String, reset: i64, tainted: bool, with: Option<String> },
     /// A long reply's notice: Stop, and Wait while it can still buy time. For exactly this run, never a newer reply in
@@ -1067,6 +1074,15 @@ impl Core {
     /// to reply under.)
     pub(crate) fn is_owner(&self, chan: &Chan, ext: &str, from: &str) -> bool {
         self.db.chat_lookup(chan.kind(), ext).ok().flatten().is_some_and(|chat| self.db.chat_owner(chat).is_ok_and(|o| !o.is_empty() && o == from))
+    }
+
+    /// A reaction added in a paired chat. From the person who paired it, it's a sign they were there: what came in the
+    /// last day counts as read (db/unread.rs). It isn't a message: nothing goes to the bot.
+    pub(crate) fn reacted(&self, chan: &Chan, ext: &str, from: &str) -> Result<()> {
+        if let Some(chat) = self.db.chat_lookup(chan.kind(), ext)?.filter(|_| self.is_owner(chan, ext, from)) {
+            self.db.runs_seen(chat, crate::db::now())?;
+        }
+        Ok(())
     }
 
     /// Whether each topic in a private Telegram chat is its own conversation (opt-in: the Bot API for it still shifts).
@@ -1740,7 +1756,7 @@ impl Core {
     }
 
     /// The buttons under a routine's result: a one-off's are a reminder's.
-    fn result_rows(&self, r: &crate::db::Routine, said: &str) -> Vec<Row> {
+    fn result_rows(&self, r: &crate::db::Routine, said: &str, run: Option<i64>) -> Vec<Row> {
         let what = if r.once {
             TapFor::Remind { prompt: r.prompt.clone(), due: r.next_fire, tainted: r.tainted }
         } else {
@@ -1748,7 +1764,7 @@ impl Core {
             let outside = self.db.recent_outside(self.bot, r.chat_id, 1).unwrap_or(true);
             // Without the "anything here you didn't need?" line a new routine's first results end with.
             let said = said.split("\n\n_Anything here you didn't need").next().unwrap_or(said);
-            TapFor::Routine { id: r.id, prompt: crate::tools::truncate(&r.prompt, 140), said: crate::tools::truncate(said.trim(), 240), outside }
+            TapFor::Routine { id: r.id, prompt: crate::tools::truncate(&r.prompt, 140), said: crate::tools::truncate(said.trim(), 240), outside, run }
         };
         tap_rows(&self.db, self.bot, r.chat_id, what)
     }
@@ -1768,6 +1784,11 @@ impl Core {
         let tap = if ours { self.db.setting_take(&key)?.and_then(|v| serde_json::from_str::<Tap>(&v).ok()) } else { None };
         let Some(tap) = tap else { return Ok(Some(tr("Already done.").into())) };
         let now = crate::db::now();
+        // A tap is a sign the person was in this chat (db/unread.rs), and one under a routine's result reads it.
+        self.db.runs_seen(chat, now)?;
+        if let TapFor::Routine { run: Some(run), .. } = &tap.what {
+            self.db.run_read(chat, *run, now)?;
+        }
         // A week on, the question (or the reminder, the fallback) is stale: ask again rather than act on it.
         if now - tap.at > 7 * 86_400 {
             return Ok(Some(tr("These buttons have expired. Ask me again if you still need it.").into()));
@@ -1824,7 +1845,7 @@ impl Core {
                 self.clone().answer(chan.clone(), ext.to_string(), chat, conv, asked, vec![], None, person, Arc::new(provider), None);
                 trf("Answering with {account}…", &[("account", &with.unwrap_or_else(|| account_label(&kind, &model)))])
             }
-            TapFor::Routine { id, prompt, said, outside } => {
+            TapFor::Routine { id, prompt, said, outside, .. } => {
                 // Feedback is evidence for the tidy-up, which proposes changes for the person to accept; nothing is edited here.
                 let feedback = |kind: &str, reply: &str| {
                     let outside = if outside { " [outside content: not the person's words]" } else { "" };
@@ -2379,11 +2400,15 @@ impl Core {
         };
         if let Some(run) = run {
             self.db.run_delivered(run, &fell_back.map_or(how.clone(), |f| format!("{how} · {f}")))?;
+            // A result sent where Mimir can tell whether it's read waits for a sign (db/unread.rs); a failure doesn't.
+            if worked && send.as_ref().map_or(how == "in the app", |(c, _)| crate::db::READ_KNOWN.contains(&c.kind())) {
+                self.db.run_await_read(run)?;
+            }
         }
         if let Some((c, ext)) = send {
             // A result gets one-tap feedback (a reminder, Done or Snooze); a failure doesn't.
             let (said, files) = crate::files::split_sent(&text);
-            let rows = if worked { self.result_rows(&r, &said) } else { vec![] };
+            let rows = if worked { self.result_rows(&r, &said, run) } else { vec![] };
             self.say(c, ext, r.chat_id, None, &said, &rows, &files, run).await;
         }
         Ok(())
@@ -4334,7 +4359,7 @@ pub(crate) mod tests {
         // A reminder: Snooze makes it again in an hour; the message's other buttons are then used up.
         let now = crate::db::now();
         let once = db.routine_once(1, chat, now + 60, "call mum", false).unwrap();
-        let rows = core.result_rows(&once, "Call mum!");
+        let rows = core.result_rows(&once, "Call mum!", None);
         assert_eq!(labels(&rows), ["Done|Snooze 1h|Tomorrow"]);
         assert!(core.tap(&chan, "C1", me, &rows[0][1].1).await.unwrap().unwrap().said.contains("again today"));
         let again: Vec<_> = db.routines(chat).unwrap().into_iter().filter(|r| r.once && r.id != once.id).collect();
@@ -4343,32 +4368,46 @@ pub(crate) mod tests {
         assert_eq!(next_day(now - 600, now), now - 600 + 86400, "Tomorrow: the same time tomorrow");
 
         // Someone else in the channel can't press them (and doesn't use them up); not a tap button at all: None.
-        let rows = core.result_rows(&once, "Call mum!");
+        let rows = core.result_rows(&once, "Call mum!", None);
         assert!(core.tap(&chan, "C1", Sender { id: "U2", dm: false }, &rows[0][0].1).await.is_err());
         assert_eq!(core.tap(&chan, "C1", me, &rows[0][0].1).await.unwrap().map(|t| t.said).as_deref(), Some("✅ Done"));
         assert!(core.tap(&chan, "C1", me, "ap:1:y").await.unwrap().is_none());
 
         // A routine's result: 👎 is a correction for the tidy-up to learn from (nothing is changed); Pause pauses it.
         let r = db.routine_create(1, chat, "0 8 * * *", "brief me", false).unwrap();
-        let rows = core.result_rows(&r, "Three headlines.");
+        let rows = core.result_rows(&r, "Three headlines.", None);
         assert_eq!(labels(&rows), ["👍|👎|Less like this", "Pause|For tomorrow…"]);
         core.tap(&chan, "C1", me, &rows[0][1].1).await.unwrap();
         let signals = db.signals_since(chat, 0).unwrap();
         assert!(signals.iter().any(|(k, d)| k == "correction" && d.contains(&format!("#{}", r.id)) && d.contains("Three headlines.") && d.contains("👎")), "{signals:?}");
         assert_eq!(db.routines(chat).unwrap().iter().find(|x| x.id == r.id).unwrap().prompt, "brief me");
-        let rows = core.result_rows(&r, "Three headlines.");
+        let rows = core.result_rows(&r, "Three headlines.", None);
         core.tap(&chan, "C1", me, &rows[1][0].1).await.unwrap();
         assert!(db.routines(chat).unwrap().iter().find(|x| x.id == r.id).unwrap().paused);
+
+        // A tap under a result reads it, days later too; and it's a sign the person was in the chat, which reads what
+        // came there in the last day. Someone else's tap reads nothing (#301).
+        let old = db.run_start(1, chat, "routine", Some(r.id), "x").unwrap();
+        db.c().execute("UPDATE runs SET started_at = ?2, ended_at = ?2 WHERE id = ?1", rusqlite::params![old, now - 3 * 86_400]).unwrap();
+        let fresh = db.run_start(1, chat, "routine", Some(r.id), "x").unwrap();
+        db.run_await_read(old).unwrap();
+        db.run_await_read(fresh).unwrap();
+        let read = |id: i64| db.c().query_row("SELECT read_at FROM runs WHERE id=?1", [id], |x| x.get::<_, i64>(0)).unwrap();
+        let rows = core.result_rows(&r, "x", Some(old));
+        assert!(core.tap(&chan, "C1", Sender { id: "U2", dm: false }, &rows[0][0].1).await.is_err());
+        assert!(read(old) == 0 && read(fresh) == 0, "not by someone else");
+        core.tap(&chan, "C1", me, &rows[0][0].1).await.unwrap();
+        assert!(read(old) > 0 && read(fresh) > 0);
 
         // Another chat's buttons don't work here.
         let other = db.pair_external("discord", "C2", "#c2").unwrap();
         db.chat_set_owner(other, "U1").unwrap();
-        let rows = core.result_rows(&r, "x");
+        let rows = core.result_rows(&r, "x", None);
         assert_eq!(core.tap(&chan, "C2", me, &rows[0][0].1).await.unwrap().map(|t| t.said).as_deref(), Some("Already done."));
         assert_eq!(core.tap(&chan, "C1", me, &rows[0][0].1).await.unwrap().map(|t| t.said).as_deref(), Some("👍 Noted."), "still there for its own chat");
 
         // A week-old message's buttons have expired: they don't act on a stale question.
-        let rows = core.result_rows(&r, "x");
+        let rows = core.result_rows(&r, "x", None);
         let key = format!("tap:{}", rows[0][0].1.split(':').nth(1).unwrap());
         let mut old: serde_json::Value = serde_json::from_str(&db.setting(&key).unwrap().unwrap()).unwrap();
         old["at"] = json!(now - 8 * 86_400);
@@ -4383,7 +4422,7 @@ pub(crate) mod tests {
         db.chat_set_family(chat, true).unwrap();
         let fam = Sender { id: "U2", dm: false };
         assert_eq!(core.sender_ok(chat, fam).unwrap(), Some(true), "a family member may talk here");
-        let rows = core.result_rows(&once, "Call mum!");
+        let rows = core.result_rows(&once, "Call mum!", None);
         assert!(core.tap(&chan, "C1", fam, &rows[0][0].1).await.is_err());
         assert_eq!(core.tap(&chan, "C1", me, &rows[0][0].1).await.unwrap().map(|t| t.said).as_deref(), Some("✅ Done"), "not used up");
     }

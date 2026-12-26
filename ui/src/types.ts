@@ -78,7 +78,12 @@ export type Goal = { id: number; bot_id: number; chat_id: number; text: string; 
 export type RuleHint = { tool: string; site: string | null; times: number; bot_id: number }
 export type Inbox = { approvals: Approval[]; missed: Approval[]; failed: Run[]; holds?: Hold[]; goals?: Goal[]; suggestions: { chat_id: number; count: number }[]; unconfirmed?: { chat_id: number; count: number }[]; rule_hints?: RuleHint[]; mail?: HandedOver[]; server_update?: { current: string; latest: string; how: string } | null; damage?: string | null
   /** Routines paused since then because you were away; your next message (or Resume) starts them again. */
-  away?: number | null }
+  away?: number | null
+  /** Routines whose results nobody opens: keep, pause or move to the digest? */
+  unread?: UnreadRoutine[] }
+
+/** A routine nobody reads: its last `unread` results weren't opened. `digest`: Move to digest is offered. */
+export type UnreadRoutine = { routine_id: number; bot_id: number; chat_id: number; prompt: string; unread: number; digest: boolean }
 
 /** A reply to a bot's email it handed to you instead of answering: who, what, and the bot's one line. */
 export type HandedOver = { id: number; bot_id: number; chat_id: number; account: string; from: string; subject: string; summary: string; at: number }

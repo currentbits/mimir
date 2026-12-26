@@ -8,6 +8,7 @@ import { runTitle } from './activity'
 import { closeGoal } from './cards'
 import { goalTask, ownChat, SaveTask, titleOf } from './capture'
 import { toolLabel } from './settings'
+import { UnreadRoutines } from './routine-advice'
 import { Bots, INCOGNITO } from '../shared'
 import { LoadingRows, StateLabel, type Tone } from '../foundation'
 import './inbox.css'
@@ -510,7 +511,7 @@ export function inboxCounts(i: Inbox | null, troubled: number): Record<TierId, n
   return {
     decide: i.approvals.length + (i.goals ?? []).length + (i.mail ?? []).length,
     problems: Number(!!i.damage) + troubled + i.failed.length + holdGroups(i.holds ?? []).length + Number(!!i.away) + i.missed.length,
-    later: (i.rule_hints ?? []).length + i.suggestions.reduce((n, s) => n + s.count, 0)
+    later: (i.rule_hints ?? []).length + (i.unread ?? []).length + i.suggestions.reduce((n, s) => n + s.count, 0)
       + (i.unconfirmed ?? []).reduce((n, s) => n + s.count, 0) + Number(!!i.server_update),
   }
 }
@@ -655,7 +656,7 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
   const approvals = [...data.approvals].sort((a, b) => Number(!!a.parked) - Number(!!b.parked) || a.expires_at - b.expires_at)
   const live = approvals.filter(a => !a.parked).length
   const goals = data.goals ?? [], mail = data.mail ?? [], holds = holdGroups(data.holds ?? [])
-  const hints = data.rule_hints ?? [], unconfirmed = data.unconfirmed ?? []
+  const hints = data.rule_hints ?? [], unconfirmed = data.unconfirmed ?? [], unread = data.unread ?? []
   const SUMMARY: { id: TierId; tone: Tone; words: (n: number) => string }[] = [
     { id: 'decide', tone: 'waiting', words: n => plural(n, 'decision', 'decisions') },
     { id: 'problems', tone: 'blocked', words: n => plural(n, 'problem', 'problems') },
@@ -899,6 +900,10 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
               <button className="btn btn-sm" aria-label={`Review suggested memory changes for ${where(s.chat_id)}`} onClick={() => openChat(s.chat_id, 'memory')}>Review</button>
             </Row>
           ))}</div>
+        </>}
+        {unread.length > 0 && <>
+          <Sub title="Routines nobody reads" count={unread.length} of={['routine', 'routines']} />
+          <UnreadRoutines list={unread} where={where} reload={reload} />
         </>}
         {hints.length > 0 && <>
           <Sub title="Ask less?" />

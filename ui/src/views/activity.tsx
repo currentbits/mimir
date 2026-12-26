@@ -8,6 +8,7 @@ import { when, useLoad, Bots, RUN_DOT } from '../shared'
 import type { Run, Routine } from '../types'
 import { explainRun, RunExplanation, type ToolCall } from './run-explanation'
 import { failure } from './inbox'
+import { markRead } from './routine-advice'
 
 type Totals = { runs: number; errors: number; tokens_in: number; tokens_out: number; cost_usd: number }
 
@@ -92,7 +93,7 @@ export function ActivityView({ chatId, initialRun }: { chatId: number; initialRu
             const out = runOutcome(r)
             return (
               <div key={r.id} className="run">
-                <button ref={r.id === initialRun ? target : undefined} data-run={r.id} className="runrow" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
+                <button ref={r.id === initialRun ? target : undefined} data-run={r.id} className="runrow" onClick={() => { if (open !== r.id && r.trigger === 'routine') markRead(chatId, r.id); setOpen(open === r.id ? null : r.id) }} aria-expanded={open === r.id}>
                   <span className={'dot ' + RUN_DOT[r.status]} />
                   <span className="run-t">
                     <b>{title}</b>

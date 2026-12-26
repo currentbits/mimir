@@ -194,6 +194,13 @@ pub(crate) fn messages_of(value: &Value) -> Vec<Incoming> {
     out
 }
 
+/// Who added a reaction in a direct chat (an empty emoji takes one away). Only a sign they were there (db/unread.rs),
+/// never a message to the bot.
+pub(crate) fn reactions_of(value: &Value) -> Vec<String> {
+    let added = |m: &Value| m["type"] == "reaction" && m["group_id"].is_null() && m["reaction"]["emoji"].as_str().is_some_and(|e| !e.is_empty());
+    value["messages"].as_array().into_iter().flatten().filter(|m| added(m)).filter_map(|m| m["from"].as_str().map(String::from)).collect()
+}
+
 /// Up to three choices of at most 20 characters, on a message of at most 1024: WhatsApp's reply buttons.
 fn buttons(text: &str, rows: &[Row]) -> Option<Value> {
     let all: Vec<&(String, String)> = rows.iter().flatten().collect();
@@ -270,6 +277,17 @@ impl WhatsApp {
         let run = s["id"].as_str().and_then(|id| self.results.lock().unwrap().iter().find(|(m, _)| m == id).map(|(_, run)| *run));
         if let (Some(run), Some((db, _))) = (run, &self.store)
             && let Err(e) = db.run_redelivered(run, &format!("{} to whatsapp: {why}", crate::db::NOT_SENT))
+        {
+            eprintln!("whatsapp: run #{run}: {e:#}");
+        }
+    }
+
+    /// Meta's word that the person read a message (where their read receipts are on): if it was a routine's result,
+    /// it's read (db/unread.rs). Only in the chat it went to.
+    fn read(&self, s: &Value) {
+        let run = s["id"].as_str().and_then(|id| self.results.lock().unwrap().iter().find(|(m, _)| m == id).map(|(_, run)| *run));
+        if let (Some(run), Some((db, _)), Some(to)) = (run, &self.store, s["recipient_id"].as_str())
+            && let Err(e) = db.chat_lookup("whatsapp", to).and_then(|chat| chat.map_or(Ok(false), |chat| db.run_read(chat, run, crate::db::now())))
         {
             eprintln!("whatsapp: run #{run}: {e:#}");
         }
@@ -414,8 +432,17 @@ impl WhatsApp {
         let _hooked = Hook::new(&self.id, &self.secret, tx);
         slot.connected(handle);
         while let Some(v) = rx.recv().await {
-            for s in v["statuses"].as_array().into_iter().flatten().filter(|s| s["status"] == "failed") {
-                self.failed(s);
+            for s in v["statuses"].as_array().into_iter().flatten() {
+                match s["status"].as_str() {
+                    Some("failed") => self.failed(s),
+                    Some("read") => self.read(s),
+                    _ => {}
+                }
+            }
+            for from in reactions_of(&v) {
+                if let Err(e) = core.reacted(me, &from, &from) {
+                    eprintln!("whatsapp reaction: {e:#}");
+                }
             }
             for m in messages_of(&v) {
                 if let Err(e) = self.on_message(me, &core, m).await {
@@ -609,6 +636,11 @@ mod tests {
         assert!(m[4].forwarded && !m[0].forwarded);
         assert_eq!(m[5].quoted.as_deref(), Some("card-1"));
         assert!(messages_of(&json!({"statuses": [{"status": "read"}]})).is_empty());
+        // A reaction is only a sign the person was there; an empty one takes it away; a group's isn't theirs.
+        let r = |emoji: &str, group: bool| json!({"messages": [{"from": "3161", "id": "r1", "type": "reaction", "reaction": {"message_id": "m1", "emoji": emoji}, "group_id": if group { json!("g1") } else { json!(null) }}]});
+        assert_eq!(reactions_of(&r("👍", false)), ["3161"]);
+        assert!(reactions_of(&r("", false)).is_empty() && reactions_of(&r("👍", true)).is_empty());
+        assert_eq!(reactions_of(&v), ["3161"], "w7");
     }
 
     #[test]

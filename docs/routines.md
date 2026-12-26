@@ -200,8 +200,21 @@ checks apply throughout. Rehearsing leaves the queue, schedule and watch history
 
 Each routine in the Routines tab shows its last runs as dots (green ran, red failed, hollow missed; hover one for
 when and how many tokens) and its last 30 days: how many runs, about how many tokens each, the API-equivalent cost
-where the AI reports it, and how many failed or were missed. A routine that quietly uses a lot, or keeps failing,
-shows on the routine itself.
+where the AI reports it, and how many failed or were missed, and **Read 2 of the last 10**: how many of its results
+you opened. A routine that quietly uses a lot, keeps failing or goes unread shows on the routine itself.
+
+**Routines nobody reads.** A result counts as read when it was on your screen in Mimir (in a window that's in front,
+not merely loaded), when you opened its Activity entry or its notification, or, in Telegram, Discord, WhatsApp and
+Signal, when you reacted in that chat, tapped a button under it, or wrote there within a day of it (WhatsApp's read
+receipts count too, if yours are on). Slack and iMessage can't tell Mimir (Slack's reactions would need another
+permission), so results there are never counted as unread, and neither are those that went to the digest, the log or
+a card, quiet checks that found nothing, failures, missed runs and rehearsals. Results from before this update count
+as unknown. When a repeating routine of your own chats has had nothing opened for 30 days, with at least five results sent
+while you were around (you wrote to a bot or opened something within a day after), **Needs you** asks once:
+"None of its last 12 results were opened", with **Keep** (asked again no sooner than in 60 days), **Pause**, and
+**Move to digest** (not for a briefing before calendar events). At most three at a time, never while you're away, and
+not for goals' follow-ups or one-offs. Nothing changes by itself, and the question goes as soon as you open one of its
+results. Whether you read something never reaches a bot or an AI.
 
 A routine **missed** its time when it ran more than 15 minutes late: Mimir wasn't running then (the app was closed),
 the computer was asleep, or a long run before it held it up. It still runs once as soon as it can (not once for every
@@ -380,7 +393,7 @@ itself, with no AI turn:
 - **A routine**: **👍**, **👎**, **Less like this**, **Pause** (pauses the routine), **For tomorrow…** (asks what to
   change; your reply goes to the bot like any other reply).
 
-👍, 👎 and Less like this never edit the routine. They are evidence for the memory tidy-up, which proposes changes for
+Any tap, or a reaction, also marks the result read (above). 👍, 👎 and Less like this never edit the routine. They are evidence for the memory tidy-up, which proposes changes for
 you to accept, the same as when you correct a reply ([Memory](memory.md)). Each message's buttons work once, and in a
 group only the person who paired the chat can press them. Results that go into the digest, and failures, have no
 buttons.

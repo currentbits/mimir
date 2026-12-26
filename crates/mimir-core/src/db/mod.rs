@@ -32,6 +32,7 @@ mod settings;
 mod skills;
 mod suggestions;
 mod today;
+mod unread;
 pub(crate) use today::MY_CHATS;
 mod tasks;
 mod projects;
@@ -54,6 +55,7 @@ pub use runs::*;
 pub use skills::*;
 pub use suggestions::*;
 pub use tasks::*;
+pub use unread::*;
 pub use projects::*;
 
 pub const TYPES: [&str; 3] = ["convention", "knowledge", "task"];
@@ -71,7 +73,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 24;
+pub(crate) const VERSION: i64 = 25;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -280,6 +282,9 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 24 {
         cards::migrate_library(c)?;
+    }
+    if v < 25 {
+        unread::migrate_read(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {

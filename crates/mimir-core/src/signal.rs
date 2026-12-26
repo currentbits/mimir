@@ -106,6 +106,16 @@ pub(crate) fn message_of(env: &Value, me: &str) -> Option<Incoming> {
     Some(Incoming { from: from.into(), name, text, said, quoted, files, sent: env["timestamp"].as_i64().map(|t| t / 1000) })
 }
 
+/// Who added a reaction in a direct chat (not one taken away, not a group's or the bot's own). Only a sign they were
+/// there (db/unread.rs), never a message to the bot.
+pub(crate) fn reaction_of(env: &Value, me: &str) -> Option<String> {
+    let d = &env["dataMessage"];
+    if !d["reaction"].is_object() || d["reaction"]["isRemove"] == true || d["groupInfo"].is_object() || d["groupV2"].is_object() || env["sourceNumber"] == me || env["source"] == me {
+        return None;
+    }
+    env["sourceUuid"].as_str().or(env["sourceNumber"].as_str()).or(env["source"].as_str()).filter(|s| !s.is_empty()).map(String::from)
+}
+
 /// Buttons as a numbered list under the text (a card's say how to answer it later); returns each number's button data.
 pub(crate) fn numbered(text: &mut String, rows: &[Row], card: bool) -> Vec<String> {
     let all: Vec<&(String, String)> = rows.iter().flatten().collect();
@@ -332,7 +342,12 @@ impl Signal {
     }
 
     async fn on_message(&self, me: &Chan, core: &Arc<Core>, env: &Value) -> Result<()> {
-        let Some(m) = message_of(env, &self.number) else { return Ok(()) };
+        let Some(m) = message_of(env, &self.number) else {
+            return match reaction_of(env, &self.number) {
+                Some(from) => core.reacted(me, &from, &from),
+                None => Ok(()),
+            };
+        };
         let (chat, from) = (m.from.as_str(), Sender { id: &m.from, dm: true });
         if m.files.is_empty()
             && let Some(data) = self.picks.picked(chat, &m.said, m.quoted.as_deref())
@@ -421,6 +436,13 @@ mod tests {
         assert!(message_of(&json!({"sourceNumber": "+3161", "typingMessage": {"action": "STARTED"}}), ME).is_none());
         assert!(message_of(&json!({"sourceNumber": "+3161", "receiptMessage": {"isRead": true}}), ME).is_none());
         assert!(message_of(&env(json!({"message": null})), ME).is_none(), "a reaction, a deletion: nothing to answer");
+        // A reaction is only a sign Ana was there; taking one away, a group's or the bot's own isn't.
+        let reaction = |r: Value| env(json!({"message": null, "reaction": r}));
+        assert_eq!(reaction_of(&reaction(json!({"emoji": "👍", "targetSentTimestamp": 1})), ME).as_deref(), Some("u-1"));
+        assert!(reaction_of(&reaction(json!({"emoji": "👍", "isRemove": true})), ME).is_none());
+        assert!(reaction_of(&env(json!({"reaction": {"emoji": "👍"}, "groupInfo": {"groupId": "g"}})), ME).is_none());
+        assert!(reaction_of(&json!({"sourceNumber": ME, "dataMessage": {"reaction": {"emoji": "👍"}}}), ME).is_none());
+        assert!(reaction_of(&env(json!({"message": "hi"})), ME).is_none());
         let own = json!({"sourceNumber": ME, "source": ME, "dataMessage": {"message": "echo"}});
         assert!(message_of(&own, ME).is_none(), "the bot's own");
         let old = json!({"source": "+3161", "dataMessage": {"message": "hey"}});

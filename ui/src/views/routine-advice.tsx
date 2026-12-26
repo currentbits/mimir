@@ -1,11 +1,52 @@
-import { useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useState, type RefObject } from 'react'
+import { invoke } from '../api'
 import { fullTime, schedule, tok } from '../format'
-import { Icon } from '../ui'
-import type { Delivery, Routine, Run } from '../types'
+import { Avatar, Icon, tell } from '../ui'
+import { Bots } from '../shared'
+import type { Delivery, Routine, Run, UnreadRoutine } from '../types'
 import './routine-advice.css'
 
-/** A routine's last 30 days and its last runs, newest first (as `routine_stats` gives it). */
-export type RoutineStats = { id: number; runs: number; tokens: number; cost_usd: number | null; failed: number; missed: number; unchanged?: number; ignored?: string[]; last: { status: Run['status']; at: number; tokens: number }[] }
+/** A routine's last 30 days and its last runs, newest first (as `routine_stats` gives it). `read`: of its last results
+ *  whose reading Mimir can tell, how many were opened ([read, of]; null when unknown). `unread`: Needs you is asking
+ *  whether to keep it, because nobody reads it. */
+export type RoutineStats = { id: number; runs: number; tokens: number; cost_usd: number | null; failed: number; missed: number; unchanged?: number; ignored?: string[]; last: { status: Run['status']; at: number; tokens: number }[]; read?: [number, number] | null; unread?: boolean }
+
+/** Routine results already said to be opened, this visit. */
+const opened = new Set<number>()
+
+/** You opened a routine's result (it was on screen, or you opened its Activity entry): said once. It stays on this
+ *  computer, for "Read 2 of the last 10" and for asking about routines nobody reads; nothing goes to the bot. */
+export function markRead(chatId: number, runId: number) {
+  if (opened.has(runId)) return
+  opened.add(runId)
+  invoke('run_read', { chatId, runId }).catch(() => opened.delete(runId))
+}
+
+/**
+ * Routine results ([data-read-run] under `root`) count as opened once most of one is in view while this window is in
+ * front and focused: loaded in a background tab, or scrolled past while you're elsewhere, isn't reading. `again`
+ * changes when new messages may have appeared.
+ */
+export function useReadMarks(chatId: number, root: RefObject<HTMLElement | null>, again: unknown) {
+  const [seen] = useState(() => new Set<HTMLElement>())
+  useEffect(() => {
+    const box = root.current
+    if (!box || typeof IntersectionObserver === 'undefined') return
+    const here = () => document.visibilityState === 'visible' && document.hasFocus()
+    const mark = (el: HTMLElement) => { const run = Number(el.dataset.readRun); if (run) markRead(chatId, run) }
+    const io = new IntersectionObserver(entries => {
+      for (const e of entries) {
+        const el = e.target as HTMLElement
+        if (e.isIntersecting) { seen.add(el); if (here()) mark(el) } else seen.delete(el)
+      }
+    }, { root: box, threshold: 0.6 })
+    for (const el of box.querySelectorAll<HTMLElement>('[data-read-run]')) io.observe(el)
+    const back = () => { if (here()) for (const el of seen) if (el.isConnected) mark(el) }
+    window.addEventListener('focus', back)
+    document.addEventListener('visibilitychange', back)
+    return () => { io.disconnect(); seen.clear(); window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back) }
+  }, [chatId, root, again, seen])
+}
 
 /** The fields a suggestion would change, in a routine's own names. Nothing here is applied until it is reviewed and saved. */
 export type RoutinePatch = { cron?: string; delivery?: Delivery; quiet?: boolean; watch?: string; only_when?: string }
@@ -133,7 +174,8 @@ export function adviseRoutines(routines: Routine[], stats: RoutineStats[], runs:
           accept: { kind: 'edit', label: 'Review as a card', patch: { delivery: 'card' } }, rehearse: true })
         continue
       }
-      if (perWeek >= 7 && !r.quiet) {
+      // Not while Needs you asks whether to keep it (nobody reads it): that card offers the digest already.
+      if (perWeek >= 7 && !r.quiet && !s?.unread) {
         out.push({ key: `noisy:${r.id}`, sig: String(recent[0].id), kind: 'noisy', routineId: r.id, tone: 'tip',
           title: `“${name}” messages you about ${perWeek} times a week`,
           why: [`All of its last ${recent.length} results came to you right away (${s!.runs} runs in 30 days).`,
@@ -275,5 +317,45 @@ export function RoutineAdvice({ chatId, items, routines, busy, onReview, onPause
       {open && live.length > SHOWN && <button type="button" className="linkish ra-more" aria-expanded={all} onClick={() => setAll(!all)} data-testid="routine-advice-more">
         {all ? 'Show fewer' : `Show ${live.length - SHOWN} more`}</button>}
     </section>
+  )
+}
+
+/**
+ * Needs you's question about routines nobody reads: Keep (asked again no sooner than in 60 days), Pause, or Move to
+ * digest. Each button acts on that routine once, and only while the question still stands: if one of its results was
+ * opened meanwhile, or it was changed, nothing changes and it says so.
+ */
+export function UnreadRoutines({ list, where, reload }: { list: UnreadRoutine[]; where: (chat: number) => string; reload: () => unknown }) {
+  const botOf = useContext(Bots)
+  const [said, setSaid] = useState<string | null>(null)
+  const [busy, setBusy] = useState<number | null>(null)
+  const answer = (u: UnreadRoutine, a: 'keep' | 'pause' | 'digest') => {
+    setBusy(u.routine_id)
+    invoke<string>('unread_answer', { routineId: u.routine_id, answer: a })
+      .then(t => setSaid(`“${clip(u.prompt, 50)}”: ${t}`), e => tell(String(e)))
+      .finally(() => { setBusy(null); reload() })
+  }
+  return (
+    <div className="group">
+      <p className="sr-only" role="status">{said}</p>
+      {list.map(u => {
+        const b = botOf(u.bot_id), name = `“${clip(u.prompt, 50)}”`
+        return (
+          <div key={u.routine_id} className="inbox-row" data-testid={`unread-${u.routine_id}`}>
+            <Avatar id={b.id} name={b.name} size={28} still />
+            <div className="inbox-main">
+              <div className="inbox-title selectable">{name}</div>
+              <div className="inbox-desc">None of its last {u.unread} results were opened. {b.name} in {where(u.chat_id)}. Nothing changes until you choose.</div>
+            </div>
+            <div className="row-ctl">
+              <button className="btn btn-sm" disabled={busy === u.routine_id} title="Mimir asks again no sooner than in 60 days" aria-label={`Keep ${name}`} onClick={() => answer(u, 'keep')}>Keep</button>
+              <button className="btn btn-sm" disabled={busy === u.routine_id} aria-label={`Pause ${name}`} onClick={() => answer(u, 'pause')}><Icon name="pause" size={13} />Pause</button>
+              {u.digest && <button className="btn btn-sm" disabled={busy === u.routine_id} title="Its results come together with others once a day" aria-label={`Move ${name} to the daily digest`} onClick={() => answer(u, 'digest')}>Move to digest</button>}
+            </div>
+          </div>
+        )
+      })}
+      {said && <p className="inbox-desc unread-said" aria-hidden="true">{said}</p>}
+    </div>
   )
 }

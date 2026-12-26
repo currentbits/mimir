@@ -378,6 +378,37 @@ check("find: any text is only words (no error)", all(isinstance(api("find", {"qu
 api("forget", {"chatId": 0, "id": okapi})
 check("find: a forgotten memory isn't found", not any(g["kind"] == "memories" for g in api("find", {"query": "okapi"})))
 
+# Routines nobody reads (#301): 35 daily results in the app, none opened, while the person wrote elsewhere each day.
+# Needs you asks once; a button acts only while the question stands, and says so when it's too late; a read sends it away.
+nobody = api("save_routine", {"chatId": 0, "botId": 1, "prompt": "Headlines nobody opens", "cron": "0 3 * * *"})["id"]
+db = sqlite3.connect(DB)
+for n in range(1, 36):
+    db.execute("INSERT INTO runs(chat_id, bot_id, trigger, routine_id, provider, status, started_at, ended_at, reply, delivered, read_at) VALUES (0, 1, 'routine', ?, 'fake', 'ok', ?, ?, 'Headlines', 'in the app', 0)", (nobody, now - n * 86400, now - n * 86400))
+    db.execute("INSERT INTO runs(chat_id, bot_id, trigger, provider, status, started_at) VALUES (4242, 1, 'message', 'fake', 'ok', ?)", (now - n * 86400 + 3600,))
+db.commit()
+asked = [u for u in api("inbox").get("unread", []) if u["routine_id"] == nobody]
+check("unread: Needs you asks about a routine nobody reads", len(asked) == 1 and asked[0]["unread"] == 35 and asked[0]["digest"], asked)
+stats = [s for s in api("routine_stats", {"chatId": 0}) if s["id"] == nobody]
+check("unread: the routine says how many were read", stats and stats[0]["read"] == [0, 10] and stats[0]["unread"], stats)
+newest = q("SELECT max(id) FROM runs WHERE routine_id=?", nobody)[0][0]
+check("unread: another chat can't mark it read", api("run_read", {"chatId": 7, "runId": newest}) is False)
+check("unread: opened once", api("run_read", {"chatId": 0, "runId": newest}) is True and api("run_read", {"chatId": 0, "runId": newest}) is False)
+check("unread: and the question goes by itself", not any(u["routine_id"] == nobody for u in api("inbox").get("unread", [])))
+try:
+    late = api("unread_answer", {"routineId": nobody, "answer": "pause"})
+except urllib.error.HTTPError as e:
+    late = e.read().decode()
+except RuntimeError as e:
+    late = str(e)
+check("unread: a button after a read changes nothing, and says so", "Nothing changed" in str(late) and not [r for r in api("routines", {"chatId": 0}) if r["id"] == nobody][0]["paused"], late)
+db.execute("UPDATE runs SET read_at = 0 WHERE id=?", (newest,))
+db.commit()
+said = api("unread_answer", {"routineId": nobody, "answer": "digest"})
+check("unread: Move to digest", "digest" in said and [r for r in api("routines", {"chatId": 0}) if r["id"] == nobody][0]["delivery"] == "digest", said)
+db.execute("DELETE FROM runs WHERE routine_id=? OR chat_id=4242", (nobody,))
+db.commit()
+api("delete_routine", {"chatId": 0, "id": nobody})
+
 # Dictation from a browser or phone (transcribe_dictation, PCM the page made): it says where the voice goes, writes
 # it out only there, keeps none of it, and refuses more than 5 minutes. The page may use the microphone; a card may not.
 import base64, math

@@ -900,6 +900,36 @@ check('the toggle shows housekeeping', await until(() => tidyRow.first().isVisib
 await chores.click()
 await leavePage()
 
+// A routine nobody reads (#301): 35 daily results in the app, none opened while you wrote elsewhere each day. Its card
+// says how many were read; Needs you asks Keep / Pause / Move to digest; a result on screen in the chat is a read, and
+// the question goes by itself.
+const unread = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Headlines nobody opens', cron: `0 ${(new Date().getHours() + 3) % 24} * * *` })
+const days = 'WITH RECURSIVE d(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM d WHERE n < 35)'
+sql(`${days} INSERT INTO runs (chat_id, bot_id, trigger, routine_id, provider, status, started_at, ended_at, reply, delivered, read_at)
+  SELECT 0, 1, 'routine', ${unread.id}, 'fake', 'ok', unixepoch() - n * 86400, unixepoch() - n * 86400, 'Headlines', 'in the app', 0 FROM d;
+  ${days} INSERT INTO runs (chat_id, bot_id, trigger, provider, status, started_at) SELECT 4242, 1, 'message', 'fake', 'ok', unixepoch() - n * 86400 + 3600 FROM d;`)
+const unreadIn = async () => ((await api('inbox')).unread ?? []).some(u => u.routine_id === unread.id)
+await p.locator('.inbox-item').click()
+const unreadCard = byTest(`unread-${unread.id}`)
+check('Needs you asks about a routine nobody reads', await until(() => unreadCard.isVisible()) && (await unreadCard.innerText()).includes('None of its last 35 results were opened'))
+check('with Keep, Pause and Move to digest', await unreadCard.getByRole('button', { name: 'Keep “Headlines nobody opens”' }).isVisible()
+  && await unreadCard.getByRole('button', { name: 'Pause “Headlines nobody opens”' }).isVisible()
+  && await unreadCard.getByRole('button', { name: 'Move “Headlines nobody opens” to the daily digest' }).isVisible())
+await unreadCard.getByRole('button', { name: /^Keep/ }).click()
+check('Keep puts the question away', await until(async () => !await unreadCard.isVisible() && !await unreadIn()))
+sql(`DELETE FROM settings WHERE key = 'unread_keep:${unread.id}'`)
+await bot('Ada').click(); await tab('Routines').click()
+const readLine = p.locator(`.routine[data-routine="${unread.id}"] [data-testid="routine-read"]`)
+check('the routine says how many of its results were read', await until(async () => (await readLine.innerText().catch(() => '')) === 'Read 0 of the last 10'))
+await tab('Chat').click()
+const newest = sql(`SELECT max(id) FROM runs WHERE routine_id = ${unread.id}`)
+sql(`INSERT INTO messages(chat_id, bot_id, role, content, ts, run_id) VALUES (0, 1, 'assistant', 'Headlines for today', unixepoch(), ${newest})`)
+await p.bringToFront()
+check('a result on screen counts as read, and the question goes by itself', await until(async () => !await unreadIn(), 20000)
+  && sql(`SELECT read_at > 0 FROM runs WHERE id = ${newest}`) === '1')
+sql(`DELETE FROM messages WHERE run_id = ${newest}; DELETE FROM runs WHERE routine_id = ${unread.id} OR chat_id = 4242`)
+await api('delete_routine', { chat_id: 0, id: unread.id })
+
 // The permission preview checks every recipient without sending and updates when a rule is removed.
 execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, `INSERT INTO settings(key,value) VALUES ('email_accounts','[{"user":"test@example.com","host":"127.0.0.1","port":9,"oauth":"gone"}]')`])
 await api('target_rules', { rules: [{ kind: 'email', pattern: '!acme.com', action: 'deny' }] })

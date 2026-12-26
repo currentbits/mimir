@@ -8,6 +8,7 @@ import { speak, stopSpeaking, useCanSpeak, useSpeaking } from '../speak'
 import { PinnedCards } from './cards'
 import { ToolCard, type ToolCardData } from './toolcard'
 import { WhyNow } from './whynow'
+import { useReadMarks } from './routine-advice'
 import { ComputerStrip, type ComputerNow } from './computer'
 import { ask, tell, Avatar, Empty, Icon, talkLabel, useHoldToTalk, type TalkState, type WebTalk } from '../ui'
 import { MAX_SECS } from '../dictate'
@@ -489,6 +490,7 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
   const file = useRef<HTMLInputElement>(null)
   const local = chat.chat_id === LOCAL
   const msgs = incognito ? secret : log.data ?? []
+  useReadMarks(chat.chat_id, scroller, msgs)
   const conv = useLoad(() => invoke<{ tainted: boolean; title: string | null; so_far: string | null }>('conversation', { botId, chatId: cid }), [botId, cid], 4000)
   // Where the conversation had got to, as it was when you opened it (the routine model writes it); gone once you write.
   const [back, setBack] = useState<{ title: string; line: string } | null | undefined>(undefined)
@@ -859,7 +861,7 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
     const [text, files] = splitSent(m.content)
     const task = text ? taskOf(text, chat.title ? `${b.name} in ${chat.title}` : b.name) : null
     return (
-      <div id={`m${m.id}`} className={'msg-bot' + (cont ? ' cont' : '') + anim(m)} style={{ '--pig': pigment(b.id) } as React.CSSProperties}>
+      <div id={`m${m.id}`} className={'msg-bot' + (cont ? ' cont' : '') + anim(m)} style={{ '--pig': pigment(b.id) } as React.CSSProperties} data-read-run={m.routine_id && m.run_id && !incognito ? m.run_id : undefined}>
         {cont ? <span /> : <Avatar id={b.id} name={b.name} size={28} still />}
         <div className="msg-main">
           {!cont && <div className="msg-head"><b>{b.name}</b><time title={fullTime(m.ts)}>{ago(m.ts)}</time></div>}
