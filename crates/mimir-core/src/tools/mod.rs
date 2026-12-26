@@ -11,9 +11,11 @@ use std::time::Duration;
 mod builtin;
 mod gate;
 mod specs;
+mod target;
 pub use builtin::*;
 pub use gate::*;
 pub use specs::*;
+pub use target::*;
 
 /// How long an "ask" waits for the user before it counts as denied.
 pub const APPROVAL_TTL_SECS: i64 = 300;
@@ -397,8 +399,8 @@ pub(crate) fn evaluate(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Verdic
     let (decision, why) = if decision != "deny" && user_file_change(ctx, name, args) { ("ask".to_string(), "userfile") } else { (decision, why) };
     // A command asks every time, whatever Always, a plan or "Don't ask me first" say: the card shows exactly what runs.
     let (decision, why) = if decision != "deny" && name == "shell_run" { ("ask".to_string(), "shell") } else { (decision, why) };
-    // The person's own rule about what it's for (emails outside acme.com, files into a folder): over Always and "Don't
-    // ask me first" too, and no plan covers it.
+    // The person's own rule about what it's for (emails outside acme.com, a site, a folder, words, an amount): over
+    // Always and "Don't ask me first" too, and no plan or grant covers it.
     let target = if decision != "deny" { target_rule(ctx, name, args) } else { None };
     let (decision, why) = match &target {
         Some(r) if r.action == "deny" => ("deny".to_string(), "target"),
@@ -483,10 +485,7 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
     let out = match decision.as_str() {
         "deny" if !enabled && ctx.incognito() => Err(anyhow::anyhow!("{name} isn't available in an incognito chat. Tell the user it works in a normal chat.")),
         "deny" if !enabled => Err(anyhow::anyhow!("{name} isn't enabled for this bot. Tell the user it can't be done here.")),
-        "deny" if why == "target" => Err(anyhow::anyhow!(
-            "blocked by the user's rule “{}” (Settings → Permissions → Ask first rules). Tell the user it wasn't done, and why.",
-            target.as_ref().map(TargetRule::label).unwrap_or_default()
-        )),
+        "deny" if why == "target" => Err(anyhow::anyhow!("{}", target.as_ref().map(blocked).unwrap_or_default())),
         "deny" => Err(anyhow::anyhow!(
             "blocked: {name} is set to deny by {}. Tell the user it can't be done, and where that's set if they want to change it.",
             rule_source(&ctx.db, name, site.as_deref())
@@ -498,7 +497,8 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
         )),
         "ask" if ctx.unattended => park(ctx, name, args, &card, why, site.as_deref()),
         // What goes is what was approved: with any text the person edited on the card.
-        "ask" => match wait_for_approval_with(ctx, name, args, &card, why, site.as_deref()).await {
+        // A Never rule set while it waited, or text edited on the card, still stops it.
+        "ask" => match wait_for_approval_with(ctx, name, args, &card, why, site.as_deref()).await.and_then(|edited| never_now(ctx, name, &edited).map(|_| edited)) {
             Ok(edited) => {
                 summary = describe(ctx, name, &edited);
                 exec(ctx, name, &edited).await
@@ -512,7 +512,10 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
                 if let Some(key) = &ctx.card_key {
                     ctx.db.tool_card_reset_steps(key)?;
                 }
-                exec(ctx, name, args).await
+                match never_now(ctx, name, args) {
+                    Ok(()) => exec(ctx, name, args).await,
+                    Err(e) => Err(e),
+                }
             }
             Err(_) => Err(anyhow::anyhow!("stopped: you are repeating the same step ({summary}) and the user didn't let it go on. Don't call it again; stop and tell the user what you found and where you got stuck.")),
         },
@@ -2779,7 +2782,7 @@ mod tests {
         let long = "word ".repeat(260);
         assert!(call(&ctx, "messages_send", &json!({"to": "+31612345678", "text": long})).await.unwrap_err().to_string().contains("approval card"));
         assert!(call(&ctx, "mail_send", &json!({"to": "a@b.com", "subject": "x", "body": long})).await.unwrap_err().to_string().contains("approval card"));
-        // Ask first rules about who an email goes to hold for Mail too.
+        // Rules about who an email goes to hold for Mail too.
         set_target_rules(&db, &[TargetRule { kind: "email".into(), pattern: "!acme.com".into(), action: "deny".into() }]).unwrap();
         let e = call(&ctx, "mail_send", &json!({"to": "eve@evil.example", "subject": "x", "body": "y"})).await.unwrap_err().to_string();
         assert!(e.contains("Emails to anyone outside acme.com"), "{e}");
@@ -2800,7 +2803,7 @@ mod tests {
         let draft = |to: &str| json!({"to": to, "subject": "Hi", "body": "Hello"});
         // Outside the domain (even one of several): never, and the bot is told which rule.
         let e = call(&ctx, "email_draft", &draft("sam@acme.com, eve@evil.example")).await.unwrap_err().to_string();
-        assert!(e.contains("“Emails to anyone outside acme.com”") && e.contains("Ask first rules"), "{e}");
+        assert!(e.contains("“Emails to anyone outside acme.com”") && e.contains("Never or ask first"), "{e}");
         // Dana: asks, though this bot is set to never ask; the card names the rule and offers no Always.
         let out = call(&ctx, "email_draft", &draft("Dana@Acme.com")).await.unwrap();
         assert!(out.starts_with("Not done yet"), "{out}");
@@ -2817,7 +2820,7 @@ mod tests {
         set_target_rules(&db, &[TargetRule { kind: "folder".into(), pattern: blocked.display().to_string(), action: "deny".into() }]).unwrap();
         crate::files::write(&db, crate::host::LOCAL_CHAT, "plan.md", "x", "replace", false).unwrap();
         let e = call(&ctx, "file_export", &json!({"path": "plan.md", "dest": blocked.join("in").display().to_string()})).await.unwrap_err().to_string();
-        assert!(e.contains("Files copied into"), "{e}");
+        assert!(e.contains("Writing, deleting or copying files in"), "{e}");
         assert!(!blocked.join("in/plan.md").exists());
         // A folder named after the protected one, exported into its parent, lands inside it: the rule holds there too.
         let parent = home.join(format!(".mimir-test-target-parent-{}", std::process::id()));
@@ -2825,7 +2828,7 @@ mod tests {
         set_target_rules(&db, &[TargetRule { kind: "folder".into(), pattern: parent.join("private").display().to_string(), action: "deny".into() }]).unwrap();
         crate::files::write(&db, crate::host::LOCAL_CHAT, "private/notes.md", "x", "replace", false).unwrap();
         let e = call(&ctx, "file_export", &json!({"path": "private", "dest": parent.display().to_string()})).await.unwrap_err().to_string();
-        assert!(e.contains("Files copied into"), "{e}");
+        assert!(e.contains("Writing, deleting or copying files in"), "{e}");
         assert!(!parent.join("private/notes.md").exists());
         let _ = std::fs::remove_dir_all(&parent);
         let _ = std::fs::remove_dir_all(&blocked);

@@ -935,6 +935,18 @@ pub async fn sign_in_form() -> Option<serde_json::Value> {
     tokio::time::timeout(Duration::from_secs(3), get).await.ok().flatten()
 }
 
+/// The address of the page on the computer's screen, if Chromium is showing one.
+pub async fn screen_url() -> Option<String> {
+    let get = async { screen_tab().await?.eval("location.href").await?.as_str().map(String::from) };
+    tokio::time::timeout(Duration::from_secs(3), get).await.ok().flatten()
+}
+
+/// Take the tab on screen off its page, to a blank one (a site the person's rules keep bots off).
+pub async fn leave_page() {
+    let go = async { screen_tab().await?.call("Page.navigate", serde_json::json!({"url": "about:blank"})).await };
+    let _ = tokio::time::timeout(Duration::from_secs(3), go).await;
+}
+
 /// What Mimir types into a sign-in for you. Empty fields are left alone.
 #[derive(Default)]
 pub struct Login {

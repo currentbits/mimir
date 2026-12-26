@@ -2048,7 +2048,9 @@ impl Core {
         // Replies and results were masked when made (turn_run); this catches the rest (an error, a digest of older
         // results) before it's kept in the outbox or sent.
         let masked = crate::redact::mask(&self.db, text);
-        let text = masked.text.as_str();
+        // Words a Never rule keeps in don't reach a chat others see (a group, a guest's), whoever wrote them.
+        let kept = crate::tools::keep_words_in(&self.db, chat, &masked.text);
+        let text = kept.as_str();
         let (rows, files) = (serde_json::to_string(rows).unwrap_or_default(), serde_json::to_string(files).unwrap_or_default());
         let id = self.db.outbox_add(self.bot, chat, chan.kind(), ext, draft.as_deref(), text, &rows, &files, run).unwrap_or_else(|e| {
             // Not kept, but still sent now.

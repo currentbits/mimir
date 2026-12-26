@@ -2271,12 +2271,28 @@ impl Host {
             }
             "site_rules" => ok(self.db.site_rules()?.into_iter().map(|(tool, host, action)| json!({"tool": tool, "host": host, "action": action})).collect::<Vec<_>>()),
             "set_site_rule" => ok(self.db.set_site_rule(&arg::<String>(a, "tool")?, &arg::<String>(a, "host")?, &arg::<String>(a, "action")?)?),
-            // Ask first rules about what an action is for (emails to…, files into…); with `rules`, replace them.
+            // Never or ask first rules about what an action is for (emails to…, a site, files in…, words, amounts); with
+            // `rules`, replace them. Never ones first.
             "target_rules" => {
                 if let Some(rules) = arg::<Option<Vec<tools::TargetRule>>>(a, "rules")? {
                     tools::set_target_rules(&self.db, &rules)?;
                 }
-                ok(tools::target_rules(&self.db).into_iter().map(|r| json!({"label": r.label(), "kind": r.kind, "pattern": r.pattern, "action": r.action})).collect::<Vec<_>>())
+                let mut rules = tools::target_rules(&self.db);
+                rules.sort_by_key(|r| r.action != "deny");
+                ok(rules.iter().map(tools::shown).collect::<Vec<_>>())
+            }
+            // The person's words, turned into such rules once by their AI account (the memory bot's): only a proposal,
+            // each rule checked like the form's, nothing saved until they accept it (target_rules).
+            "target_rules_propose" => {
+                let text: String = arg(a, "text")?;
+                let text = text.trim().to_string();
+                if text.is_empty() || text.chars().count() > 1000 {
+                    bail!("say the rule in a sentence or two");
+                }
+                let bot = crate::tidy::memory_bot(&self.db).context("add a bot first: its AI account turns your words into checks")?;
+                let p = self.provider(bot)?;
+                let reply = boxed(|| p.once(&self.db, tools::PROPOSE, &text)).await?;
+                ok(tools::read_proposal(&reply))
             }
             "rules" => ok(tools::all_specs(&self.db)
                 .into_iter()

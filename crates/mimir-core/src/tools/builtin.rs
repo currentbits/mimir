@@ -801,15 +801,27 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             ctx.taint();
             "The person did it and gave the computer back. Take a screenshot to see where things are now, then carry on.".into()
         }
-        "computer_signin" => computer_signin(ctx).await?,
+        // Never on a site the person's rules keep bots off: not before a step (opening another address is how to leave
+        // one), nor after it (a link, a redirect).
+        "computer_signin" => {
+            computer_page(ctx).await?;
+            let out = computer_signin(ctx).await?;
+            computer_page(ctx).await?;
+            out
+        }
         n if n.starts_with("computer_") => {
             hold_computer(ctx).await?;
             // What's on the screen is outside content, like a web page.
             ctx.taint();
+            if n != "computer_open" {
+                computer_page(ctx).await?;
+            }
             let (home, bot) = (ctx.db.dir(), ctx.bot_id);
             let (n, args) = (n.to_string(), args.clone());
             // xdotool, scrot and the screenshot encoding block: off the async runtime.
-            tokio::task::spawn_blocking(move || computer_action(&home, bot, &n, &args)).await??
+            let out = tokio::task::spawn_blocking(move || computer_action(&home, bot, &n, &args)).await??;
+            computer_page(ctx).await?;
+            out
         }
         "skill_save" => {
             let (title, description, body) = (s(args, "title")?, s(args, "description")?, s(args, "body")?);
@@ -1036,7 +1048,8 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
                 bail!("refusing to fetch local/private addresses");
             }
             ctx.taint();
-            let body = super::capped_text(ctx.http.get(url).send().await?.error_for_status()?, super::PAGE_MAX).await?;
+            // With website rules, a redirect to a site they stop isn't followed.
+            let body = super::capped_text(fetch_client(ctx)?.get(url).send().await?.error_for_status()?, super::PAGE_MAX).await?;
             truncate(&strip_html(&body), 15_000)
         }
         "bot_create" => {

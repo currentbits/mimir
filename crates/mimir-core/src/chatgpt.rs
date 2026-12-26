@@ -494,7 +494,8 @@ pub async fn respond(ctx: &ToolCtx, model: Option<&str>, system: &str, history: 
     // On this route, function tools have to come in a namespace. Not strict: Mimir's schemas have optional fields.
     let functions: Vec<Value> =
         specs.iter().map(|(name, description, parameters)| json!({"type": "function", "name": name, "description": description, "parameters": parameters, "strict": false})).collect();
-    let mut web = !specs.is_empty() && !NO_WEB_SEARCH.load(Ordering::Relaxed);
+    // Not with a rule about words that may never be sent out: its query leaves from outside Mimir's tools.
+    let mut web = !specs.is_empty() && !NO_WEB_SEARCH.load(Ordering::Relaxed) && !tools::words_ruled(&ctx.db);
     // As long as the longest reply: the reply's deadline is what stops it (`live::in_time`).
     let http = reqwest::Client::builder().timeout(crate::provider::REQUEST_TIMEOUT).build()?;
     let mut usage = Usage { model: Some(model.clone()), ..Default::default() };
