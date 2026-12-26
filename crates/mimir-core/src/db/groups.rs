@@ -203,15 +203,20 @@ impl Db {
     /// What was said in a group after `bot` last spoke there (all of it since its fresh start when `all`), oldest
     /// first: (who, text, outside). `who` is None for the person. `outside`: a bot's reply from a run that read outside
     /// content, or from a run no longer known (a deleted bot's, a stopped one); or a message with a file's text.
+    /// What Mimir had a bot do there (a routine's prompt and events, a helper's report) is kept in the person's place, as
+    /// in any chat, but isn't their words (`own_words`): it's that bot's here, and as outside as the reply it led to.
     pub fn group_since(&self, chat: i64, bot: i64, all: bool) -> Result<Vec<(Option<i64>, String, bool)>> {
         let c = self.c();
         let fresh: i64 = c
             .query_row("SELECT coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key='fresh:' || ?1 || ':' || ?2), 0)", [bot, chat], |r| r.get(0))?;
         let mine: i64 = if all { 0 } else { c.query_row("SELECT coalesce(max(id), 0) FROM messages WHERE chat_id=?1 AND bot_id=?2 AND role='assistant'", [chat, bot], |r| r.get(0))? };
         let mut st = c.prepare(
-            "SELECT CASE WHEN m.role='user' THEN NULL ELSE m.bot_id END, m.content,
-               CASE WHEN m.role='user' THEN m.content LIKE '%<document name=%' ELSE coalesce(r.tainted, 1) END
-             FROM messages m LEFT JOIN runs r ON r.id = m.run_id WHERE m.chat_id=?1 AND m.id > ?2 ORDER BY m.id DESC LIMIT 60",
+            "SELECT CASE WHEN m.role='user' AND NOT m.given THEN NULL ELSE m.bot_id END, m.content,
+               CASE WHEN m.given THEN coalesce((SELECT r.tainted FROM messages n JOIN runs r ON r.id = n.run_id
+                      WHERE n.id = (SELECT min(id) FROM messages WHERE chat_id=m.chat_id AND bot_id=m.bot_id AND role='assistant' AND id > m.id)), 1)
+                 WHEN m.role='user' THEN m.content LIKE '%<document name=%' ELSE coalesce(r.tainted, 1) END
+             FROM (SELECT *, role='user' AND (content LIKE '[Scheduled %' OR content LIKE '[Task from %' OR content LIKE '[Report from %') AS given FROM messages) m
+             LEFT JOIN runs r ON r.id = m.run_id WHERE m.chat_id=?1 AND m.id > ?2 ORDER BY m.id DESC LIMIT 60",
         )?;
         let mut v: Vec<(Option<i64>, String, bool)> = st.query_map(params![chat, fresh.max(mine)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
         v.reverse();
@@ -240,12 +245,15 @@ impl Db {
             bail!("that isn't a group chat");
         }
         self.chat_history_clear(chat)?;
+        self.routines_delete("chat_id", chat)?;
         let mut c = self.c();
         let tx = c.transaction()?;
         for sql in [
             "DELETE FROM entries WHERE scope='chat:' || ?1",
             "DELETE FROM suggestions WHERE scope='chat:' || ?1",
-            "DELETE FROM routines WHERE chat_id=?1",
+            // Nobody is left to tell what came of a handed-over task; one a helper is on ends untold.
+            "DELETE FROM delegations WHERE chat_id=?1 AND status != 'running'",
+            "UPDATE delegations SET status='stopped', task='', run_id=NULL WHERE chat_id=?1",
             "DELETE FROM cards WHERE chat_id=?1",
             "DELETE FROM goals WHERE chat_id=?1",
             "DELETE FROM files WHERE chat_id=?1",
@@ -368,6 +376,36 @@ mod tests {
         assert_eq!(d.messages(0, 5).unwrap().len(), 1);
         assert_eq!(d.entries("chat:0").unwrap().len(), 1);
         assert_eq!(d.bots().unwrap().len(), 3, "the bots stay");
+    }
+
+    /// A later routine may get a deleted one's number: it must not get its web address or waiting events, whether the
+    /// group or the bot went (safety review of phase 10). A deleted group's handed-over tasks are told nowhere.
+    #[test]
+    fn a_deleted_groups_or_bots_routines_leave_nothing_behind() {
+        let d = db();
+        let (a, b) = (bot(&d, "Scout"), bot(&d, "Nora"));
+        let g = d.group_create("", &[a, b]).unwrap();
+        for of_bot in [false, true] {
+            let r = d.routine_create(a, if of_bot { 0 } else { g }, "0 8 * * *", "watch the calls", false).unwrap();
+            crate::events::webhook_secret(&d, r.id).unwrap();
+            d.routine_event_add(r.id, "someone called").unwrap();
+            if of_bot {
+                d.bot_delete(a).unwrap();
+            } else {
+                for status in ["pending", "running", "done"] {
+                    let id = d.delegation_add(&crate::db::Delegation { bot_id: a, to_bot: b, chat_id: g, conv: g, task: status.into(), ..Default::default() }).unwrap();
+                    d.delegation_status(id, status).unwrap();
+                }
+                let going = d.delegations(a, "running").unwrap()[0].id;
+                d.group_delete(g).unwrap();
+                d.delegation_done(going, "found it", false, false).unwrap();
+                assert!(["pending", "running", "done"].iter().all(|s| d.delegations(a, s).unwrap().is_empty()));
+            }
+            let next = d.routine_create(b, 0, "0 8 * * *", "another", false).unwrap();
+            assert_eq!(next.id, r.id, "the number is used again");
+            assert!(d.routine_events(next.id).unwrap().is_empty() && d.setting(&format!("webhook:{}", next.id)).unwrap().is_none(), "of_bot: {of_bot}");
+            d.routine_delete(0, next.id).unwrap();
+        }
     }
 
     #[test]

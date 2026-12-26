@@ -2099,7 +2099,11 @@ impl Core {
         let pct = (c.spent * 100.0 / c.amount).floor().min(999.0).to_string();
         let name = match crate::db::Scope::parse(&c.scope) {
             Some(crate::db::Scope::Bot(b)) => self.db.bot(b).map(|b| b.name).ok(),
-            Some(crate::db::Scope::Routine(r)) => self.db.routine_prompt(r).ok().flatten().map(|p| crate::tools::truncate(p.lines().next().unwrap_or(""), 60)),
+            // A guest's or a family chat's routine goes by its number and chat: what it says stays in that chat.
+            Some(crate::db::Scope::Routine(r)) => self.db.routine(r).ok().flatten().map(|r| match persons_own(&self.db, r.chat_id) {
+                true => crate::tools::truncate(r.prompt.lines().next().unwrap_or(""), 60),
+                false => format!("#{} · {}", r.id, chat_name(&self.db, r.chat_id)),
+            }),
             _ => None,
         };
         let at = [("pct", pct.as_str()), ("spent", spent.as_str()), ("budget", budget.as_str()), ("name", name.as_deref().unwrap_or(""))];
@@ -4092,6 +4096,30 @@ pub(crate) mod tests {
         ok.run_routine(&[], get(r.id), None).await.unwrap();
         assert!(db.hold(&key).unwrap().is_none_or(|h| h.until < crate::db::now()), "not paused again this month");
         assert_eq!(db.runs(Some(0), 9).unwrap().len(), 4);
+    }
+
+    /// A budget's line goes to your own chat: a guest's routine is named there by its chat, not by what it says.
+    #[tokio::test]
+    async fn a_budget_line_doesnt_quote_a_guests_routine() {
+        let p = std::env::temp_dir().join(format!("mimir-mbudget-guest-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        db.pair_external("telegram", "43", "Sam").unwrap();
+        db.chat_set_owner(43, "43").unwrap();
+        db.chat_set_guest(43, true).unwrap();
+        let core = core_on(&db, "http://127.0.0.1:9");
+        let said = |chat| {
+            let r = db.routine_create(1, chat, "0 8 * * *", "remind me of the clinic", false).unwrap();
+            let c = crate::db::Crossed { scope: format!("routine:{}", r.id), level: 75, unit: crate::db::Unit::Tokens, spent: 8.0, amount: 10.0, list_price: false };
+            let (core, db) = (&core, &db);
+            async move {
+                core.tell_budget(&[], &c).await;
+                db.c().query_row("SELECT text FROM digest_items ORDER BY id DESC LIMIT 1", [], |r| r.get::<_, String>(0)).unwrap()
+            }
+        };
+        assert!(said(0).await.contains("remind me of the clinic"));
+        let guest = said(43).await;
+        assert!(guest.contains("Sam") && !guest.contains("clinic"), "{guest}");
     }
 
     #[tokio::test]

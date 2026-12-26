@@ -799,16 +799,39 @@ pub(crate) fn real_path(p: &str) -> Option<PathBuf> {
     Some(real)
 }
 
-/// Amounts in a tool server's call: under a key that names one (amount, amt, total, price, cost, fee, sum, payment…,
-/// not its id, currency, count or who it's to), or a value beside a currency; each number in it. Text without a digit
-/// in it (a cost centre's name, who it's paid to) is no amount.
-fn amounts(v: &Value, inside: bool, out: &mut Vec<Option<f64>>) {
-    const MONEY: &[&str] = &["amount", "amt", "total", "subtotal", "price", "cost", "fee", "sum", "payment", "pay", "charge"];
+/// Whether a key names an amount: its last word does (amount, unitPrice, account_fee, amount_to_pay), or it's an amount
+/// and what it's for (amountFromAccount, price_per_day). Not what only belongs to one: its id, currency, date or count,
+/// or who it's paid to. None: it says neither way.
+fn names_amount(words: &[String]) -> Option<bool> {
+    const AMOUNT: &[&str] = &["amount", "amt", "total", "subtotal", "price", "cost", "fee", "sum"];
+    const PAY: &[&str] = &["payment", "pay", "charge"];
+    const FOR: &[&str] = &["to", "from", "per"];
+    const WHAT_FOR: &[&str] = &["to", "from", "account", "payee", "day", "days", "period"];
     const NOT: &[&str] = &[
         "id", "ids", "count", "currency", "type", "method", "date", "time", "code", "name", "label", "description", "note", "status", "ref", "reference", "url",
         "key", "token", "mode", "kind", "to", "from", "account", "iban", "payee", "center", "centre", "terms", "number", "period", "schedule", "frequency", "interval",
         "day", "days",
     ];
+    let is = |list: &[&str], w: &String| list.contains(&w.as_str());
+    if words.last().is_some_and(|w| is(AMOUNT, w)) {
+        return Some(true);
+    }
+    if let Some(at) = words.iter().position(|w| is(AMOUNT, w))
+        && let Some(to) = words[at..].iter().position(|w| is(FOR, w)).map(|i| at + i)
+        && !words[at..to].iter().any(|w| is(NOT, w))
+        && !words[to..].iter().any(|w| is(NOT, w) && !is(WHAT_FOR, w))
+    {
+        return Some(true);
+    }
+    match words.iter().any(|w| is(NOT, w)) {
+        true => Some(false),
+        false => words.iter().any(|w| is(AMOUNT, w) || is(PAY, w)).then_some(true),
+    }
+}
+
+/// Amounts in a tool server's call: under a key that names one (`names_amount`), or a value beside a currency; each
+/// number in it. Text without a digit in it (a cost centre's name, who it's paid to) is no amount.
+fn amounts(v: &Value, inside: bool, out: &mut Vec<Option<f64>>) {
     match v {
         Value::Number(n) if inside => out.push(n.as_f64().map(f64::abs)),
         Value::String(s) if inside && s.chars().any(|c| c.is_ascii_digit() || ('\u{ff10}'..='\u{ff19}').contains(&c)) => out.push(read_amount(s).map(|(v, _)| v)),
@@ -817,11 +840,9 @@ fn amounts(v: &Value, inside: bool, out: &mut Vec<Option<f64>>) {
             let priced = o.keys().any(|k| key_words(k).iter().any(|w| w == "currency"));
             for (k, x) in o {
                 let words = key_words(k);
-                if words.iter().any(|w| NOT.contains(&w.as_str())) {
-                    continue;
-                }
-                let money = words.iter().any(|w| MONEY.contains(&w.as_str())) || (priced && words == ["value"]);
-                amounts(x, inside || money, out);
+                // What's under a key that isn't an amount can still hold one: {"to": {"amount": 5000}}.
+                let money = names_amount(&words).unwrap_or(inside || (priced && words == ["value"]));
+                amounts(x, money, out);
             }
         }
         _ => {}
@@ -1134,12 +1155,22 @@ mod tests {
             json!({"price": "1.5K USD"}),
             json!({"amt": 5000}),
             json!({"transfer": {"value": 5000, "currencyCode": "EUR"}}),
+            json!({"amount_to_pay": 5000}),
+            json!({"amountToCapture": "5000"}),
+            json!({"amountFromAccount": 5000}),
+            json!({"price_per_day": 5000}),
+            json!({"account_fee": 5000}),
+            json!({"to": {"amount": 5000}}),
+            json!({"payment_schedule": [{"amount": 5000}]}),
         ] {
             assert!(hit(&ctx, "pay__transfer", args.clone()).is_some(), "{args}");
         }
         // Text without a digit is no amount; a value is one only beside a currency.
         assert!(hit(&ctx, "pay__transfer", json!({"amount": 50, "cost_center": "Marketing", "pay_to": "Bob", "pay_by": "card", "payment_note": "about a thousand"})).is_none());
         assert!(hit(&ctx, "pay__transfer", json!({"field": {"value": 5000}})).is_none());
+        for k in ["payment_id", "amount_id", "date_of_payment", "price_from_date", "amount_to_account_id", "pay_to", "pay_from_account", "account_to_charge", "total_days", "cost_center", "payment_reference", "price_code_to_use"] {
+            assert!(hit(&ctx, "pay__transfer", json!({k: "20261226", "amount": 5})).is_none(), "{k}");
+        }
         assert!(target_rules(&db)[0].blind().contains("named like amount"));
         assert!(hit(&ctx, "pay__quote", json!({"amount": 5000})).is_some(), "a tool server's read too");
         assert!(set_target_rules(&db, &[rule("amount", "1.000")]).is_err(), "unclear: one or a thousand");

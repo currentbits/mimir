@@ -1249,6 +1249,16 @@ impl Db {
         Ok(v)
     }
 
+    /// Every routine of a chat or bot being deleted (`of`: the column), each with all that's kept for it: a later routine
+    /// may get its number, and must not get its web address or the events waiting for it.
+    pub(super) fn routines_delete(&self, of: &str, id: i64) -> Result<()> {
+        let all: Vec<(i64, i64)> = self.c().prepare(&format!("SELECT chat_id, id FROM routines WHERE {of}=?1"))?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        for (chat, routine) in all {
+            self.routine_delete(chat, routine)?;
+        }
+        Ok(())
+    }
+
     pub fn routine_delete(&self, chat: i64, id: i64) -> Result<bool> {
         let mut c = self.c();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
