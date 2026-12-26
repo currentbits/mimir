@@ -148,11 +148,13 @@ impl Db {
         if self.bots()?.len() <= 1 {
             bail!("keep at least one bot");
         }
+        // It leaves its group chats, where what it said stays readable, with its name.
+        self.group_leave_all(id)?;
         // Its conversations and what it did go with it (memories are the person's, shared by all bots: they stay).
         self.c().execute_batch(&format!(
             "DELETE FROM tool_calls WHERE run_id IN (SELECT id FROM runs WHERE bot_id={id}); DELETE FROM tool_cards WHERE bot_id={id};
              UPDATE approvals SET status='expired' WHERE status='pending' AND (bot_id={id} OR run_id IN (SELECT id FROM runs WHERE bot_id={id}));
-             DELETE FROM runs WHERE bot_id={id}; DELETE FROM messages WHERE bot_id={id};
+             DELETE FROM runs WHERE bot_id={id}; DELETE FROM messages WHERE bot_id={id} AND chat_id NOT IN (SELECT chat_id FROM group_bots);
              DELETE FROM signals WHERE bot_id={id}; DELETE FROM cases WHERE bot_id={id}; DELETE FROM digest_items WHERE bot_id={id}; DELETE FROM cards WHERE bot_id={id}; DELETE FROM kept WHERE bot_id={id}; DELETE FROM grants WHERE bot_id={id};
              DELETE FROM settings WHERE key IN (
                 SELECT prefix || id FROM routines CROSS JOIN

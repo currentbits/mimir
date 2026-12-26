@@ -735,6 +735,28 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             ctx.db.set_setting(&choice_key(ctx.bot_id, ctx.chat_id), &json!({"question": question, "options": options}).to_string())?;
             "Shown under your reply as buttons. End your reply now; their answer comes as their next message.".into()
         }
+        // A group chat's round: who answers after this reply (the host's round picks it up, within its limit).
+        "bring_in" => {
+            let run = ctx.run_id.context("bring_in works in a reply to the person")?;
+            let want = s(args, "bot")?.trim().trim_start_matches('@').to_lowercase();
+            let present = ctx.db.group_present(ctx.chat_id)?;
+            let Some((id, name)) = present.iter().find(|(_, n)| n.to_lowercase() == want) else {
+                bail!("there's no bot called {} in this group; in it: {}", s(args, "bot")?.trim(), present.iter().map(|m| m.1.as_str()).collect::<Vec<_>>().join(", "));
+            };
+            if *id == ctx.bot_id {
+                bail!("that's you; just answer");
+            }
+            let key = crate::group::next_key(run);
+            if ctx.db.setting(&key)?.is_some() {
+                bail!("you've already asked a bot to answer next; one per reply");
+            }
+            let reason = truncate(&s(args, "reason")?.split_whitespace().collect::<Vec<_>>().join(" "), 200);
+            ctx.db.set_setting(&key, &json!({"bot": id, "reason": reason}).to_string())?;
+            format!(
+                "{name} answers after you, unless this message has had its {} replies. End your reply now, without answering for {name}.",
+                crate::group::ROUND_REPLIES
+            )
+        }
         "progress_set" => {
             let steps: Vec<Value> = args["steps"]
                 .as_array()
@@ -1060,7 +1082,7 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             // Its own chat is the person's app chat: what it reads and writes there may only flow back to another chat of
             // theirs alone. A rehearsal posts nothing, so it runs the usual way.
             let own = args["in_own_chat"].as_bool() == Some(true) && !ctx.rehearsing();
-            if own && ctx.chat_id != crate::host::LOCAL_CHAT && !crate::runtime::decisions_ok(&ctx.db, ctx.chat_id) {
+            if own && !crate::runtime::persons_own(&ctx.db, ctx.chat_id) {
                 bail!("in_own_chat only works from the person's own private chat; hand it over without it");
             }
             // Files from this workspace go into the helper's (as new files: never over one of the person's), and the task

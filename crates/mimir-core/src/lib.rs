@@ -69,6 +69,7 @@ pub fn random_hex(bytes: usize) -> anyhow::Result<String> {
 pub mod ext;
 pub mod fmt;
 pub mod grok_plan;
+pub mod group;
 pub mod hooks;
 pub mod host;
 pub mod imports;
@@ -286,7 +287,8 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
     };
     let run = match &trigger {
         // What was asked stays with its run until the reply is saved: a restart in between still owns up to it.
-        Trigger::Message(t) => ctx.db.run_start_message(ctx.bot_id, ctx.chat_id, ctx.conv, &provider.name(), (!ctx.incognito()).then_some(*t), ctx.held.as_deref())?,
+        // In a group's round, only its first reply saves the person's message (the others answer the same one).
+        Trigger::Message(t) => ctx.db.run_start_message(ctx.bot_id, ctx.chat_id, ctx.conv, &provider.name(), (!ctx.incognito() && ctx.group.as_ref().is_none_or(|g| g.first)).then_some(*t), ctx.held.as_deref())?,
         _ => ctx.db.run_start(ctx.bot_id, ctx.chat_id, kind, routine_id, &provider.name())?,
     };
     // Tied to the task it runs in, so Stop reaches this run and no other (`live::run_begin`). A reply's run finishing
@@ -327,13 +329,17 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
         // A conversation remembers having read untrusted content; routines and handed-over tasks start clean
         // (their own fresh sessions), though a delegate inherits its caller's taint in ask_bot.
         ctx.sticky = matches!(trigger, Trigger::Message(_));
-        if ctx.sticky && ctx.db.conv_tainted(ctx.bot_id, ctx.conv)? {
+        // In a group chat, what one bot read counts for every bot that answers there after it.
+        if ctx.sticky && (ctx.db.conv_tainted(ctx.bot_id, ctx.conv)? || (ctx.group.is_some() && ctx.db.group_tainted(ctx.conv)?)) {
             ctx.pre_taint();
         }
         if ctx.sticky
             && let Some(kept) = ctx.db.setting(&tools::private_key(ctx.bot_id, ctx.conv))?
         {
             ctx.restore_private(&kept);
+        }
+        if ctx.sticky && ctx.group.is_some() {
+            ctx.db.group_private(ctx.conv)?.iter().for_each(|kept| ctx.restore_private(kept));
         }
         // A routine a bot made after reading outside content: its prompt may be someone else's words, every time it runs.
         // Likewise a report back from a helper that read some (or was handed a task after the asker did).
@@ -1341,9 +1347,21 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
         Trigger::Message(t) => skill_command(&ctx.db, &scope, ctx.bot_id, t).unwrap_or(text),
         _ => text,
     };
-    // Their own words, without a message they replied to (its text isn't theirs).
+    // A group chat's turn: what was said there since this bot last spoke, then the message (the round's first reply) or
+    // why it answers now (the person named it too, or another bot brought it in).
+    let text = match &ctx.group {
+        Some(g) if g.first => format!("{}{text}", g.text),
+        Some(g) => g.text.clone(),
+        None => text,
+    };
+    // Their own words, without a message they replied to (its text isn't theirs). In a group, what's learned from a
+    // reply to a reply stays out (the last reply may be another bot's); what was asked is theirs only to a bot they named.
     let own = match &trigger {
-        Trigger::Message(t) => Some(own_part(t)),
+        Trigger::Message(t) if ctx.group.is_none() => Some(own_part(t)),
+        _ => None,
+    };
+    let asked = match &trigger {
+        Trigger::Message(t) if ctx.group.as_ref().is_none_or(|g| g.addressed) => Some(own_part(t)),
         _ => None,
     };
     // A reply to one of the bot's messages quotes it: if a recent reply was written after reading a page, it may be that.
@@ -1395,10 +1413,13 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
         let said = format!("They asked: {} → You said: {} → They asked again: {t}", tools::truncate(&asked.content, 160), tools::truncate(&last.content, 200));
         ctx.db.signal_add(ctx.bot_id, ctx.chat_id, "re-asked", &said)?;
     }
-    if let (Some(t), Some(run)) = (own, ctx.run_id) {
+    if let (Some(t), Some(run)) = (asked, ctx.run_id) {
         ctx.db.run_asked(run, t)?;
     }
     let mut ctx = ctx.clone();
+    if ctx.group.as_ref().is_some_and(|g| g.outside) {
+        ctx.pre_taint();
+    }
     ctx.read_only |= quiet;
     // A routine (or a report back) has nobody watching: anything that would ask waits in the inbox instead.
     ctx.unattended |= matches!(trigger, Trigger::Routine(_) | Trigger::Reported { .. });
@@ -1531,6 +1552,10 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
         }
         None => String::new(),
     };
+    let in_group = match &ctx.group {
+        Some(_) => group::system_note(&ctx.db, ctx.chat_id, ctx.bot_id, tools::specs_for(ctx).iter().any(|s| s.0 == "bring_in"))?,
+        None => String::new(),
+    };
     let family = if ctx.db.chat_family(ctx.chat_id) {
         "\n\nThis is a family group: several people of the household talk to you here, and each message starts with who \
          wrote it (\"Sam: …\"). Answer that person."
@@ -1557,7 +1582,7 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
     let standing = ctx.db.bootstrap(&scope, ctx.bot_id)?;
     tools::mark_sensitive_memory(ctx, &scope, &standing);
     let system = format!(
-        "Your name is {}. {PERSONA}{role}{guest}{family}{}{team}{logins}{plans}{skills}{goal}{missing}{workspace}\n\n{NOW_NOTE}\n{}{household}",
+        "Your name is {}. {PERSONA}{role}{guest}{family}{in_group}{}{team}{logins}{plans}{skills}{goal}{missing}{workspace}\n\n{NOW_NOTE}\n{}{household}",
         bot.name,
         if quiet { QUIET } else { "" },
         block("standing_memory", &standing)
@@ -1669,7 +1694,8 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
     };
     let user = format!("{update}{}", user_with(&unsent));
 
-    let history = if provider.uses_history() { ctx.db.recent_stepped(ctx.bot_id, ctx.conv)? } else { vec![] };
+    // A group's turn carries the group's conversation itself (its own replies alone would leave out the others').
+    let history = if provider.uses_history() && ctx.group.is_none() { ctx.db.recent_stepped(ctx.bot_id, ctx.conv)? } else { vec![] };
     // Accounts that are handed the history again: if it holds outside content, so does this turn.
     if !history.is_empty() && ctx.db.recent_outside(ctx.bot_id, ctx.conv, history.len())? {
         ctx.pre_taint();
@@ -1785,7 +1811,7 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
         // (the asker's save, say) can't lose it. Only from a chat of the person's alone: a guest's or a group's task
         // doesn't land in their app chat.
         Trigger::Delegated { from, task, own: false } => {
-            if !ctx.incognito() && !ctx.rehearsal && (ctx.ask_chat == host::LOCAL_CHAT || runtime::decisions_ok(&ctx.db, ctx.ask_chat)) {
+            if !ctx.incognito() && !ctx.rehearsal && runtime::persons_own(&ctx.db, ctx.ask_chat) {
                 ctx.db.log(ctx.bot_id, host::LOCAL_CHAT, "user", &format!("[Task from {from}] {task}"), None)?;
                 ctx.db.log(ctx.bot_id, host::LOCAL_CHAT, "assistant", &reply.text, ctx.run_id)?;
             }
@@ -1815,7 +1841,9 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
             }
             // What the person typed ("/book-padel Thursday"), not the instruction it became.
             let said = if let Trigger::Message(t) = &trigger { t.to_string() } else { text.clone() };
-            ctx.db.log(ctx.bot_id, ctx.conv, "user", &said, None)?;
+            if ctx.group.as_ref().is_none_or(|g| g.first) {
+                ctx.db.log(ctx.bot_id, ctx.conv, "user", &said, None)?;
+            }
             // And what they sent while it was being written, which the reply took in.
             if matches!(trigger, Trigger::Message(_)) {
                 for s in live::steered(ctx.bot_id, ctx.chat_id) {

@@ -386,6 +386,14 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             },"required":["bot","task"]}),
         ),
         (
+            "bring_in",
+            "In a group chat: have one other bot of the group answer after you, when the question needs it. Once per reply; then end yours.",
+            json!({"type":"object","properties":{
+                "bot":{"type":"string","description":"its name"},
+                "reason":{"type":"string","description":"why, in a few words"}
+            },"required":["bot","reason"]}),
+        ),
+        (
             "bot_create",
             "Create a new bot for a job the user asks for (an SEO bot, a research bot): a name, its role (standing \
              instructions: what it's for and how it works), and optionally which of your tools it gets (default: the same \

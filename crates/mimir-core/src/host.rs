@@ -154,6 +154,15 @@ pub struct Host {
     running: Mutex<HashMap<(i64, i64), (tokio::task::AbortHandle, String)>>,
     /// Your inputs on the bots' computer, one at a time and in order (the app sends them without waiting).
     input: tokio::sync::Mutex<()>,
+    /// Group chats' rounds in progress, by chat (`group_round`).
+    rounds: Mutex<HashMap<i64, Arc<Round>>>,
+}
+
+/// A group chat's round in progress: the bot answering now, and whether Stop ended the round.
+#[derive(Default)]
+struct Round {
+    bot: std::sync::atomic::AtomicI64,
+    stopped: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Serialize)]
@@ -231,7 +240,8 @@ fn save_cut(db: &Db, bot: i64, chat: i64, asked: &str, reply: &crate::live::Repl
             return ok(false);
         }
         db.run_stop_runs(bot, chat, &asked, &end.cut, end.why)?;
-        for t in std::iter::once(&asked).chain(&steered) {
+        // A group's later replies answer a message the round's first one saved.
+        for t in std::iter::once(&asked).filter(|t| !t.is_empty()).chain(&steered) {
             db.log(bot, chat, "user", t, None)?;
         }
         db.log(bot, chat, "assistant", &crate::db::cut_note(&db, &partial, end.why, reply.run()), None)?;
@@ -300,6 +310,14 @@ pub fn is_api_chat(chat: i64) -> bool {
     (API_CHATS..API_CHATS + 1_000_000_000_000_000).contains(&chat)
 }
 
+/// Group chats in the app (db/groups.rs): ids from a range no other chat uses (API chats from 7e15, topics from 8e15,
+/// other apps from 9e15).
+pub const GROUP_CHATS: i64 = 6_000_000_000_000_000;
+
+pub fn is_group_chat(chat: i64) -> bool {
+    (GROUP_CHATS..API_CHATS).contains(&chat)
+}
+
 impl Host {
 
     /// What this chat's running turn is doing with the bots' computer, for the strip in the chat: "using" it (and on
@@ -307,7 +325,7 @@ impl Host {
     /// typed: no Watch), and only in your own chats, not a guest's or a group's.
     fn computer_now(&self, bot: i64, chat: i64) -> Result<Value> {
         let Some(run) = self.db.running_run(bot, chat)? else { return Ok(Value::Null) };
-        if !(chat == LOCAL_CHAT || crate::runtime::decisions_ok(&self.db, chat)) || !crate::computer::enabled(&self.db) {
+        if !crate::runtime::persons_own(&self.db, chat) || !crate::computer::enabled(&self.db) {
             return Ok(Value::Null);
         }
         let who = format!("run:{run}");
@@ -418,7 +436,7 @@ impl Host {
                 }
             });
         }
-        Host { db, home, secrets, rt, mode, live: Mutex::new(HashMap::new()), running: Mutex::new(HashMap::new()), input: tokio::sync::Mutex::new(()) }
+        Host { db, home, secrets, rt, mode, live: Mutex::new(HashMap::new()), running: Mutex::new(HashMap::new()), input: tokio::sync::Mutex::new(()), rounds: Mutex::new(HashMap::new()) }
     }
 
     fn channels(&self, bot: i64) -> runtime::Channels {
@@ -491,6 +509,114 @@ impl Host {
     }
 
     /// A reply task ended: forget its Stop handle, unless a newer reply in the same chat has replaced it.
+    /// Photos pasted or dropped into the app (saved by save_media); only files inside media/ are accepted.
+    fn media(&self, a: &Value) -> Result<Vec<PathBuf>> {
+        let media = self.home.join("media");
+        // Resolved first, so "media/../mimir.db" can't pass for a file in media/.
+        let media = media.canonicalize().unwrap_or(media);
+        Ok(arg::<Option<Vec<String>>>(a, "images")?
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| PathBuf::from(p).canonicalize().ok())
+            .filter(|p| p.starts_with(&media) && p.is_file())
+            .collect())
+    }
+
+    /// A group chat's round (group.rs): the person's message answered by one bot at a time (those it names, else the one
+    /// they picked, else whoever spoke last), and by whoever a reply brings in, at most `ROUND_REPLIES` replies in all;
+    /// then the person is next. Stop ends the whole round; a reply that fails or is cut off ends it too, and says so.
+    /// Only this, the person's own message in the app, starts a round: routines, hand-offs and guests never do.
+    async fn group_round(&self, chat: i64, text: String, pick: Option<i64>, images: Vec<PathBuf>) -> Result<Value> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.db.is_group(chat) {
+            bail!("that isn't a group chat");
+        }
+        if self.db.group_present(chat)?.len() < crate::db::GROUP_MIN {
+            bail!("this group needs at least two bots to answer; add one in its settings");
+        }
+        if text.trim().is_empty() && images.is_empty() {
+            bail!("nothing to send");
+        }
+        let mut queue: std::collections::VecDeque<(i64, Option<(i64, String)>)> = crate::group::who_answers(&self.db, chat, &text, pick)?.into_iter().map(|b| (b, None)).collect();
+        let round = Arc::new(Round::default());
+        {
+            let mut rounds = self.rounds.lock().unwrap();
+            if rounds.contains_key(&chat) {
+                bail!("the bots are still answering here; wait for them or press Stop");
+            }
+            rounds.insert(chat, round.clone());
+        }
+        struct Ends<'a>(&'a Host, i64);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.rounds.lock().unwrap().remove(&self.1);
+            }
+        }
+        let _ends = Ends(self, chat);
+        let name = |b: i64| self.db.bot(b).map(|b| b.name).unwrap_or_else(|_| format!("Bot {b}"));
+        let (mut replies, mut images) = (0, images);
+        while let Some((bot, by)) = queue.pop_front() {
+            if round.stopped.load(SeqCst) {
+                bail!("stopped");
+            }
+            // The hard limit: whoever is still to answer waits for the person.
+            if replies >= crate::group::ROUND_REPLIES {
+                queue.push_front((bot, by));
+                break;
+            }
+            let first = replies == 0;
+            let provider = self.provider(bot)?;
+            // A bot with no session of its own to remember by (an account handed no history) gets the whole conversation.
+            let all = provider.uses_history() || self.db.session(bot, chat)?.is_none();
+            let g = crate::group::turn(&self.db, chat, bot, all, first, by.as_ref().map(|(b, r)| (*b, r.as_str())))?;
+            round.bot.store(bot, SeqCst);
+            let (db, said, imgs) = (self.db.clone(), text.clone(), std::mem::take(&mut images));
+            let (task, watch) = crate::live::spawn_reply(boxed(move || async move {
+                let mut ctx = ToolCtx::new(db, bot, chat);
+                ctx.images = imgs;
+                ctx.group = Some(g);
+                crate::turn_run(&provider, &ctx, Trigger::Message(&said)).await
+            }));
+            crate::live::guard(self.db.clone(), bot, chat, &watch);
+            // Only the first reply saves the person's message (on a Stop or a cut too).
+            let asked = if first { text.clone() } else { String::new() };
+            let saved = save_if_cut(&self.db, bot, chat, &asked, &watch);
+            let me = task.id();
+            self.running.lock().unwrap().insert((bot, chat), (task.abort_handle(), asked));
+            // A Stop that came in between two replies: this one ends before it begins.
+            if round.stopped.load(SeqCst) {
+                Box::pin(self.stop_local(bot, chat, Some(me))).await?;
+            }
+            let out = task.await;
+            self.finished((bot, chat), me);
+            match out {
+                Ok(Ok((run, _))) => {
+                    replies += 1;
+                    // Who it brought in answers next (a bot still in the group, not itself), ahead of others still to answer.
+                    let next: Option<Value> = self.db.setting_take(&crate::group::next_key(run))?.and_then(|v| serde_json::from_str(&v).ok());
+                    if let Some(n) = next
+                        && let Some(id) = n["bot"].as_i64().filter(|id| *id != bot && self.db.group_present(chat).is_ok_and(|p| p.iter().any(|m| m.0 == *id)))
+                    {
+                        queue.retain(|q| q.0 != id);
+                        queue.push_front((id, Some((bot, n["reason"].as_str().unwrap_or("").to_string()))));
+                    }
+                }
+                Ok(Err(e)) => bail!("{} couldn't answer, so the bots stopped here: {e:#}", name(bot)),
+                Err(e) if e.is_cancelled() => match watch.ended().await.why {
+                    Some(why) => {
+                        saved.await??;
+                        bail!("cut off: {}", crate::db::cut_error(why))
+                    }
+                    None => bail!("stopped"),
+                },
+                Err(e) => bail!("the reply crashed: {e}"),
+            }
+        }
+        // Still to answer when the limit came: named, so the person can ask them.
+        let waiting: Vec<String> = queue.iter().map(|(b, _)| name(*b)).collect();
+        ok(json!({"replies": replies, "waiting": waiting}))
+    }
+
     fn finished(&self, key: (i64, i64), task: tokio::task::Id) {
         let mut running = self.running.lock().unwrap();
         if running.get(&key).is_some_and(|(h, _)| h.id() == task) {
@@ -1101,7 +1227,8 @@ impl Host {
             "conversation" => {
                 let (bot, chat): (i64, i64) = (arg(a, "bot_id")?, arg(a, "chat_id")?);
                 let c: Value = self.db.setting(&crate::tidy::catch_up_key(bot, chat))?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-                ok(json!({"tainted": self.db.conv_tainted(bot, chat)?, "title": c["title"], "so_far": c["so_far"]}))
+                let tainted = if self.db.is_group(chat) { self.db.group_tainted(chat)? } else { self.db.conv_tainted(bot, chat)? };
+                ok(json!({"tainted": tainted, "title": c["title"], "so_far": c["so_far"]}))
             }
             // Each bot's title for its chat on this computer, for the sidebar.
             "chat_titles" => ok(self
@@ -1115,12 +1242,17 @@ impl Host {
                 .collect::<Vec<_>>()),
             "new_conversation" => {
                 let (bot, chat): (i64, i64) = (arg(a, "bot_id")?, arg(a, "chat_id")?);
-                // A fresh start gets a title of its own once its first exchange is in.
-                self.db.setting_take(&crate::tidy::catch_up_key(bot, chat))?;
-                if let (Some(s), Ok(p)) = (self.db.session(bot, chat)?, self.provider(bot)) {
-                    p.forget_session(&s);
+                // In a group chat, every bot in it starts afresh: what one read counts for all of them.
+                let bots = if self.db.is_group(chat) { self.db.group_members(chat)?.into_iter().map(|m| m.bot_id).collect() } else { vec![bot] };
+                for bot in bots {
+                    // A fresh start gets a title of its own once its first exchange is in.
+                    self.db.setting_take(&crate::tidy::catch_up_key(bot, chat))?;
+                    if let (Some(s), Ok(p)) = (self.db.session(bot, chat)?, self.provider(bot)) {
+                        p.forget_session(&s);
+                    }
+                    self.db.set_session(bot, chat, None)?;
                 }
-                ok(self.db.set_session(bot, chat, None)?)
+                ok(())
             }
             // Branch from a message: a fresh conversation that opens with the chat up to it.
             "branch" => {
@@ -1641,6 +1773,8 @@ impl Host {
             // A reply in progress: the text so far, what it's doing now, the steps it has finished, and its checklist.
             "live" => {
                 let (bot, chat): (i64, i64) = (arg(a, "bot_id")?, arg(a, "chat_id")?);
+                // A group chat's round: whichever of its bots is answering now (`bot_id` says which).
+                let bot = self.rounds.lock().unwrap().get(&chat).map_or(bot, |r| r.bot.load(std::sync::atomic::Ordering::SeqCst));
                 let done = match self.db.running_run(bot, chat)? {
                     // Ticking the checklist shows as the checklist itself.
                     Some(run) => self.db.tool_calls(run)?.into_iter().filter(|c| c.tool != "progress_set").map(|c| json!({"summary": c.summary, "ok": c.ok, "decision": c.decision})).collect(),
@@ -1650,7 +1784,7 @@ impl Host {
                 // Its clock, from the server: when it started (a timer that survives leaving the chat), when the notice
                 // shows, when it's stopped unless you press Wait. `now` for a UI on another clock.
                 let clock = self.reply_in(bot, chat).map(|r| r.clock());
-                ok(json!({"draft": crate::live::get(bot, chat).map(|d| crate::redact::draft(&self.db, &d)), "step": crate::live::step(bot, chat), "done": done, "checklist": checklist, "computer": self.computer_now(bot, chat)?, "clock": clock, "now": crate::db::now()}))
+                ok(json!({"bot_id": bot, "draft": crate::live::get(bot, chat).map(|d| crate::redact::draft(&self.db, &d)), "step": crate::live::step(bot, chat), "done": done, "checklist": checklist, "computer": self.computer_now(bot, chat)?, "clock": clock, "now": crate::db::now()}))
             }
             // Stop from the Runs list or Running now, for exactly this run: a reply in a messaging app (it records itself as
             // stopped and says so there), or one in the app (below). False when it isn't running any more, or isn't a
@@ -1698,7 +1832,18 @@ impl Host {
                 ok(chat != crate::INCOGNITO_CHAT && !text.trim().is_empty() && crate::live::steer(bot, chat, text.trim()))
             }
             // Stop the reply in progress: kill the turn, keep what was asked and written so far.
-            "stop" => Box::pin(self.stop_local(arg(a, "bot_id")?, arg(a, "chat_id")?, None)).await,
+            // In a group chat, Stop ends the whole round: the reply being written, and nobody answers after it.
+            "stop" => {
+                let (bot, chat): (i64, i64) = (arg(a, "bot_id")?, arg(a, "chat_id")?);
+                let bot = match self.rounds.lock().unwrap().get(&chat) {
+                    Some(r) => {
+                        r.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                        r.bot.load(std::sync::atomic::Ordering::SeqCst)
+                    }
+                    None => bot,
+                };
+                Box::pin(self.stop_local(bot, chat, None)).await
+            }
             // Everything being worked on right now, every run of every bot (two at once by the same bot included), for
             // Running now on Today. See `running_now`.
             "running_now" => ok(self.running_now()?),
@@ -2340,16 +2485,7 @@ impl Host {
                 }
                 let provider = self.provider(bot)?;
                 let text: String = arg(a, "text")?;
-                // Photos pasted or dropped into the app (saved by save_media); only files inside media/ are accepted.
-                let media = self.home.join("media");
-                // Resolved first, so "media/../mimir.db" can't pass for a file in media/.
-                let media = media.canonicalize().unwrap_or(media);
-                let images: Vec<PathBuf> = arg::<Option<Vec<String>>>(a, "images")?
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|p| PathBuf::from(p).canonicalize().ok())
-                    .filter(|p| p.starts_with(&media) && p.is_file())
-                    .collect();
+                let images = self.media(a)?;
                 // Run as a task so Stop can cancel it (dropping it kills the CLI process too).
                 let (db, asked) = (self.db.clone(), text.clone());
                 let (task, watch) = crate::live::spawn_reply(boxed(move || async move {
@@ -2376,6 +2512,41 @@ impl Host {
                     },
                     Err(e) => bail!("the reply crashed: {e}"),
                 }
+            }
+            // Group chats (db/groups.rs, group.rs): yours alone, made and changed only here, in the app.
+            "groups" => ok(self.db.groups()?.into_iter().map(|(chat, members)| json!({"chat_id": chat, "members": members})).collect::<Vec<_>>()),
+            "save_group" => {
+                let (name, bots): (String, Vec<i64>) = (arg::<Option<String>>(a, "name")?.unwrap_or_default(), arg(a, "bots")?);
+                match arg::<Option<i64>>(a, "chat_id")? {
+                    Some(chat) => {
+                        self.db.group_update(chat, &name, &bots)?;
+                        ok(chat)
+                    }
+                    None => ok(self.db.group_create(&name, &bots)?),
+                }
+            }
+            "delete_group" => {
+                let chat: i64 = arg(a, "chat_id")?;
+                if !self.db.is_group(chat) {
+                    bail!("that isn't a group chat");
+                }
+                if self.rounds.lock().unwrap().contains_key(&chat) {
+                    bail!("the bots are still answering here; stop them first");
+                }
+                for m in self.db.group_members(chat)? {
+                    if let (Some(s), Ok(p)) = (self.db.session(m.bot_id, chat)?, self.provider(m.bot_id)) {
+                        p.forget_session(&s);
+                    }
+                }
+                self.db.group_delete(chat)?;
+                // Its files folder (never a bot's working folder: those belong to the bot).
+                let _ = std::fs::remove_dir_all(crate::files::root(&self.db, chat));
+                ok(())
+            }
+            // The person's message in a group chat: its round (`group_round`). `bot_id`: the bot they picked to answer.
+            "send_group" => {
+                let images = self.media(a)?;
+                Box::pin(self.group_round(arg(a, "chat_id")?, arg(a, "text")?, arg(a, "bot_id")?, images)).await
             }
             // The Library (shelf.rs): what the bots made, from every bot, with earlier versions. For the person in the app only.
             "shelf" => ok(json!({"items": crate::shelf::list(&self.db, &self.home)?, "can_open": is_desktop()})),
@@ -3161,5 +3332,85 @@ mod tests {
         assert_eq!(db.runs(None, 10).unwrap().into_iter().find(|r| r.id == routine).unwrap().status, "running", "the routine goes on");
         assert_eq!(wait(run).await, json!(false), "too late");
         host.running.lock().unwrap().clear();
+    }
+
+    /// #341: bots in a group chat that keep bringing each other in never talk on by themselves: the person's message gets
+    /// four replies, one at a time, and whoever was to answer next waits for the person, named.
+    #[tokio::test]
+    async fn a_group_round_ends_after_four_replies_one_at_a_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (n, m) = (now.clone(), most.clone());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut s, _)) = l.accept().await {
+                let (now, most) = (n.clone(), m.clone());
+                tokio::spawn(async move {
+                    most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+                    let mut req = vec![];
+                    let mut buf = vec![0u8; 65536];
+                    let body = loop {
+                        let Ok(k) = s.read(&mut buf).await else { return };
+                        req.extend_from_slice(&buf[..k]);
+                        let t = String::from_utf8_lossy(&req).to_string();
+                        let len = t.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()));
+                        if let Some((h, len)) = t.find("\r\n\r\n").zip(len).filter(|(h, len)| req.len() >= h + 4 + len) {
+                            break t[h + 4..h + 4 + len].to_string();
+                        }
+                        if k == 0 {
+                            return;
+                        }
+                    };
+                    // Each bot brings in the other, every time it may; after the tool's answer it says a line.
+                    let v: Value = serde_json::from_str(&body).unwrap();
+                    let msgs = v["messages"].as_array().unwrap();
+                    let (me, other) = if msgs[0]["content"].as_str().unwrap_or("").starts_with("Your name is Ada.") { ("Ada", "Bea") } else { ("Bea", "Ada") };
+                    let offered = v["tools"].as_array().is_some_and(|t| t.iter().any(|t| t["function"]["name"] == "bring_in"));
+                    let msg = if msgs.last().unwrap()["role"] == "tool" || !offered {
+                        json!({"role": "assistant", "content": format!("{me} here.")})
+                    } else {
+                        let args = json!({"bot": other, "reason": "your turn"}).to_string();
+                        json!({"role": "assistant", "content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bring_in", "arguments": args}}]})
+                    };
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    now.fetch_sub(1, SeqCst);
+                    let body = json!({"choices": [{"message": msg}], "usage": {"prompt_tokens": 3, "completion_tokens": 2}}).to_string();
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                });
+            }
+        });
+        let home = Home::new("group-round");
+        let host = Host::new(Db::open(&home.0.join("mimir.db")).unwrap(), home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        let db = host.db.clone();
+        reserve_run_range(&db, 960_000);
+        let bot = |name: &str| db.bot_save(&Bot { id: 0, name: name.into(), provider: "openai".into(), model: "m".into(), base_url: format!("http://{addr}/v1"), tools: String::new(), ..db.bot(1).unwrap() }).unwrap();
+        let (ada, bea) = (bot("Ada"), bot("Bea"));
+        let g = db.group_create("", &[ada, bea]).unwrap();
+        let r = host.call("send_group", &json!({"chat_id": g, "text": "hello both"})).await.unwrap();
+        assert_eq!(r, json!({"replies": 4, "waiting": ["Ada"]}));
+        assert_eq!(most.load(SeqCst), 1, "one bot at a time");
+        let said: Vec<(i64, String)> = db.messages(g, 20).unwrap().into_iter().map(|m| (m.bot_id, m.role)).collect();
+        let a = "assistant".to_string();
+        assert_eq!(said, vec![(ada, "user".into()), (ada, a.clone()), (bea, a.clone()), (ada, a.clone()), (bea, a)], "the person's message once, then four replies");
+        let runs = || -> Vec<(i64, Option<String>, bool)> {
+            let c = db.c();
+            let mut st = c.prepare("SELECT bot_id, asked, tainted FROM runs WHERE chat_id=?1 ORDER BY id").unwrap();
+            st.query_map([g], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|r| r.unwrap()).collect()
+        };
+        // What the person asked is the first bot's alone: a bot brought in answers another bot's request, not theirs.
+        let asked: Vec<_> = runs().into_iter().map(|r| (r.0, r.1)).collect();
+        assert_eq!(asked, vec![(ada, Some("hello both".into())), (bea, None), (ada, None), (bea, None)]);
+        // Once one bot's conversation there has read outside content, every bot answering there has too.
+        db.conv_taint(ada, g).unwrap();
+        host.call("send_group", &json!({"chat_id": g, "text": "@Bea and you?"})).await.unwrap();
+        assert!(runs()[4..].iter().all(|r| r.2) && runs()[4].0 == bea, "{:?}", runs());
+        // A round already under way: a second message to the group waits for it (it can't start another).
+        host.rounds.lock().unwrap().insert(g, Arc::default());
+        assert!(host.call("send_group", &json!({"chat_id": g, "text": "again"})).await.unwrap_err().to_string().contains("still answering"));
+        host.rounds.lock().unwrap().clear();
+        // Not a group: refused.
+        assert!(host.call("send_group", &json!({"chat_id": LOCAL_CHAT, "text": "hi"})).await.unwrap_err().to_string().contains("isn't a group"));
     }
 }

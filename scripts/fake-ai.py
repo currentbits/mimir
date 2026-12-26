@@ -13,6 +13,7 @@ replies "DONE <tool>: <the tool's result>":
     FORGET <n> → memory_forget(n)    CHOOSE → ask_choice    FILE → file_write    LIST FILES → file_list    DELETE ROUTINE <n> → routine_delete(n)
     SEND FILE → send_file(notes/trip.md)    CARD → card_write(Shopping: oat milk, eggs)
     SHOW CARD → demo__show(Cape Town), the interactive card of scripts/fake-mcp-app.py
+    BRING <Name> → bring_in(<Name>) in a group chat: the first name after BRING that isn't the bot's own
 
 A comment on part of a file or card (the app's "Ask for a change") looks at the person's words under the quoted part:
 SHORTER changes just that part (file_write mode part, or card_write part), keeping its first line with " (shorter)";
@@ -164,6 +165,10 @@ class H(BaseHTTPRequestHandler):
             return self.reply({"role": "assistant", "content": "URGENT\nYour flight is DELAYED by 3 hours."})
         if call := comment_call(last_user):
             return self.reply({"role": "assistant", "content": None, "tool_calls": [{"id": "call1", "type": "function", "function": {"name": call[0], "arguments": json.dumps(call[1])}}]})
+        # The latest line that says BRING: in a group chat, the person's message is one line of the conversation handed over.
+        if others := [n for n in re.findall(r"BRING (\w+)", ([l for l in last_user.splitlines() if "BRING" in l] or [""])[-1]) if n.lower() != bot.lower()]:
+            return self.reply({"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call1", "type": "function", "function": {"name": "bring_in", "arguments": json.dumps({"bot": others[0], "reason": "its turn"})}}]})
         for word, tool, args in SCRIPT:
             if word in last_user:
                 return self.reply({"role": "assistant", "content": None, "tool_calls": [

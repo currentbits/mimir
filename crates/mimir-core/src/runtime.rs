@@ -770,7 +770,13 @@ pub(crate) fn says_yes(said: &str) -> bool {
 
 /// Whether a chat can be the decisions chat: paired, private, yours (not a guest's), and in a messaging app.
 pub(crate) fn decisions_ok(db: &Db, chat: i64) -> bool {
-    chat != crate::host::LOCAL_CHAT && chat != crate::INCOGNITO_CHAT && db.is_paired(chat).unwrap_or(false) && db.chat_private(chat) && !db.chat_guest(chat)
+    chat != crate::host::LOCAL_CHAT && chat != crate::INCOGNITO_CHAT && !crate::host::is_group_chat(chat) && db.is_paired(chat).unwrap_or(false) && db.chat_private(chat) && !db.chat_guest(chat)
+}
+
+/// A chat of the person's alone: the app's own chat or one of its group chats (only you and your bots), or your own
+/// private chat in a messaging app. Not a guest's, a messaging group's, incognito or a chat API token's.
+pub(crate) fn persons_own(db: &Db, chat: i64) -> bool {
+    chat == crate::host::LOCAL_CHAT || db.is_group(chat) || decisions_ok(db, chat)
 }
 
 /// A private messaging chat can only list tasks explicitly added through this command

@@ -19,6 +19,10 @@ export type Rehearsed = { reply: string; would: string[]; looked: string[]; run?
 
 export type Chat = { chat_id: number; title: string; memories: number; channel: string; guest?: boolean; household?: boolean; family?: boolean; private?: boolean }
 
+/** A bot in a group chat; one that left (taken out or deleted) keeps its name, for what it said there. */
+export type Member = { bot_id: number; name: string; gone: boolean }
+export type GroupInfo = { chat_id: number; members: Member[] }
+
 export type Kind = 'convention' | 'knowledge' | 'task'
 
 export type Delivery = 'now' | 'digest' | 'log' | 'card'

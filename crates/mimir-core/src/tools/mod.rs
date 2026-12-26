@@ -74,6 +74,9 @@ pub struct ToolCtx {
     pub person: Option<i64>,
     /// The Telegram message this reply answers, kept until its run starts (`Db::run_start_message`). Host-side only.
     pub(crate) held: Option<String>,
+    /// A turn in a group chat's round (group.rs): what it's handed of the group, and whether the person's message is
+    /// its own. Host-side only.
+    pub group: Option<crate::group::GroupTurn>,
     /// External tool servers started during this turn (killed when the turn's context is dropped).
     pub(crate) ext: Arc<tokio::sync::Mutex<std::collections::HashMap<String, crate::ext::Client>>>,
     /// The browser's current page, for checking where a saved login may be typed.
@@ -117,6 +120,7 @@ impl ToolCtx {
             images: vec![],
             person: None,
             held: None,
+            group: None,
             ext: Arc::default(),
             page_url: Arc::default(),
             raw_result: Arc::default(),
@@ -311,7 +315,7 @@ pub(crate) fn ws(ctx: &ToolCtx) -> Result<i64> {
 
 /// Asked by the person alone: from the app, or their own private chat (not a guest's, a group's or incognito).
 pub(crate) fn mine(ctx: &ToolCtx) -> bool {
-    !ctx.incognito() && (ctx.ask_chat == crate::host::LOCAL_CHAT || crate::runtime::decisions_ok(&ctx.db, ctx.ask_chat))
+    !ctx.incognito() && crate::runtime::persons_own(&ctx.db, ctx.ask_chat)
 }
 
 pub async fn call(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
@@ -2111,6 +2115,46 @@ mod tests {
         assert!(db.approvals_pending().unwrap().iter().any(|a| a.tool == "send_file" && a.kind == "send"));
         assert!(!usable(&ToolCtx::new(db.clone(), 1, crate::INCOGNITO_CHAT), "send_file"));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #341: bringing another bot in is offered only to a reply in a group chat, for a bot of that group other than itself,
+    /// once a reply; a group is the person's own chat, but never one a decision or a phone message goes to.
+    #[tokio::test]
+    async fn bring_in_only_in_a_group_reply_for_another_of_its_bots() {
+        let p = std::env::temp_dir().join(format!("mimir-bring-in-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let bot = |name: &str| db.bot_save(&crate::db::Bot { id: 0, name: name.into(), ..db.bot(1).unwrap() }).unwrap();
+        let (ada, bea, cy) = (bot("Ada"), bot("Bea"), bot("Cy"));
+        let g = db.group_create("", &[ada, bea]).unwrap();
+        let run = db.run_start(ada, g, "message", None, "test").unwrap();
+        let ctx = ToolCtx::new(db.clone(), ada, g).with_run(Some(run));
+        assert!(usable(&ctx, "bring_in"));
+        assert!(!usable(&ToolCtx::new(db.clone(), ada, crate::host::LOCAL_CHAT), "bring_in"), "not in the app's own chat");
+        let mut other = ToolCtx::new(db.clone(), ada, g);
+        other.unattended = true;
+        assert!(!usable(&other, "bring_in"), "not a routine's run");
+        let mut other = ToolCtx::new(db.clone(), ada, g);
+        other.depth = 1;
+        assert!(!usable(&other, "bring_in"), "not another bot's task");
+        let mut other = ToolCtx::new(db.clone(), ada, g);
+        other.rehearsal = true;
+        assert!(!usable(&other, "bring_in"), "not a rehearsal");
+        let bring = |who: &str| {
+            let (ctx, args) = (ctx.clone(), json!({"bot": who, "reason": "knows hotels"}));
+            async move { super::builtin::exec(&ctx, "bring_in", &args).await }
+        };
+        assert!(bring("Ada").await.unwrap_err().to_string().contains("that's you"));
+        assert!(bring("Cy").await.unwrap_err().to_string().contains("no bot called Cy"), "a bot outside the group");
+        assert!(bring("@bea").await.unwrap().starts_with("Bea answers after you"));
+        let next: Value = serde_json::from_str(&db.setting(&crate::group::next_key(run)).unwrap().unwrap()).unwrap();
+        assert_eq!(next, json!({"bot": bea, "reason": "knows hotels"}));
+        assert!(bring("Bea").await.unwrap_err().to_string().contains("one per reply"));
+        assert!(super::builtin::exec(&ToolCtx::new(db.clone(), ada, g), "bring_in", &json!({"bot": "Bea", "reason": "x"})).await.is_err(), "only in a reply");
+        // The person's own chat for what stays theirs (in_own_chat, files, memory), but nothing goes out from it.
+        assert!(crate::runtime::persons_own(&db, g) && !crate::runtime::decisions_ok(&db, g));
+        assert_eq!(db.chat_address(g).unwrap(), None);
+        db.bot_delete(cy).unwrap();
     }
 
     #[tokio::test]
