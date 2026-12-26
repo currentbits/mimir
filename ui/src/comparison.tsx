@@ -2,11 +2,14 @@
 // numbers as numbers, dates as dates), rows can be starred onto a shortlist, a filter narrows a long table, and the
 // rows in view copy into a spreadsheet or save as CSV, with formula-like cells defused. Cells still render through
 // the reply's own inline Markdown, so links keep their safety (opened outside the app, real host shown).
-// Small tables stay plain; see `interactive` in comparison.core.
+// Small tables stay plain; see `interactive` in comparison.core. A table a chart makes sense for (or a `chart` tool's
+// numbers) also switches to a chart (chart.tsx).
 import './comparison.css'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { copyText, saveDownload } from './api'
 import { Icon, tell } from './ui'
+import { Chart } from './chart'
+import { fromTable, type ChartData } from './chart.core'
 import {
   FILTER_ROWS, kindOf, matches, nextSort, plain, sortRows, toCsv, toTsv, visibleRows,
   type ColumnKind, type Sort,
@@ -19,10 +22,12 @@ type Props = {
   rows: string[][]
   /** The reply's inline renderer, so cells look and link exactly as the rest of the reply does. */
   render: (md: string) => ReactNode[]
+  /** A `chart` tool's numbers: shown as a chart first, with this table a tap away. */
+  chart?: ChartData
 }
 
 /** Mount it with `key={fingerprint(rows)}`: new content starts from a clean sort, filter and shortlist. */
-export function ComparisonTable({ rows: all, render }: Props) {
+export function ComparisonTable({ rows: all, render, chart: given }: Props) {
   const header = useMemo(() => all[0] ?? [], [all])
   const body = useMemo(() => all.slice(1), [all])
   const width = header.length
@@ -35,6 +40,10 @@ export function ComparisonTable({ rows: all, render }: Props) {
   const [onlyPicked, setOnlyPicked] = useState(false)
   const [done, setDone] = useState<'copy' | 'csv' | null>(null)
   const [said, setSaid] = useState('')
+  // Only offered where a chart makes sense; the table stays the default for a table the bot wrote.
+  const drawn = useMemo(() => given ?? fromTable(all), [given, all])
+  const [view, setView] = useState<'table' | 'chart'>(given ? 'chart' : 'table')
+  const charted = !!drawn && view === 'chart'
   const hint = useId()
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
@@ -75,25 +84,33 @@ export function ComparisonTable({ rows: all, render }: Props) {
     e => tell(`Couldn't save the table: ${e}`))
 
   const clear = () => { setQuery(''); setOnlyPicked(false) }
+  const show = (v: 'table' | 'chart') => { setView(v); announce(v === 'chart' ? 'Showing the chart.' : 'Showing the table.') }
 
   return (
-    <div className="cmp">
+    <div className={drawn ? 'cmp cmp-wide' : 'cmp'}>
       <div className="cmp-bar" role="toolbar" aria-label="Table tools">
-        {body.length >= FILTER_ROWS && (
+        {given?.title && <span className="cmp-title">{given.title}</span>}
+        {drawn && (
+          <div className="segmented cmp-view" role="group" aria-label="Show as">
+            <button type="button" className={charted ? undefined : 'on'} aria-pressed={!charted} onClick={() => show('table')}>Table</button>
+            <button type="button" className={charted ? 'on' : undefined} aria-pressed={charted} onClick={() => show('chart')}>Chart</button>
+          </div>
+        )}
+        {!charted && body.length >= FILTER_ROWS && (
           <label className="cmp-filter">
             <Icon name="search" size={13} />
             <input className="input" type="search" value={query} placeholder="Filter rows" aria-label="Filter rows"
               onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery('') } }} />
           </label>
         )}
-        {picked.size > 0 && (
+        {!charted && picked.size > 0 && (
           <button type="button" className={`cmp-chip${showOnly ? ' on' : ''}`} aria-pressed={showOnly} onClick={() => setOnlyPicked(v => !v)}
             title={showOnly ? 'Show every row' : 'Show only shortlisted rows'}>
             <Star on={showOnly} />Shortlist<span className="cmp-n">{picked.size}</span>
           </button>
         )}
         <span className="cmp-grow" />
-        {narrowed && <span className="cmp-count">{order.length} of {body.length}</span>}
+        {!charted && narrowed && <span className="cmp-count">{order.length} of {body.length}</span>}
         <button type="button" className="btn btn-ghost btn-sm cmp-act" onClick={copy} disabled={!order.length}
           title={narrowed ? 'Copy the rows in view, for a spreadsheet' : 'Copy the table, for a spreadsheet'}>
           <Icon name={done === 'copy' ? 'check' : 'copy'} size={13} /><span className="cmp-act-label">{done === 'copy' ? 'Copied' : 'Copy'}</span>
@@ -106,7 +123,7 @@ export function ComparisonTable({ rows: all, render }: Props) {
       <span id={hint} className="cmp-sr">Press to sort; press again to reverse, a third time for the original order.</span>
       <span className="cmp-sr" role="status" aria-live="polite">{said}</span>
 
-      <div className="md-table cmp-scroll"><table>
+      {charted ? <Chart data={drawn} /> : <div className="md-table cmp-scroll"><table>
         <thead><tr>
           <th scope="col" className="cmp-pick"><span className="cmp-sr">Shortlist</span></th>
           {header.map((c, j) => {
@@ -148,7 +165,7 @@ export function ComparisonTable({ rows: all, render }: Props) {
             </td></tr>
           )}
         </tbody>
-      </table></div>
+      </table></div>}
     </div>
   )
 }

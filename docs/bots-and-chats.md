@@ -302,6 +302,24 @@ Bots answer in the language you write in. What Mimir itself says in the chat app
 buttons, errors, the digest, the weekly "what I learned", the Telegram "/" menu) follows Settings → Language: English
 or Dutch so far, by default the computer's language (a server's: its `LANG`). The app itself is still English.
 
+## Tables and charts in replies
+
+A table in a reply with three rows or more sorts by any column (prices and numbers as numbers, dates as dates), stars
+rows onto a shortlist, filters a long one, and copies into a spreadsheet or saves as CSV. When it has a column of names
+or dates and one to four columns of amounts in one unit (prices in dollars, percentages), **Table / Chart** above it
+shows those amounts as a chart: a line for dates in order, bars otherwise. The table stays the default, and nothing is
+sent to the AI for it.
+
+A bot can also draw a chart itself with the `chart` tool (spending by month, a price a check watched, a habit): a line
+or bars, up to four series and 100 points. In the app it shows under the reply with its numbers a tap away as a
+table; Telegram, Slack, Discord, Signal and WhatsApp get a picture of it after the reply, with one line in its place
+that gives the title and the main numbers, for anyone who can't see the picture. If the picture can't be drawn, the
+numbers go as a table instead. A chart is part of its reply: it's in the chat's history, search, export and the
+Library as long as the reply is, and goes when the reply does. Not in incognito.
+
+Point at a chart (or tap it, or focus it and use the arrow keys) to read each value; a screen reader hears what the
+chart shows first. Each series has its own colour and shape, named in a legend.
+
 ## Photos, voice notes and files
 
 Send a photo on Telegram, Slack or Discord (up to 4 at once there), or paste or drop one into the app's chat, and the

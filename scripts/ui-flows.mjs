@@ -88,6 +88,11 @@ const cardBoxes = (pg = p) => pg.evaluate(() => {
   await fresh.getByLabel('Filter rows').fill('')
   await fresh.locator('.cmp-chip').click()
   check('shortlist follows the item through filtering', await rows.count() === 1 && (await rows.first().innerText()).includes('Ultra'))
+  // Prices in one unit can be seen as a chart, every row of them; the table stays the default and comes back.
+  await fresh.getByRole('button', { name: 'Chart', exact: true }).click()
+  check('a table of prices can be seen as a chart', await fresh.locator('.chart .chart-bars path').count() === 6 && await fresh.locator('.chart-plot').isVisible())
+  await fresh.getByRole('button', { name: 'Table', exact: true }).click()
+  check('and back as the table', await fresh.locator('.cmp-scroll').isVisible())
   check('rehearsing leaves accounts and chats alone', !writes.length && await fresh.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await fresh.close()
 }
@@ -286,6 +291,20 @@ await say('check the title')
 check('Search replies', await until(async () => (await main()).includes('SEARCH-ANSWER')))
 await bot('Ada').click(); await p.waitForTimeout(800)
 check("Ada's thread is back, without Search's", (await main()).includes('OK: hello Ada') && !(await main()).includes('SEARCH-ANSWER: the title tag is fine (asked: check the title)'))
+
+// A chart tool's numbers: drawn in the reply, a point read with the keyboard, the numbers a tap away as a table.
+await say('draw a CHART of my spending')
+const chartMsg = p.locator('.msg-bot').filter({ hasText: 'Spending per month' }).last()
+check('a chart shows in the reply', await until(() => chartMsg.locator('.chart-plot svg').isVisible()))
+check('a line and a shape per series, named in a legend', await chartMsg.locator('.chart-stroke').count() === 2 && (await chartMsg.locator('.chart-legend').innerText()).includes('Eating out'))
+await chartMsg.locator('.chart-plot').focus()
+await p.keyboard.press('End')
+check('the keyboard reads a point aloud and on screen', await until(async () => (await chartMsg.locator('.chart-tip').innerText()).includes('May')
+  && (await chartMsg.locator('[role=status]').allTextContents()).join(' ').includes('Eating out €140')))
+await p.keyboard.press('Escape')
+await chartMsg.getByRole('button', { name: 'Table', exact: true }).click()
+check('its numbers are a table a tap away', await chartMsg.locator('.cmp-scroll tbody tr').count() === 5 && (await chartMsg.locator('.cmp-scroll tbody tr').first().innerText()).includes('€320'))
+await chartMsg.getByRole('button', { name: 'Chart', exact: true }).click()
 
 // "@Search …" from Ada's own chat: your message stays on screen while Search answers, then Search's chat opens
 await say('@Search SLOW about meta tags'); await p.waitForTimeout(700)

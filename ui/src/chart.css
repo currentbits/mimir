@@ -1,0 +1,75 @@
+/* Charts in replies (chart.tsx). One design with the chat apps' picture (chart.rs): series colours in a fixed order
+   that stays apart for colour-blind eyes (each its own step for dark), text in text colours, a hairline grid. */
+
+.chart {
+  --c0: #257de0; --c1: #f47230; --c2: #00b894; --c3: #f2a600;
+  --chart-ring: var(--bubble, var(--surface));
+  position: relative; margin: 0; min-width: 0; width: 100%;
+}
+@media (prefers-color-scheme: dark) {
+  .chart { --c0: #338ced; --c1: #e76624; --c2: #00a888; --c3: #d28e05; }
+}
+.pinned-card .chart, .sample-body .chart { --chart-ring: var(--surface); }
+
+.chart-c0 { fill: var(--c0); stroke: var(--c0); }
+.chart-c1 { fill: var(--c1); stroke: var(--c1); }
+.chart-c2 { fill: var(--c2); stroke: var(--c2); }
+.chart-c3 { fill: var(--c3); stroke: var(--c3); }
+.chart-bars path, .chart-legend svg *, .chart-tip svg * { stroke: none; }
+
+.chart-legend { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0 0 6px; padding: 0; list-style: none; font-size: 12.5px; color: var(--text-2); }
+.chart-legend li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.chart-legend svg, .chart-tip svg { flex: none; }
+.chart-caption { margin: 0 0 4px; font-size: 12.5px; color: var(--text-2); }
+
+.chart-plot { position: relative; border-radius: 6px; outline: none; touch-action: pan-y; }
+.chart-plot:focus-visible { box-shadow: 0 0 0 2px var(--focus); }
+.chart-plot svg { display: block; overflow: visible; }
+
+.chart-grid { stroke: var(--line); stroke-width: 1; }
+.chart-zero { stroke: var(--line-strong); stroke-width: 1; }
+.chart-tick { fill: var(--text-3); stroke: none; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.chart-value { fill: var(--text); stroke: none; font-size: 11.5px; font-weight: 550; font-variant-numeric: tabular-nums; }
+.chart-stroke { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-dot { stroke: var(--chart-ring); stroke-width: 2; paint-order: stroke; }
+.chart-cross { stroke: var(--text-3); stroke-width: 1; }
+.chart-band { fill: var(--hover); }
+.chart-hit { fill: transparent; cursor: crosshair; }
+
+.chart-tip {
+  position: absolute; top: 2px; z-index: 2; pointer-events: none;
+  display: grid; gap: 2px; width: max-content; min-width: 96px; max-width: 220px; padding: 6px 9px; border-radius: 8px;
+  background: var(--surface); border: 0.5px solid var(--line-strong); box-shadow: var(--shadow-md);
+  font-size: 12.5px; line-height: 1.35; color: var(--text-2);
+}
+.chart-tip.flip { transform: translateX(-100%); }
+.chart-tip b { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-tip > span { display: flex; align-items: center; gap: 6px; }
+.chart-tip-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-tip-v { margin-left: auto; color: var(--text); font-weight: 550; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* A table that can be a chart keeps one width in both views, so switching doesn't jump (.cmp contains its size, so
+   a short reply's bubble would otherwise squeeze it). */
+.cmp.cmp-wide { width: 560px; max-width: 100%; }
+
+/* The Table / Chart switch, in the comparison table's toolbar. */
+.cmp-view.segmented button { height: 24px; padding: 0 10px; font-size: 12.5px; position: relative; }
+.cmp-title { font-weight: 600; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+/* Narrow: the title takes the first line, the switch and the actions the second. */
+@container (max-width: 380px) { .cmp-title { flex: 1 1 100%; } }
+@media (pointer: coarse) {
+  /* A finger's 44 px, without making the switch look big. */
+  .cmp-view.segmented button::before { content: ""; position: absolute; inset: -10px -2px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chart-plot svg { animation: chart-in 260ms ease-out both; }
+  @keyframes chart-in { from { opacity: 0; } to { opacity: 1; } }
+}
+
+@media (forced-colors: active) {
+  .chart-plot svg * { forced-color-adjust: none; }
+  .chart-tick, .chart-value { fill: CanvasText; }
+  .chart-grid, .chart-zero, .chart-cross { stroke: GrayText; }
+  .chart-band { fill: transparent; stroke: Highlight; }
+}

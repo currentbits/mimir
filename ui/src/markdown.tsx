@@ -6,6 +6,7 @@ import { memo, useEffect, useState, type ReactNode } from 'react'
 import { inDesktop, invoke, localInvoke, saveDownload } from './api'
 import { ComparisonTable } from './comparison'
 import { fingerprint, interactive } from './comparison.core'
+import { chartLine, fromBlock, value, type ChartKind } from './chart.core'
 
 // Each block knows the source lines it came from (`at`: first and last, from 0; an item's or a row's too), marked on
 // what's rendered as data-lines, so a selection maps back to exact source (comment.tsx).
@@ -14,7 +15,7 @@ type Block = { at: Lines } & (
   | { kind: 'p' | 'h' | 'quote'; text: string }
   | { kind: 'ul' | 'ol'; items: { text: string; line: number; at: Lines }[] }
   | { kind: 'code'; text: string }
-  | { kind: 'table'; rows: string[][]; at_rows: number[] })
+  | { kind: 'table'; rows: string[][]; at_rows: number[]; chart?: { kind: ChartKind; unit: string; title: string } })
 
 const BULLET = /^\s*[-*•]\s+(.*)$/
 const NUMBER = /^\s*\d+[.)]\s+(.*)$/
@@ -50,17 +51,20 @@ export function blocks(md: string): Block[] {
       }
       out.push({ kind: list, items, at: [items[0].at[0], items[items.length - 1].at[1]] })
     }
-    else if (line.trim().startsWith('|')) {
+    // A table, or a `chart` tool's numbers: its `[[chart:…]]` line, then a table (chart.core).
+    else if (line.trim().startsWith('|') || (chartLine(line) && lines[i + 1]?.trim().startsWith('|'))) {
       flush()
       const rows: string[][] = []
       const atRows: number[] = []
       const start = i
+      const chart = chartLine(line) ?? undefined
+      if (chart) i++
       for (; i < lines.length && lines[i].trim().startsWith('|'); i++) {
         // The |---|---| line under the header says nothing itself.
         if (!/^[\s|:-]+$/.test(lines[i])) { rows.push(lines[i].trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim())); atRows.push(i) }
       }
       i--
-      out.push({ kind: 'table', rows, at_rows: atRows, at: [start, i] })
+      out.push({ kind: 'table', rows, at_rows: atRows, at: [start, i], chart })
     }
     else if (/^>\s?/.test(line)) { flush(); out.push({ kind: 'quote', text: line.replace(/^>\s?/, ''), at: [i, i] }) }
     else if (!line.trim()) flush()
@@ -137,12 +141,21 @@ export const Markdown = memo(function Markdown({ text, caret, onTick }: { text: 
           // A finished table worth comparing gets sorting, a shortlist and export; one still streaming in, or a small
           // one, stays plain. The key resets those controls whenever the table's content changes. Its rows can be
           // sorted, so only the table as a whole knows its lines.
-          case 'table': return !end && interactive(b.rows) ? <div key={`${i}:${fingerprint(b.rows)}`} data-lines={at}><ComparisonTable rows={b.rows} render={inline} /></div> : (
-            <div key={i} className="md-table" data-lines={at}><table>
+          // A chart tool's numbers show as a chart first, their table a tap away, with the values written out in it.
+          case 'table': {
+            const drawn = b.chart && !end ? fromBlock(b.chart, b.rows) : null
+            if (drawn) {
+              const rows = b.rows.map((r, j) => j ? r.map((c, k) => k && c !== '' ? value(Number(c), drawn.unit) : c) : r)
+              return <div key={`${i}:${fingerprint(b.rows)}`} data-lines={at}><ComparisonTable rows={rows} render={inline} chart={drawn} /></div>
+            }
+            const title = b.chart?.title ? <p className="md-h">{b.chart.title}</p> : null
+            return !end && interactive(b.rows) ? <div key={`${i}:${fingerprint(b.rows)}`} data-lines={at}>{title}<ComparisonTable rows={b.rows} render={inline} /></div> : (
+            <div key={i} className="md-table" data-lines={at}>{title}<table>
               <thead><tr data-lines={lines([b.at_rows[0], b.at_rows[0]])}>{b.rows[0]?.map((c, j) => <th key={j}>{inline(c)}</th>)}</tr></thead>
               <tbody>{b.rows.slice(1).map((r, j) => <tr key={j} data-lines={lines([b.at_rows[j + 1], b.at_rows[j + 1]])}>{r.map((c, k) => <td key={k}>{inline(c)}</td>)}</tr>)}</tbody>
             </table>{end}</div>
           )
+          }
           default: return <p key={i} data-lines={at}>{inline(b.text)}{end}</p>
         }
       })}

@@ -3,6 +3,7 @@ import { LoadingRows } from '../foundation'
 import { invoke } from '../api'
 import { ago, tok, usd } from '../format'
 import { Markdown, splitSent } from '../markdown'
+import { MARK } from '../chart.core'
 import { ask, Avatar, Empty, Icon } from '../ui'
 import { when, useLoad, Bots, RUN_DOT } from '../shared'
 import type { Run, Routine } from '../types'
@@ -29,7 +30,7 @@ export function runKind(r: Run, routine?: Routine, botName?: (id: number) => str
 export const runTitle = (r: Run, routine?: Routine, botName?: (id: number) => string) => r.asked || runKind(r, routine, botName)
 
 /** The start of a reply as one plain line: no Markdown marks, links as their words, no tables or sent-file lines. */
-const replyLine = (text: string) => splitSent(text)[0].split('\n').filter(l => !l.trim().startsWith('|')).join('\n')
+const replyLine = (text: string) => splitSent(text)[0].split('\n').filter(l => !l.trim().startsWith('|') && !l.trim().startsWith(MARK)).join('\n')
   .replace(/```[\s\S]*?```/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
   .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '').replace(/[*_`~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 240)
 

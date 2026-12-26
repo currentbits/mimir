@@ -101,6 +101,7 @@ export function speakable(markdown: string): string[] {
   const say = (s: string) => { const t = plain(s); if (t) lines.push(/[.!?…:;]$/.test(t) ? t : t + '.') }
   for (const b of blocks(text)) {
     if (b.kind === 'code') lines.push('A code block.')
+    else if (b.kind === 'table' && b.chart) lines.push(`A chart${b.chart.title ? ': ' + b.chart.title : ''}.`)
     else if (b.kind === 'table') { const n = Math.max(0, b.rows.length - 1); lines.push(n === 1 ? 'A table with one row.' : `A table with ${n} rows.`) }
     else if ('items' in b) b.items.forEach(it => { const box = it.text.match(/^\[([ xX])\]\s+(.*)$/s); say(box ? `${box[1] === ' ' ? 'To do' : 'Done'}: ${box[2]}` : it.text) })
     else say(b.text)
