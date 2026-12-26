@@ -107,10 +107,14 @@ you share the file.
 **From a file…** on the new-bot page (**+** in the sidebar) reads one. Before anything is added you see the bot and
 everything in the file:
 
+- **Its role**, in full. A role that tells the bot to save memories, set up routines or checks, contact other people
+  or keep things from you is flagged, like the warnings below. Such a bot's runs count as outside content (so what it
+  changes asks you first) until you press **Keep this role** on its page or change the role there. An ordinary role
+  shows no warning and works as any you type.
 - **Skills** arrive as proposals in Memory, to read and accept one by one. **Show** opens a skill's full instructions.
 - **Routines** arrive paused, and count as outside content when they run. They keep their settings: the page or mailbox
   a quiet check watches, where results go (digest, run log, pinned card), when one comes through right away, and when
-  it ends. One whose end has already passed is left out.
+  it ends. One whose end has already passed is left out, as is one started by email that also watches something.
 - Anything in a skill or routine that pipes a download into a shell (`curl … | sh`), holds a base64 blob or downloads a
   program is flagged on its line, as is text that reads like an instruction to the assistant. Mimir never runs a skill's
   setup steps.
@@ -235,7 +239,9 @@ are ignored and only you can press its Approve / Deny buttons. (A group paired b
 more.) Only a person writing as themselves can pair it (not an anonymous group admin or a channel), and wrong codes
 count per person. A message, photo or voice note you **forward** to it counts as outside content, like a file (except on Signal, which doesn't mark forwards): it's
 someone else's words. Replies
-never show link previews (the apps fetch those on their own) and never ping @everyone, @here or roles. In Slack channels and Discord servers the bot
+never show link previews (the apps fetch those on their own) and never ping @everyone, @here or roles. A reply too long
+for one message comes in parts split between paragraphs; a code block or table that has to be cut carries on in the
+next part with its language or header, and a link or a word is never cut. In Slack channels and Discord servers the bot
 answers only when @-mentioned; DMs always work. In a Slack channel it answers in a thread; in a Discord server, as a
 reply. A Discord thread under a paired channel counts as that channel (no second pairing), and the bot answers in the
 thread. Once you've @-mentioned it in a thread, it follows that thread for half an hour: your next replies there reach

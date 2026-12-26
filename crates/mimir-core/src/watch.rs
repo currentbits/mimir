@@ -8,6 +8,8 @@ use std::time::Duration;
 
 /// What it keeps of a page between checks.
 const KEEP: usize = 40_000;
+/// What it keeps of one line: a longer one is cut, with a mark of the whole line (`cut_line`).
+const LINE: usize = 4_000;
 /// What it shows the AI of a change.
 const SHOW: usize = 3_000;
 /// How long it waits before looking at a changed page again.
@@ -26,6 +28,19 @@ pub fn valid(watch: &str) -> Result<()> {
         bail!("can't watch an address on this computer or the local network");
     }
     Ok(())
+}
+
+/// A routine started by email (`mail:…`) remembers where its inbox look got to where a watch keeps what it saw: it
+/// can't watch anything too.
+pub fn fits(cron: &str, watch: &str) -> Result<()> {
+    if !watch.trim().is_empty() && mail_started(cron) {
+        bail!("a routine started by email can't also watch a page or your inbox: leave its watch empty, or make a separate quiet check for the watch");
+    }
+    Ok(())
+}
+
+fn mail_started(cron: &str) -> bool {
+    matches!(crate::events::on(cron), Ok(Some(crate::events::On::Mail(_))))
 }
 
 /// Your inbox is private: a quiet check watches it only in a chat with you alone (not a group, not a guest's chat).
@@ -116,16 +131,49 @@ async fn look(db: &Db, watch: &str, bot: i64) -> Result<String> {
         None if markup => crate::tools::html_lines(&body),
         None => body.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"),
     };
-    // Whole lines only, so a long page doesn't show a cut-off last line as a change.
+    Ok(keep(&text))
+}
+
+/// What's kept of a look: whole lines, so a long page doesn't show a cut-off last line as a change; a very long line
+/// (JSON holding a page, a text in one line) cut, so it doesn't end the snapshot.
+fn keep(text: &str) -> String {
     let mut kept = String::new();
     for l in text.lines() {
+        let l = if l.len() > LINE { cut_line(l) } else { l.to_string() };
         if kept.len() + l.len() > KEEP {
             break;
         }
-        kept.push_str(l);
+        kept.push_str(&l);
         kept.push('\n');
     }
-    Ok(kept)
+    kept
+}
+
+/// The start of a long line, with a mark made from all of it (compared calmly): a change past the cut changes the mark,
+/// so it still shows.
+fn cut_line(l: &str) -> String {
+    // FNV-1a: the same on every computer and Mimir version, so what was kept compares with the next look.
+    let mark = calm(l).bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+    let mut end = LINE - 32;
+    while !l.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{} {CUT}{:016x}›", &l[..end], mark)
+}
+
+/// How a cut line's mark starts.
+const CUT: &str = "…‹whole line ";
+
+/// What was kept before cut lines existed (#357) ended at a long line, or held it whole. The first look since then
+/// compares as unchanged where only that differs (it's kept, and the next look compares with it), instead of waking
+/// the AI for every line after the long one.
+fn upgraded(before: &str, now: &str) -> bool {
+    if before.contains(CUT) {
+        return false;
+    }
+    let Some(at) = now.lines().position(|l| l.contains(CUT)) else { return false };
+    let old: HashSet<String> = before.lines().map(calm).collect();
+    now.lines().take(at).all(|l| old.contains(&calm(l)))
 }
 
 /// A line as compared: times of day, timestamps and "5 minutes ago" blanked, so a page that says when it was loaded
@@ -137,8 +185,14 @@ fn calm(line: &str) -> String {
     while i < w.len() {
         let t = w[i].trim_matches(|c: char| !c.is_alphanumeric() && c != ':');
         let digits = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit());
+        // A time of day, not a score or a ratio: 9:14 and 09:14:00, not 1:0, 24:00 or 2:75. (3:16 still reads as a time.)
         let parts: Vec<&str> = t.split(':').collect();
-        let clock = (2..=3).contains(&parts.len()) && parts.iter().all(|p| p.len() <= 2 && digits(p));
+        let upto = |p: &str, max: u32| p.parse::<u32>().is_ok_and(|n| n <= max);
+        let clock = (2..=3).contains(&parts.len())
+            && parts.iter().all(|p| digits(p))
+            && parts[0].len() <= 2
+            && upto(parts[0], 23)
+            && parts[1..].iter().all(|p| p.len() == 2 && upto(p, 59));
         let stamp = t.len() >= 16 && t.get(4..5) == Some("-") && t.contains('T') && t.chars().next().is_some_and(|c| c.is_ascii_digit());
         let lower = |k: usize| w.get(k).map(|x| x.to_lowercase()).unwrap_or_default();
         if digits(t) && UNITS.iter().any(|u| lower(i + 1).starts_with(u)) && lower(i + 2).starts_with("ago") {
@@ -232,7 +286,9 @@ pub enum Gate {
 
 /// None: not watched, or the look failed (it runs as it would without a gate, and the AI looks itself).
 pub async fn gate(db: &Db, r: &Routine) -> Option<Gate> {
-    if !r.quiet || r.watch.is_empty() {
+    // A routine started by email keeps where its inbox look got to in the same place: one made before that was refused
+    // (`fits`) runs on its email alone, its watch not looked at, so that place isn't overwritten.
+    if !r.quiet || r.watch.is_empty() || mail_started(&r.cron) {
         return None;
     }
     // A check made before the rule, or a chat that's since become a guest's or a group's: no look at your mail. The
@@ -251,6 +307,10 @@ pub async fn gate(db: &Db, r: &Routine) -> Option<Gate> {
         }
     };
     let Some(before) = db.routine_seen(r.id).ok().flatten() else { return Some(Gate::Run { note: String::new(), seen: now }) };
+    if upgraded(&before, &now) {
+        let _ = db.routine_set_seen(r.id, &now);
+        return Some(Gate::Same);
+    }
     let noise = db.routine_noise(r.id).unwrap_or_default();
     let quiet = |l: &String| !noise.contains(&shape(l));
     let (added, gone) = changes(&before, &now);
@@ -290,7 +350,7 @@ pub struct Rehearsed {
 /// What a rehearsal of a watched quiet check runs on: one look now, compared with what the last real check saw. Nothing
 /// is kept (not what it saw, not the page's churn), so the next real check compares as if this never happened.
 pub async fn rehearse(db: &Db, r: &Routine) -> Option<Rehearsed> {
-    if !r.quiet || r.watch.is_empty() {
+    if !r.quiet || r.watch.is_empty() || mail_started(&r.cron) {
         return None;
     }
     let what = if r.watch == "mail" { "your inbox".to_string() } else { r.watch.clone() };
@@ -309,11 +369,11 @@ pub async fn rehearse(db: &Db, r: &Routine) -> Option<Rehearsed> {
     let noise = db.routine_noise(r.id).unwrap_or_default();
     let quiet = |l: &String| !noise.contains(&shape(l));
     let (added, gone) = match &before {
-        Some(before) => {
+        Some(before) if !upgraded(before, &now) => {
             let (a, g) = changes(before, &now);
             (a.into_iter().filter(quiet).collect::<Vec<_>>(), if r.watch == "mail" { vec![] } else { g.into_iter().filter(quiet).collect() })
         }
-        None => (vec![], vec![]),
+        _ => (vec![], vec![]),
     };
     if !added.is_empty() || !gone.is_empty() {
         let n = added.len() + gone.len();
@@ -401,6 +461,75 @@ mod tests {
         let Some(Gate::Run { note, seen }) = gate(&db, &r).await else { panic!("runs once, to say so") };
         assert!(note.contains("didn't look at the inbox") && seen.is_empty(), "{note}");
         assert_eq!(db.routines(100).unwrap()[0].watch, "", "stopped watching");
+    }
+
+    /// #357: a score or a ratio isn't a time of day; a very long line is cut, not the end of what's kept, and a change
+    /// past the cut still shows; the first look after the upgrade doesn't wake the AI only because of that.
+    #[test]
+    fn scores_count_and_long_lines_dont_end_the_page() {
+        assert_ne!(calm("Ajax 1:0 PSV"), calm("Ajax 2:0 PSV"));
+        assert_eq!(changes("Ajax 1:0 PSV", "Ajax 2:0 PSV").0, vec!["Ajax 2:0 PSV".to_string()]);
+        assert_ne!(calm("won 2:1"), calm("won 3:1"));
+        assert_ne!(calm("open 24:00"), calm("open 23:00"), "no 24th hour");
+        assert_ne!(calm("at 9:75"), calm("at 9:76"));
+        assert_eq!(calm("Updated 9:14"), calm("Updated 23:59"));
+        assert_eq!(calm("at 09:14:00."), calm("at 10:02:31."));
+        assert_eq!(calm("Scored 3:16"), "Scored ‹when›", "two digits after the colon still read as a time");
+        // A 50 KB first line: the lines after it are still kept, and a change at its end still shows.
+        let long = |end: &str| format!("{{\"html\": \"{} at {end} today\"}}", "<p>news</p>".repeat(5_000));
+        let page = |end: &str, price: &str| keep(&format!("{}\nPrice: {price}", long(end)));
+        let a = page("old", "40");
+        assert!(a.contains("Price: 40") && a.len() < 5_000, "{}", a.len());
+        assert_eq!(changes(&a, &page("old", "40")), (vec![], vec![]));
+        assert_eq!(changes(&a, &page("old", "35")).0, vec!["Price: 35".to_string()]);
+        assert_eq!(changes(&a, &page("new", "40")).0.len(), 1, "a change past the cut");
+        assert_eq!(changes(&page("09:14", "40"), &page("10:20", "40")), (vec![], vec![]), "times in it are blanked too");
+        let wide = "é".repeat(3_000);
+        assert!(cut_line(&wide).starts_with("éé") && cut_line(&wide).len() <= LINE + 40, "at a character boundary");
+        // What was kept before ended at that line: the first look since only takes the new snapshot.
+        assert!(upgraded("Intro\n", &format!("Intro\n{a}")));
+        assert!(!upgraded("Intro, changed\n", &format!("Intro\n{a}")), "a real change before it still counts");
+        assert!(!upgraded(&a, &page("new", "40")), "once cut lines are kept, it's an ordinary look");
+        assert!(!upgraded("Intro\n", "Intro\nPrice: 40\n"));
+    }
+
+    /// #357: a routine started by email keeps where its inbox look got to where a watch keeps what it saw, so it can't
+    /// watch anything too: not when it's made, edited, or its watch set (a bot file comes through `routine_set_watch`).
+    /// One made before that runs on its email, its watch not looked at, and still pauses and resumes.
+    #[tokio::test]
+    async fn a_mail_trigger_watches_nothing() {
+        use crate::db::RoutineOptions;
+        let p = std::env::temp_dir().join(format!("mimir-mailtrigger-watch-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        db.pair(100, "You").unwrap();
+        db.chat_set_owner(100, "7").unwrap();
+        let w = |x: &str| RoutineOptions { watch: Some(x.into()), ..Default::default() };
+        let mail = "mail:from:acme.com invoice";
+        for x in ["https://shop.example/a", "mail"] {
+            let e = db.routine_add(1, 100, mail, "file the invoice", true, None, false, w(x)).unwrap_err().to_string();
+            assert!(e.contains("started by email can't also watch"), "{e}");
+        }
+        assert!(db.routines(100).unwrap().is_empty());
+        let r = db.routine_add(1, 100, mail, "file the invoice", true, None, false, w("")).unwrap();
+        assert!(db.routine_set_watch(100, r.id, "https://shop.example/a").is_err());
+        assert!(db.routine_edit(100, r.id, mail, "file it", true, false, w("https://shop.example/a")).is_err());
+        let page = db.routine_add(1, 100, "0 9 * * *", "the page", true, None, false, w("https://shop.example/a")).unwrap();
+        assert!(db.routine_edit(100, page.id, mail, "the page", true, false, RoutineOptions::default()).is_err(), "a watched check can't become a mail trigger");
+        db.routine_edit(100, page.id, mail, "the page", true, false, w("")).unwrap();
+        // One from before the rule: its inbox place isn't touched, and it still pauses.
+        db.c().execute("UPDATE routines SET watch='https://shop.example/a', watch_seen='7:42' WHERE id=?1", [r.id]).unwrap();
+        let old = db.routine(r.id).unwrap().unwrap();
+        assert!(gate(&db, &old).await.is_none() && rehearse(&db, &old).await.is_none());
+        assert_eq!(db.routine_seen(r.id).unwrap().as_deref(), Some("7:42"));
+        assert!(db.routine_update(100, r.id, mail, "file the invoice", true, true, None).unwrap());
+        // The same address with spaces around it is the same watch: what was seen stays.
+        db.routine_set_seen(page.id, "x").unwrap();
+        db.routine_edit(100, page.id, "0 9 * * *", "the page", true, false, w("https://shop.example/a")).unwrap();
+        db.routine_set_seen(page.id, "Price: 40").unwrap();
+        assert!(!db.routine_set_watch(100, page.id, "  https://shop.example/a ").unwrap());
+        assert_eq!(db.routine_seen(page.id).unwrap().as_deref(), Some("Price: 40"));
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]
