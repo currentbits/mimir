@@ -140,12 +140,15 @@ impl Db {
         Ok(())
     }
 
+    /// Over: nor does who a failed or stopped reply asked to speak next (`group::next_key`) wait for a later one.
     pub fn group_round_end(&self, chat: i64) -> Result<()> {
-        self.c().execute("DELETE FROM settings WHERE key=?1", [format!("group_round:{chat}")])?;
+        let c = self.c();
+        c.execute("DELETE FROM settings WHERE key IN (SELECT 'group_next:' || id FROM runs WHERE chat_id=?1)", [chat])?;
+        c.execute("DELETE FROM settings WHERE key=?1", [format!("group_round:{chat}")])?;
         Ok(())
     }
 
-    /// Whether the bots are answering in a group now (a round holds it): a comment or a report back waits for them.
+    /// Whether the bots are answering in a group now (a round holds it): a report back waits for them.
     pub fn group_round_on(&self, chat: i64) -> Result<bool> {
         Ok(self
             .c()
@@ -496,6 +499,11 @@ mod tests {
         let d = db();
         let g = d.group_create("", &[bot(&d, "Scout"), bot(&d, "Nora")]).unwrap();
         assert!(!d.group_round_on(g).unwrap() && d.group_round_take(g).unwrap());
+        // A reply that failed after asking another bot in leaves nothing for a later run given its number.
+        let next = crate::group::next_key(d.run_start(1, g, "message", None, "test").unwrap());
+        d.set_setting(&next, "{}").unwrap();
+        d.group_round_end(g).unwrap();
+        assert!(d.setting(&next).unwrap().is_none() && d.group_round_take(g).unwrap());
         assert!(d.group_round_on(g).unwrap() && !d.group_round_take(g).unwrap(), "held");
         d.set_setting(&format!("group_round:{g}"), &(now() - 200).to_string()).unwrap();
         assert!(!d.group_round_on(g).unwrap() && d.group_round_take(g).unwrap(), "lapsed: its Mimir stopped mid-round");

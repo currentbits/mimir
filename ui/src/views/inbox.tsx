@@ -562,6 +562,12 @@ function Tier({ id, tone, title, state, lead, children }: { id: TierId; tone: To
   )
 }
 
+/** What a monthly budget's hold stops, as its row's title (Needs you and Today). */
+export function budgetHoldTitle(h: Hold, botName: (id: number) => string) {
+  const scope = h.key.slice('hold:budget:'.length), who = budgetWho(scope, botName, h.routine)
+  return `${who === null ? 'What your bots run on their own' : scope.startsWith('bot:') ? `What ${who} runs on its own` : who} waits until the 1st`
+}
+
 /** Whose monthly budget, from its scope (all, bot:<id>, routine:<id>). */
 function budgetWho(scope: string, botName: (id: number) => string, routine?: string | null) {
   const [kind, id] = scope.split(':')
@@ -602,7 +608,6 @@ function BudgetHold({ h, reload }: { h: Hold; reload: () => unknown }) {
   const [busy, setBusy] = useState(false)
   const scope = h.key.slice('hold:budget:'.length), b = h.budget
   const who = budgetWho(scope, id => botOf(id).name, h.routine)
-  const what = who === null ? 'What your bots run on their own' : scope.startsWith('bot:') ? `What ${who} runs on its own` : who
   const act = (p: Promise<unknown>, fail: string) => { setBusy(true); p.then(reload, e => tell(`${fail}: ${e}`)).finally(() => setBusy(false)) }
   const unitWord = b?.unit === 'usd' ? 'dollars' : 'thousand tokens'
   const suggest = b ? (b.unit === 'usd' ? Math.ceil(Math.max(b.amount, b.spent) * 1.5) : Math.ceil(Math.max(b.amount, b.spent) * 1.5 / 1000)) : 0
@@ -617,7 +622,7 @@ function BudgetHold({ h, reload }: { h: Hold; reload: () => unknown }) {
     <div className="inbox-row" data-testid={`budget-hold-${scope}`}>
       {b2 ? <Avatar id={b2.id} name={b2.name} size={28} still /> : <span className="row-icon"><Icon name="pause" size={15} /></span>}
       <div className="inbox-main">
-        <div className="inbox-title">{what} waits until the 1st</div>
+        <div className="inbox-title">{budgetHoldTitle(h, id => botOf(id).name)}</div>
         <div className="inbox-desc">{b ? `${who ?? 'Your bots together'} reached ${who === null ? 'this month’s' : 'its monthly'} budget: ${amountOf(b.unit, b.spent)} of ${amountOf(b.unit, b.amount)}.` : `${h.why}.`} Your own messages are still answered; people you share a bot with wait.{b?.list_price ? ' Claude’s figures are at list price: a Claude plan isn’t billed per message.' : ''}</div>
         {raising && b && (
           <form className="inbox-raise" onSubmit={e => { e.preventDefault(); raise(new FormData(e.currentTarget).get('amount') as string) }}>

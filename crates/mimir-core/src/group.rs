@@ -56,7 +56,7 @@ pub fn who_answers(db: &Db, chat: i64, text: &str, pick: Option<i64>) -> Result<
     Ok(db.group_last_speaker(chat)?.or(present.first().map(|m| m.0)).into_iter().collect())
 }
 
-/// A group held while bots answer there (a round, a comment, a report back), in the database so that nothing else starts
+/// A group held while bots answer there (a round, a report back), in the database so that nothing else starts
 /// there meanwhile, in this Mimir or another on the same database (the desktop app beside a server). Kept fresh while
 /// held, let go when dropped; a crashed Mimir's hold lapses within a minute.
 pub struct Hold {

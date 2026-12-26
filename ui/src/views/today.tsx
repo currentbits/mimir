@@ -12,7 +12,7 @@ import { INCOGNITO, useLoad } from '../shared'
 import { Avatar, Icon, Segmented } from '../ui'
 import type { Bot, Chat, Inbox, Routine, Run, Tab } from '../types'
 import { RUN_TITLE, runTitle } from './activity'
-import { emailOf, failure } from './inbox'
+import { budgetHoldTitle, emailOf, failure } from './inbox'
 import { RunRow, useRunning } from './running'
 import { byPref, Customize, prefRank, PrefChoices, PrefNotice, useBriefings, type BriefingCategory, type BriefingGo, type BriefingSection, type Briefings } from './briefing'
 import { OpportunityRows, OpportunitySettings, useOpportunities } from './opportunities'
@@ -153,7 +153,7 @@ function needsOf(p: Props, botName: (id: number) => string, where: (id: number) 
   for (const m of inbox.mail ?? []) add({ key: `mail-${m.id}`, rank: 5, tone: 'waiting', lead: face(m.bot_id), title: `${m.from}: “${m.subject}”`, desc: `${botName(m.bot_id)} handed this reply to you · ${ago(m.at)}`, action: 'Open the chat', go: () => openChat(m.chat_id, 'chat') })
   if (inbox.away) add({ key: 'away', rank: 6, tone: 'waiting', lead: glyph('pause'), title: 'Your routines were paused while you were away', desc: 'Resume them, or send any bot a message.', action: 'Resume', go: () => openInbox('needs') })
   const holds = inbox.holds ?? []
-  if (holds.length) add({ key: 'holds', rank: 6, tone: 'waiting', lead: glyph('clock'), title: holds.length === 1 ? 'Something is on hold' : `${holds.length} things are on hold`, desc: holds[0].routine ? `“${holds[0].routine}”: ${holds[0].why}` : holds[0].why, action: 'Decide', go: () => openInbox('needs') })
+  if (holds.length) add({ key: 'holds', rank: 6, tone: 'waiting', lead: glyph('clock'), title: holds.length === 1 ? holds[0].key.startsWith('hold:budget:') ? budgetHoldTitle(holds[0], botName) : 'Something is on hold' : `${holds.length} things are on hold`, desc: holds[0].routine ? `“${holds[0].routine}”: ${holds[0].why}` : holds[0].why.charAt(0).toUpperCase() + holds[0].why.slice(1), action: 'Decide', go: () => openInbox('needs') })
   for (const u of inbox.unconfirmed ?? []) add({ key: `unconfirmed-${u.chat_id}`, rank: 7, tone: 'waiting', lead: glyph('shield'), title: `${plural(u.count, 'memory', 'memories')} to confirm`, desc: `In ${where(u.chat_id)}. Not used until you say they’re right.`, action: 'Review', go: () => openChat(u.chat_id, 'memory') })
   if (inbox.missed.length) add({ key: 'missed', rank: 8, tone: 'neutral', lead: glyph('history'), title: `${plural(inbox.missed.length, 'request')} timed out`, desc: 'Nobody answered in time, so nothing was done.', action: 'See them', go: () => openInbox('needs') })
   if (inbox.server_update) add({ key: 'update', rank: 8, tone: 'neutral', lead: glyph('server'), title: `Mimir ${inbox.server_update.latest} is out`, desc: `Your server runs ${inbox.server_update.current}.`, action: 'How to update', go: () => openInbox('needs') })

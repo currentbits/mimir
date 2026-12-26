@@ -331,7 +331,7 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
         // (their own fresh sessions), though a delegate inherits its caller's taint in ask_bot.
         ctx.sticky = matches!(trigger, Trigger::Message(_));
         // In a group chat, what one bot read counts for every bot that answers there after it.
-        // (Any turn there: a comment, a report back or a routine too, not only a round's replies.)
+        // (Any turn there: a report back or a routine too, not only a round's replies.)
         let in_group = host::is_group_chat(ctx.conv);
         if (ctx.sticky && ctx.db.conv_tainted(ctx.bot_id, ctx.conv)?) || (in_group && ctx.db.group_tainted(ctx.conv)?) {
             ctx.pre_taint();

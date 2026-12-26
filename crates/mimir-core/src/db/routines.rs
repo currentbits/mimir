@@ -251,7 +251,10 @@ fn fresh_id(c: &rusqlite::Connection, id: i64) -> Result<()> {
     // own, no "let it go on today" and no hold.
     c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)", [routine_cap_key(id), format!("cap_waived:own:{id}"), format!("cap_waived:routine:{id}"), format!("hold:routine:{id}")])?;
     c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4, ?5)", Scope::Routine(id).keys())?;
-    Ok(())
+    // Nor the old one's web address, waiting events, failures, phone setting or "keep it".
+    c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4, ?5)", [format!("webhook:{id}"), format!("webhook-seen:{id}"), fails_key(id), failing_key(id), phone_key(id)])?;
+    c.execute("DELETE FROM routine_events WHERE routine_id=?1", [id])?;
+    Db::unread_forget(c, id)
 }
 
 /// One routine's own daily cap in tokens (Settings → Limits, Usage forecast): it can only be tighter than "Each routine".
