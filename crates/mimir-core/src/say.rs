@@ -113,6 +113,24 @@ static NL: &[(&str, &str)] = &[
     // Commands.
     ("Nothing to stop: I'm not writing anything right now.", "Niets te stoppen: ik ben nu niets aan het schrijven."),
     ("I've used today's share for you, sorry. I'm back tomorrow, or sooner if the person who runs me allows more today.", "Sorry, je deel voor vandaag is op. Morgen ben ik er weer, of eerder als degene die mij beheert vandaag meer toestaat."),
+    ("I've used this month's share, sorry. I'm back on the 1st, or sooner if the person who runs me allows more.", "Sorry, mijn deel voor deze maand is op. Op de 1e ben ik er weer, of eerder als degene die mij beheert meer toestaat."),
+    ("⏸ Paused until the 1st: a monthly budget was reached. You can let it go on in Mimir's Needs you.", "⏸ Gepauzeerd tot de 1e: een maandbudget is bereikt. Bij Needs you in Mimir kun je het laten doorgaan."),
+    ("Monthly budget", "Maandbudget"),
+    ("💰 Your bots together have used {pct}% of this month's budget ({spent} of {budget}).", "💰 Je bots samen hebben {pct}% van het budget van deze maand gebruikt ({spent} van {budget})."),
+    (
+        "⏸ Your bots together reached this month's budget of {budget}: what runs on its own waits until the 1st. Mimir's Needs you can let it go on or raise it.",
+        "⏸ Je bots samen hebben het budget van deze maand bereikt ({budget}): wat vanzelf loopt, wacht tot de 1e. Bij Needs you in Mimir kun je het laten doorgaan of verhogen.",
+    ),
+    ("💰 {name} has used {pct}% of its monthly budget ({spent} of {budget}).", "💰 {name} heeft {pct}% van zijn maandbudget gebruikt ({spent} van {budget})."),
+    (
+        "⏸ {name} reached its monthly budget of {budget}: what it runs on its own waits until the 1st. Mimir's Needs you can let it go on or raise it.",
+        "⏸ {name} heeft zijn maandbudget bereikt ({budget}): wat hij vanzelf doet, wacht tot de 1e. Bij Needs you in Mimir kun je het laten doorgaan of verhogen.",
+    ),
+    ("💰 The routine “{name}” has used {pct}% of its monthly budget ({spent} of {budget}).", "💰 De routine “{name}” heeft {pct}% van haar maandbudget gebruikt ({spent} van {budget})."),
+    (
+        "⏸ The routine “{name}” reached its monthly budget of {budget} and waits until the 1st. Mimir's Needs you can let it go on or raise it.",
+        "⏸ De routine “{name}” heeft haar maandbudget bereikt ({budget}) en wacht tot de 1e. Bij Needs you in Mimir kun je het laten doorgaan of verhogen.",
+    ),
     (
         "Hi! Just talk to me. /memory shows what I remember, /routines lists schedules, /tasks lists tasks added here, /why shows what my last reply used, /new starts a fresh conversation, /branch (as a reply to a message) starts a new one from there, /stop cuts off a reply I'm writing, /wait gives it more time, /undo N takes back something from my weekly list of what I learned.",
         "Hoi! Praat gewoon met me. /memory laat zien wat ik onthoud, /routines toont wat ik volgens schema doe, /tasks toont hier toegevoegde taken, /why laat zien wat mijn laatste antwoord gebruikte, /new begint een nieuw gesprek, /branch (als antwoord op een bericht) begint er een nieuw gesprek vanaf, /stop breekt een antwoord af dat ik aan het schrijven ben, /wait geeft het meer tijd, /undo N neemt iets terug uit mijn wekelijkse lijst van wat ik heb geleerd.",

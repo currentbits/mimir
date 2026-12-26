@@ -1324,6 +1324,11 @@ impl Core {
                     chan.send(ext, tr("I've used today's share for you, sorry. I'm back tomorrow, or sooner if the person who runs me allows more today.")).await;
                     return Ok(());
                 }
+                // At this bot's monthly budget: people it's shared with wait too, and Needs you asks (budget.rs).
+                if person.is_some() && !self.db.budget_allows(None, self.bot, crate::db::now())? {
+                    chan.send(ext, tr("I've used this month's share, sorry. I'm back on the 1st, or sooner if the person who runs me allows more.")).await;
+                    return Ok(());
+                }
                 // Measured on arrival, so a long reply (say, waiting for an approval) doesn't count as being offline.
                 let late = late_note(sent, crate::db::now());
                 // In a family group the bot is told who wrote each message.
@@ -1895,7 +1900,11 @@ impl Core {
             let mut msg = format!("{}\n", if mine.is_empty() { tr("☀️ **All quiet**") } else { tr("☀️ **Your digest**") });
             let mut files = vec![];
             for (_, _, rid, text, _) in &mine {
-                let when = routines.iter().find(|r| Some(r.id) == *rid).map(|r| crate::tools::truncate(&r.prompt, 60)).unwrap_or_else(|| tr("A routine").into());
+                let when = match rid {
+                    // Mimir's own note (a monthly budget's alert), not a routine's result.
+                    None => tr("Monthly budget").into(),
+                    Some(_) => routines.iter().find(|r| Some(r.id) == *rid).map(|r| crate::tools::truncate(&r.prompt, 60)).unwrap_or_else(|| tr("A routine").into()),
+                };
                 let (text, sent) = crate::files::split_sent(text);
                 files.extend(sent);
                 msg.push_str(&format!("\n**{when}**\n{}\n", crate::tools::truncate(text.trim(), 700)));
@@ -2032,6 +2041,34 @@ impl Core {
         Ok(())
     }
 
+    /// A monthly budget passed a level (budget.rs): a line in the next digest of your decisions chat (else your latest
+    /// private chat, else the app), and from 90% said in the decisions chat now too. Needs you has it either way.
+    async fn tell_budget(&self, chans: &[Chan], c: &crate::db::Crossed) {
+        let (spent, budget) = (crate::db::budget_amount(c.unit, c.spent), crate::db::budget_amount(c.unit, c.amount));
+        let pct = (c.spent * 100.0 / c.amount).floor().min(999.0).to_string();
+        let name = match crate::db::Scope::parse(&c.scope) {
+            Some(crate::db::Scope::Bot(b)) => self.db.bot(b).map(|b| b.name).ok(),
+            Some(crate::db::Scope::Routine(r)) => self.db.routine_prompt(r).ok().flatten().map(|p| crate::tools::truncate(p.lines().next().unwrap_or(""), 60)),
+            _ => None,
+        };
+        let at = [("pct", pct.as_str()), ("spent", spent.as_str()), ("budget", budget.as_str()), ("name", name.as_deref().unwrap_or(""))];
+        let text = match (c.scope.as_str(), c.level >= 100) {
+            ("all", false) => trf("💰 Your bots together have used {pct}% of this month's budget ({spent} of {budget}).", &at),
+            ("all", true) => trf("⏸ Your bots together reached this month's budget of {budget}: what runs on its own waits until the 1st. Mimir's Needs you can let it go on or raise it.", &at),
+            (s, false) if s.starts_with("bot:") => trf("💰 {name} has used {pct}% of its monthly budget ({spent} of {budget}).", &at),
+            (s, true) if s.starts_with("bot:") => trf("⏸ {name} reached its monthly budget of {budget}: what it runs on its own waits until the 1st. Mimir's Needs you can let it go on or raise it.", &at),
+            (_, false) => trf("💰 The routine “{name}” has used {pct}% of its monthly budget ({spent} of {budget}).", &at),
+            (_, true) => trf("⏸ The routine “{name}” reached its monthly budget of {budget} and waits until the 1st. Mimir's Needs you can let it go on or raise it.", &at),
+        };
+        let to = decisions_chat(&self.db).or_else(|| self.latest_private(chans).ok().flatten().map(|p| p.0)).unwrap_or(crate::host::LOCAL_CHAT);
+        if let Err(e) = self.db.digest_note(self.bot, to, &text) {
+            eprintln!("budget alert: {e:#}");
+        }
+        if c.level >= 90 {
+            self.tell_decisions(chans, None, &text).await;
+        }
+    }
+
     /// Also said in the decisions chat, unless that's where it happened (`from`) or it's quiet hours (Needs you has it).
     // ponytail: dropped in quiet hours rather than queued; queue it for the digest if that's missed
     async fn tell_decisions(&self, chans: &[Chan], from: Option<i64>, text: &str) {
@@ -2158,6 +2195,14 @@ impl Core {
             self.db.hold_set(&key, &h)?;
             if let Some((c, ext)) = Self::chan_for(chans, r.chat_id, &self.db).filter(|_| r.delivery == "now") {
                 self.say(&c, &ext, r.chat_id, None, &said, &[], &[], None).await;
+            }
+            return Ok(());
+        }
+        // Over a monthly budget (budget.rs): the same, until the 1st, on its own hold.
+        if let Some((key, h)) = self.db.over_budget(Some(&r), r.bot_id, crate::db::now())? {
+            self.db.hold_set(&key, &h)?;
+            if let Some((c, ext)) = Self::chan_for(chans, r.chat_id, &self.db).filter(|_| r.delivery == "now") {
+                self.say(&c, &ext, r.chat_id, None, tr("⏸ Paused until the 1st: a monthly budget was reached. You can let it go on in Mimir's Needs you."), &[], &[], None).await;
             }
             return Ok(());
         }
@@ -2405,6 +2450,10 @@ impl Core {
             {
                 continue;
             }
+            // And one for a helper at its monthly budget (Needs you asks).
+            if !self.db.budget_allows(None, d.to_bot, now)? {
+                continue;
+            }
             self.db.delegation_status(d.id, "running")?;
             let db = self.db.clone();
             tokio::spawn(async move {
@@ -2531,6 +2580,18 @@ impl Core {
                     eprintln!("mail tasks: {e:#}");
                 }
             }
+            // Monthly budgets' alerts at 50, 75 and 90% and their holds at 100%, looked at by the memory bot for everyone,
+            // while paused too (your own messages still spend): said in the digest and, from 90%, the decisions chat.
+            if crate::tidy::memory_bot(&self.db) == Some(self.bot) {
+                match self.db.budget_check(now) {
+                    Ok(crossed) => {
+                        for c in crossed {
+                            self.tell_budget(&chans, &c).await;
+                        }
+                    }
+                    Err(e) => eprintln!("budgets: {e:#}"),
+                }
+            }
             // The memory folder, kept in step by the memory bot (no AI involved, so while paused too).
             if crate::tidy::memory_bot(&self.db) == Some(self.bot) && crate::vault::folder(&self.db).is_some() {
                 let db = self.db.clone();
@@ -2585,8 +2646,17 @@ impl Core {
                         if own.is_some() {
                             let _ = self.db.hold_clear(&own_key, false);
                         }
-                        let why = match (&own, &hold) {
-                            (Some(h), _) | (_, Some(h)) if r.next_fire < h.until => h.why.as_str(),
+                        // A monthly budget's hold (its own, its bot's or all bots') waits until the 1st, apart from the rest.
+                        let budget = self.db.budget_held(Some(r.id), self.bot, crate::db::now()).unwrap_or_default();
+                        if budget.as_ref().is_some_and(|(_, h)| h.until > crate::db::now()) {
+                            continue;
+                        }
+                        if let Some((key, _)) = &budget {
+                            let _ = self.db.hold_clear(key, false);
+                        }
+                        let budget = budget.map(|(_, h)| h);
+                        let why = match (&own, &hold, &budget) {
+                            (Some(h), _, _) | (_, Some(h), _) | (_, _, Some(h)) if r.next_fire < h.until => h.why.as_str(),
                             _ if r.next_fire < started => crate::db::AWAY,
                             _ => crate::db::ASLEEP,
                         };
@@ -2625,8 +2695,8 @@ impl Core {
                 eprintln!("update notice: {e:#}");
             }
             crate::usage_stats::tick(&self.db).await;
-            // Sleep-time memory tidy-up, run by one bot for everyone.
-            if crate::tidy::memory_bot(&self.db) == Some(self.bot) {
+            // Sleep-time memory tidy-up, run by one bot for everyone (not past its monthly budget).
+            if crate::tidy::memory_bot(&self.db) == Some(self.bot) && self.db.budget_allows(None, self.bot, crate::db::now()).unwrap_or(true) {
                 let now = crate::db::now();
                 for chat in self.db.chats().unwrap_or_default().into_iter().filter(|c| crate::tidy::is_due(&self.db, c.chat_id, now)) {
                     // No chat lock: it reads the chat and calls the AI without a session, so replies needn't wait.

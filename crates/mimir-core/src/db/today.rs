@@ -63,9 +63,7 @@ impl Db {
             let bot_pause = format!("pause:{}", r.bot_id);
             let resume = pauses.iter().filter(|(k, _)| k == "pause:all" || k == &bot_pause)
                 .filter_map(|(_, v)| v.parse::<i64>().ok()).map(|v| if v == 0 { IDLE } else { v }).max().unwrap_or(t);
-            let held = holds.iter().filter(|(key, bot, routine, _)| {
-                *bot == r.bot_id && !key.starts_with("hold:person:") && routine.is_none_or(|id| id == r.id)
-            }).map(|(_, _, _, h)| h.until).max().unwrap_or(t);
+            let held = holds.iter().filter(|h| hold_covers(h, r)).map(|(_, _, _, h)| h.until).max().unwrap_or(t);
             let earliest = from.max(resume).max(held);
             if earliest >= until { return false; }
             // Only project a later slot for a future day's briefing. Keep Today's actual next-fire semantics.

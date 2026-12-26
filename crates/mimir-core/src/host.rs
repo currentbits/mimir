@@ -357,7 +357,9 @@ impl Host {
         // Its own run's steps, by id: another rehearsal running at the same time has its own.
         let (run, reply) = boxed(|| crate::turn_run(&provider, &ctx, Trigger::Routine(&r))).await?;
         let (would, looked) = self.db.rehearsal_steps(run)?;
-        Ok(json!({"reply": reply, "would": would, "looked": looked, "run": run, "input": input.used, "missing": input.missing}))
+        // What it would cost a month: at its last runs' average, or with none yet, this rehearsal's (a skill tried has no schedule).
+        let cost = if r.id > 0 { Some(self.db.routine_projection(&r, Some(run), crate::db::now())?) } else { None };
+        Ok(json!({"reply": reply, "would": would, "looked": looked, "run": run, "input": input.used, "missing": input.missing, "cost": cost}))
     }
     pub fn new(db: Db, home: PathBuf, secrets: Arc<dyn SecretStore>, rt: tokio::runtime::Handle, mode: &'static str) -> Self {
         let _ = MODE.set(mode);
@@ -1704,6 +1706,15 @@ impl Host {
             "running_now" => ok(self.running_now()?),
             "routines" => ok(self.db.routines(arg(a, "chat_id")?)?),
             "routine_stats" => ok(self.db.routine_stats(arg(a, "chat_id")?, crate::db::now())?),
+            // Each routine's likely monthly cost in a chat, from its last runs (budget.rs).
+            "routine_costs" => {
+                let now = crate::db::now();
+                let mut out = serde_json::Map::new();
+                for r in self.db.routines(arg(a, "chat_id")?)? {
+                    out.insert(r.id.to_string(), serde_json::to_value(self.db.routine_projection(&r, None, now)?)?);
+                }
+                ok(out)
+            }
             "routine_preview" => ok(crate::db::routine_preview(&arg::<String>(a, "cron")?, crate::db::now(), arg::<Option<i64>>(a, "ends")?.unwrap_or(0))?),
             // The editor uses a distinct command so an older remote server can't silently ignore the end or
             // delivery settings and start a routine with defaults. Keep the existing commands for other clients.
@@ -2143,10 +2154,17 @@ impl Host {
                     "failed": self.db.runs_failed(now - 7 * 86400)?,
                     // Routines waiting: for a usage limit to reset, or for tomorrow after a daily cap; and people over their
                     // allowance. A bot running on its fallback account isn't waiting.
-                    "holds": self.db.holds(now)?.into_iter().filter(|(key, bot, routine, _)| routine.is_some() || key.starts_with("hold:person:") || !self.db.on_fallback(*bot, now).is_ok_and(|f| f.is_some())).map(|(key, bot, routine, h)| {
+                    // A monthly budget's hold applies whatever the account, and isn't listed once you chose to wait for the 1st.
+                    "holds": self.db.holds(now)?.into_iter().filter(|(key, bot, routine, _)| if key.starts_with("hold:budget:") { !self.db.budget_waiting(key) } else { routine.is_some() || key.starts_with("hold:person:") || !self.db.on_fallback(*bot, now).is_ok_and(|f| f.is_some()) }).map(|(key, bot, routine, h)| {
                         let prompt = routine.and_then(|id| self.db.routine_prompt(id).ok().flatten()).map(|p| crate::tools::truncate(&p, 60));
                         let person = key.strip_prefix("hold:person:").and_then(|p| p.parse().ok()).map(|p| self.db.chat_title(p).unwrap_or_default());
-                        json!({"key": key, "bot_id": bot, "routine_id": routine, "routine": prompt, "person": person, "until": h.until, "why": h.why, "cap": h.waive.is_some()})
+                        let budget = key.strip_prefix("hold:budget:").and_then(crate::db::Scope::parse).and_then(|s| self.db.budget_use(&s, now).ok().flatten());
+                        json!({"key": key, "bot_id": bot, "routine_id": routine, "routine": prompt, "person": person, "until": h.until, "why": h.why, "cap": h.waive.is_some(), "budget": budget})
+                    }).collect::<Vec<_>>(),
+                    // Monthly budgets past 50, 75 or 90% this month, until dismissed.
+                    "budgets": self.db.budget_alerts(now)?.into_iter().map(|u| {
+                        let routine = crate::db::Scope::parse(&u.scope).and_then(|s| if let crate::db::Scope::Routine(id) = s { self.db.routine_prompt(id).ok().flatten() } else { None });
+                        json!({"budget": u, "routine": routine.map(|p| crate::tools::truncate(&p, 60))})
                     }).collect::<Vec<_>>(),
                     "suggestions": counts,
                     // Goals waiting on the person: over their budget (go on?), or blocked on them.
@@ -2192,6 +2210,16 @@ impl Host {
                     bail!("not a hold");
                 }
                 ok(self.db.hold_clear(&key, true)?)
+            }
+            // A monthly budget's hold: Wait until the 1st (it stays, out of Needs you), or a budget alert dismissed.
+            "budget_wait" => {
+                let key: String = arg(a, "key")?;
+                let scope = key.strip_prefix("hold:budget:").and_then(crate::db::Scope::parse).context("not a budget's hold")?;
+                ok(self.db.budget_wait(&scope)?)
+            }
+            "budget_alert_dismiss" => {
+                let scope = crate::db::Scope::parse(&arg::<String>(a, "scope")?).context("a budget is for all, bot:<id> or routine:<id>")?;
+                ok(self.db.budget_alert_dismiss(&scope)?)
             }
             // Routines paused while the person was away: resume them (as their first message back would).
             "away_resume" => ok(self.db.away_end()?),
@@ -2340,6 +2368,10 @@ impl Host {
                 }
                 let provider = self.provider(bot)?;
                 let text: String = arg(a, "text")?;
+                // Whoever holds a chat API token isn't necessarily you: at the bot's monthly budget they wait, like a guest.
+                if chat != LOCAL_CHAT && !self.db.budget_allows(None, bot, crate::db::now())? {
+                    return ok(crate::say::tr("I've used this month's share, sorry. I'm back on the 1st, or sooner if the person who runs me allows more."));
+                }
                 // Photos pasted or dropped into the app (saved by save_media); only files inside media/ are accepted.
                 let media = self.home.join("media");
                 // Resolved first, so "media/../mimir.db" can't pass for a file in media/.

@@ -148,7 +148,9 @@ impl Db {
         if self.bots()?.len() <= 1 {
             bail!("keep at least one bot");
         }
-        // Its conversations and what it did go with it (memories are the person's, shared by all bots: they stay).
+        // Its conversations and what it did go with it (memories are the person's, shared by all bots: they stay). This
+        // month's spending stays counted, as totals.
+        budget::keep_spent(&self.c(), "bot_id = ?1", [id])?;
         self.c().execute_batch(&format!(
             "DELETE FROM tool_calls WHERE run_id IN (SELECT id FROM runs WHERE bot_id={id}); DELETE FROM tool_cards WHERE bot_id={id};
              UPDATE approvals SET status='expired' WHERE status='pending' AND (bot_id={id} OR run_id IN (SELECT id FROM runs WHERE bot_id={id}));
@@ -156,11 +158,13 @@ impl Db {
              DELETE FROM signals WHERE bot_id={id}; DELETE FROM cases WHERE bot_id={id}; DELETE FROM digest_items WHERE bot_id={id}; DELETE FROM cards WHERE bot_id={id}; DELETE FROM kept WHERE bot_id={id}; DELETE FROM grants WHERE bot_id={id};
              DELETE FROM settings WHERE key IN (
                 SELECT prefix || id FROM routines CROSS JOIN
-                (SELECT 'routine_cap:' AS prefix UNION ALL SELECT 'cap_waived:own:' UNION ALL SELECT 'cap_waived:routine:' UNION ALL SELECT 'hold:routine:' UNION ALL SELECT 'push_routine:')
+                (SELECT 'routine_cap:' AS prefix UNION ALL SELECT 'cap_waived:own:' UNION ALL SELECT 'cap_waived:routine:' UNION ALL SELECT 'hold:routine:' UNION ALL SELECT 'push_routine:'
+                 UNION ALL SELECT 'budget:routine:' UNION ALL SELECT 'hold:budget:routine:' UNION ALL SELECT 'budget_waived:routine:' UNION ALL SELECT 'budget_wait:routine:' UNION ALL SELECT 'budget_alert:routine:')
                 WHERE bot_id={id}
              );
              DELETE FROM routines WHERE bot_id={id}; DELETE FROM sessions WHERE bot_id={id}; DELETE FROM conv_taint WHERE bot_id={id};
              DELETE FROM settings WHERE key LIKE 'seen:{id}:%' OR key LIKE 'private:{id}:%' OR key LIKE 'file_marks:{id}:%' OR key IN ('pause:{id}', 'fallback:{id}', 'fallback_spent:{id}', 'api_credits:{id}', 'hands_off:{id}');
+             DELETE FROM settings WHERE key IN ('budget:bot:{id}', 'hold:budget:bot:{id}', 'budget_waived:bot:{id}', 'budget_wait:bot:{id}', 'budget_alert:bot:{id}');
              INSERT INTO settings(key, value) SELECT 'last_deleted_bot', id FROM bots WHERE id={id}
                 ON CONFLICT(key) DO UPDATE SET value=max(CAST(value AS INTEGER), {id});
              UPDATE tasks SET bot_id=NULL, updated_at=max(updated_at+1,unixepoch()) WHERE bot_id={id};
@@ -251,6 +255,8 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction()?;
         let n = tx.execute("DELETE FROM messages WHERE chat_id=?1", [chat])?;
+        // This month's spending stays counted, as totals (budget.rs): clearing history doesn't reset a budget.
+        budget::keep_spent(&tx, "chat_id = ?1 AND status != 'running'", [chat])?;
         for sql in [
             "DELETE FROM tool_calls WHERE chat_id=?1",
             "DELETE FROM tool_cards WHERE chat_id=?1",

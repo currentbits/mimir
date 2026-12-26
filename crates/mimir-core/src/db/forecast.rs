@@ -4,9 +4,10 @@
 //!
 //! Privacy: totals count every run (the caps do), but only your own chats' routines are named. A guest's chat or the
 //! incognito chat shows up as one anonymous "other chats" number, with no prompt or title.
-use super::routines::{IDLE, next_fire, routine_cap_key};
+use super::routines::{IDLE, hold_covers, next_fire, routine_cap_key};
 use super::today::OWN_CHATS;
 use super::*;
+use super::budget::{Budget, BudgetUse, Scope, Spent, SPENT, month_end, month_key, month_start};
 
 /// Days of history shown, today included.
 const HISTORY_DAYS: usize = 14;
@@ -119,8 +120,8 @@ pub struct Forecast {
     /// Daily average over the last 7 full days, and the 7 before.
     pub avg_7d: i64,
     pub avg_prev_7d: i64,
-    /// 30 days at the last week's daily average.
-    pub month_estimate: i64,
+    /// This calendar month: spent so far, against its budgets.
+    pub month: MonthUse,
     /// All bots together against "All bots together".
     pub all: CapUse,
     pub bots: Vec<BotUse>,
@@ -130,6 +131,74 @@ pub struct Forecast {
     /// Runs of the last 14 days whose tokens were worked out from the text (the account didn't say).
     pub estimated_runs: i64,
     pub warnings: Vec<Warning>,
+}
+
+/// One part of the month's spending (a bot, a routine, an account, a channel).
+#[derive(Debug, Serialize)]
+pub struct MonthPart {
+    /// bot:<id>, routine:<id>, or the account's or channel's name.
+    pub key: String,
+    pub bot_id: Option<i64>,
+    pub routine_id: Option<i64>,
+    /// A routine's first line; an account's or channel's name.
+    pub label: String,
+    #[serde(flatten)]
+    pub spent: Spent,
+    /// Its monthly budget, if it has one (bots and routines).
+    pub budget: Option<BudgetUse>,
+    /// Its account reports prices, so a budget in money can work.
+    pub priced: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MonthUse {
+    /// YYYY-MM.
+    pub month: String,
+    pub start: i64,
+    pub end: i64,
+    pub total: Spent,
+    /// At this pace, by the end of the month (None in its first day).
+    pub projected_tokens: Option<i64>,
+    pub projected_usd: Option<f64>,
+    /// All bots together's budget, and whether some bot reports prices.
+    pub all: Option<BudgetUse>,
+    pub priced: bool,
+    pub bots: Vec<MonthPart>,
+    /// Your own chats' routines; a guest's or the incognito chat's are in `other_chats`, never named.
+    pub routines: Vec<MonthPart>,
+    pub other_chats: Spent,
+    pub accounts: Vec<MonthPart>,
+    pub channels: Vec<MonthPart>,
+    /// What cleared history or a deleted bot took with it this month: still counted, in the total and its bot.
+    pub kept: Spent,
+}
+
+/// The account a run used, by its provider as the run log names it (`Provider::name`).
+fn account_of(p: &str) -> String {
+    let named = [("claude -p", "Claude"), ("codex exec", "ChatGPT (Codex)"), ("grok -p", "Grok"), ("ChatGPT plan", "ChatGPT plan")];
+    if let Some((_, n)) = named.iter().find(|(k, _)| p.starts_with(k)) {
+        return (*n).into();
+    }
+    if p.ends_with(" on your Grok plan") {
+        return "Grok plan".into();
+    }
+    let host = p.rsplit_once(" @ ").and_then(|(_, base)| url::Url::parse(base).ok()).and_then(|u| u.host_str().map(str::to_lowercase));
+    match host.as_deref() {
+        Some("openrouter.ai") => "OpenRouter".into(),
+        Some("api.openai.com") => "OpenAI".into(),
+        Some("api.x.ai") => "xAI".into(),
+        Some(h) if h == "localhost" || h.starts_with("127.") || h == "[::1]" => "Local model".into(),
+        Some(h) => h.into(),
+        None => "Other".into(),
+    }
+}
+
+/// The app a chat is in: local (the app, and its incognito chat), telegram, slack… or api.
+fn channel_of(chat: i64, known: &std::collections::HashMap<i64, String>) -> String {
+    match chat {
+        0 | crate::INCOGNITO_CHAT => "local".into(),
+        c => known.get(&c).cloned().unwrap_or_else(|| if (8_000_000_000_000_000..9_000_000_000_000_000).contains(&c) { "telegram".into() } else { "other".into() }),
+    }
 }
 
 /// Local midnight starting `d`.
@@ -171,6 +240,15 @@ impl Db {
     /// Settings → Limits' forecast. With `routine_id` (and `cap`: tokens, 0 or null to take it off) it first sets that
     /// routine's own daily cap.
     pub fn forecast(&self, a: &serde_json::Value) -> Result<Forecast> {
+        // A monthly budget: {scope: all | bot:<id> | routine:<id>, unit: usd | tokens, amount} (amount null: none).
+        if let Some(b) = a.get("budget").filter(|v| !v.is_null()) {
+            let scope = b["scope"].as_str().and_then(Scope::parse).context("a budget is for all, bot:<id> or routine:<id>")?;
+            let budget = match b.get("amount").filter(|v| !v.is_null()) {
+                None => None,
+                Some(v) => Some(Budget { unit: serde_json::from_value(b["unit"].clone()).context("a budget's unit is usd or tokens")?, amount: v.as_f64().context("a budget is a number")? }),
+            };
+            self.budget_set(&scope, budget)?;
+        }
         if let Some(id) = a.get("routine_id").filter(|v| !v.is_null()) {
             let id = id.as_i64().context("routine_id is a number")?;
             let cap = match a.get("cap") {
@@ -265,11 +343,7 @@ impl Db {
         for r in all_routines {
             let (runs, tokens) = per_run.get(&r.id).copied().unwrap_or((0, 0));
             let per = (runs > 0).then(|| tokens / runs);
-            let hold = holds
-                .iter()
-                .filter(|(key, bot, routine, _)| *bot == r.bot_id && !key.starts_with("hold:person:") && routine.is_none_or(|id| id == r.id))
-                .map(|(_, _, _, h)| h.until)
-                .max();
+            let hold = holds.iter().filter(|h| hold_covers(h, &r)).map(|(_, _, _, h)| h.until).max();
             let paused_bot = self.setting(&format!("pause:{}", r.bot_id))?.and_then(|v| v.parse::<i64>().ok());
             // Paused until (0: until resumed) — nothing runs before then.
             let resume = [paused_all, paused_bot].into_iter().flatten().map(|u| if u == 0 { i64::MAX } else { u }).max();
@@ -424,7 +498,7 @@ impl Db {
                 "will_reach" => warnings.push(warn("warn", "bot", format!("A bot is on course for about {} of its {} daily cap: its routines would pause before midnight.", short(usage.projected), short(cap_bot.unwrap_or(0))), None, Some(id))),
                 _ => {}
             }
-            let held = holds.iter().any(|(key, bot, routine, _)| *bot == id && routine.is_none() && !key.starts_with("hold:person:"));
+            let held = holds.iter().any(|(key, bot, routine, _)| key == "hold:budget:all" || (*bot == id && routine.is_none() && !key.starts_with("hold:person:")));
             bots.push(BotUse { bot_id: id, usage, held });
         }
 
@@ -453,13 +527,125 @@ impl Db {
             history,
             avg_7d,
             avg_prev_7d,
-            month_estimate: avg_7d * 30,
+            month: self.month_use(t, &own)?,
             all,
             bots,
             routines,
             other_chats_today,
             estimated_runs,
             warnings,
+        })
+    }
+}
+
+impl Db {
+    /// This month's spending: in total, by bot, routine, account and channel, each against its budget. A guest's or the
+    /// incognito chat's routines are counted, never named.
+    fn month_use(&self, t: i64, own: &std::collections::HashSet<i64>) -> Result<MonthUse> {
+        let rows: Vec<(i64, i64, Option<i64>, String, Spent)> = {
+            let c = self.c();
+            let mut st = c.prepare(&format!(
+                "SELECT s.bot_id, s.chat_id, s.routine_id, s.provider, sum(s.tokens), sum(s.usd), sum(s.runs), sum(s.unpriced) FROM ({SPENT}) s
+                  GROUP BY 1, 2, 3, 4 HAVING sum(s.tokens) > 0 OR sum(s.usd) > 0"
+            ))?;
+            st.query_map(params![month_start(t), month_end(t), month_key(t)], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, Spent { tokens: r.get(4)?, usd: r.get(5)?, runs: r.get(6)?, unpriced: r.get(7)? }))
+            })?
+            .collect::<Result<_, _>>()?
+        };
+        let kept = self.c().query_row(
+            "SELECT coalesce(sum(tokens), 0), coalesce(sum(usd), 0), coalesce(sum(runs), 0), coalesce(sum(unpriced), 0) FROM spent_kept WHERE month=?1",
+            [month_key(t)],
+            |r| Ok(Spent { tokens: r.get(0)?, usd: r.get(1)?, runs: r.get(2)?, unpriced: r.get(3)? }),
+        )?;
+        let channels_known: std::collections::HashMap<i64, String> = {
+            let c = self.c();
+            let mut st = c.prepare("SELECT chat_id, coalesce(channel, 'telegram') FROM chats")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
+        };
+        let bots = self.bots()?;
+        let add = |m: &mut std::collections::BTreeMap<String, Spent>, k: String, s: &Spent| m.entry(k).or_default().add(s);
+        let (mut total, mut other_chats) = (Spent::default(), Spent::default());
+        let (mut by_bot, mut by_routine, mut by_account, mut by_channel) = Default::default();
+        for (bot, chat, routine, provider, sp) in &rows {
+            total.add(sp);
+            add(&mut by_bot, bot.to_string(), sp);
+            add(&mut by_account, account_of(provider), sp);
+            add(&mut by_channel, channel_of(*chat, &channels_known), sp);
+            match routine {
+                Some(r) if own.contains(r) => add(&mut by_routine, r.to_string(), sp),
+                Some(r) if self.routine(*r)?.is_some() => other_chats.add(sp),
+                _ => {}
+            }
+        }
+        let priced_bot = |id: i64| bots.iter().any(|b| b.id == id && super::budget::PRICED.contains(&b.provider.as_str()));
+        // Every bot is listed (a budget can be set before it spends), biggest first; a deleted one's spending as one.
+        let mut bot_parts: Vec<MonthPart> = bots
+            .iter()
+            .map(|b| -> Result<MonthPart> {
+                Ok(MonthPart {
+                    key: format!("bot:{}", b.id),
+                    bot_id: Some(b.id),
+                    routine_id: None,
+                    label: b.name.clone(),
+                    spent: by_bot.get(&b.id.to_string()).copied().unwrap_or_default(),
+                    budget: self.budget_use(&Scope::Bot(b.id), t)?,
+                    priced: priced_bot(b.id),
+                })
+            })
+            .collect::<Result<_>>()?;
+        let mut gone = Spent::default();
+        for (k, sp) in &by_bot {
+            if !bots.iter().any(|b| b.id.to_string() == *k) {
+                gone.add(sp);
+            }
+        }
+        if gone.tokens > 0 || gone.usd > 0.0 {
+            bot_parts.push(MonthPart { key: "deleted".into(), bot_id: None, routine_id: None, label: "Deleted bots".into(), spent: gone, budget: None, priced: false });
+        }
+        bot_parts.sort_by(|a, b| b.spent.tokens.cmp(&a.spent.tokens));
+        // Your routines: those that spent this month, and those with a budget.
+        let mut routine_parts = vec![];
+        for r in self.routines_where(today::OWN_CHATS, [crate::INCOGNITO_CHAT])? {
+            let spent = by_routine.get(&r.id.to_string()).copied().unwrap_or_default();
+            let budget = self.budget_use(&Scope::Routine(r.id), t)?;
+            if spent.tokens == 0 && spent.usd == 0.0 && budget.is_none() {
+                continue;
+            }
+            routine_parts.push(MonthPart {
+                key: format!("routine:{}", r.id),
+                bot_id: Some(r.bot_id),
+                routine_id: Some(r.id),
+                label: title_of(&r.prompt),
+                spent,
+                budget,
+                priced: priced_bot(r.bot_id),
+            });
+        }
+        routine_parts.sort_by(|a, b| b.spent.tokens.cmp(&a.spent.tokens));
+        let named = |m: std::collections::BTreeMap<String, Spent>| -> Vec<MonthPart> {
+            let mut v: Vec<MonthPart> = m.into_iter().map(|(k, spent)| MonthPart { label: k.clone(), key: k, bot_id: None, routine_id: None, spent, budget: None, priced: spent.usd > 0.0 }).collect();
+            v.sort_by(|a, b| b.spent.tokens.cmp(&a.spent.tokens));
+            v
+        };
+        let (start, end) = (month_start(t), month_end(t));
+        let gone_by = (t - start) as f64 / (end - start).max(1) as f64;
+        let pace = (t - start >= 86_400).then_some(1.0 / gone_by.max(1e-6));
+        Ok(MonthUse {
+            month: month_key(t),
+            start,
+            end,
+            total,
+            projected_tokens: pace.map(|p| (total.tokens as f64 * p).round() as i64),
+            projected_usd: pace.filter(|_| total.usd > 0.0).map(|p| total.usd * p),
+            all: self.budget_use(&Scope::All, t)?,
+            priced: self.budget_priced(&Scope::All)?,
+            bots: bot_parts,
+            routines: routine_parts,
+            other_chats,
+            accounts: named(by_account),
+            channels: named(by_channel),
+            kept,
         })
     }
 }
@@ -610,7 +796,6 @@ mod tests {
         db.set_setting("cap_day", "20000").unwrap();
         let f = db.forecast_at(now()).unwrap();
         assert_eq!((f.avg_7d, f.avg_prev_7d), (40_000, 10_000));
-        assert_eq!(f.month_estimate, 1_200_000);
         assert_eq!(f.all.status, "over");
         assert_eq!(f.warnings[0].kind, "day");
         assert!(f.warnings.iter().any(|w| w.kind == "trend"));
