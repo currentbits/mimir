@@ -8,6 +8,7 @@ import { runTitle } from './activity'
 import { closeGoal } from './cards'
 import { goalTask, ownChat, SaveTask, titleOf } from './capture'
 import { toolLabel } from './settings'
+import { UnreadRoutines } from './routine-advice'
 import { Bots, INCOGNITO } from '../shared'
 import { LoadingRows, StateLabel, type Tone } from '../foundation'
 import './inbox.css'
@@ -510,7 +511,7 @@ export function inboxCounts(i: Inbox | null, troubled: number): Record<TierId, n
   return {
     decide: i.approvals.length + (i.goals ?? []).length + (i.mail ?? []).length,
     problems: Number(!!i.damage) + troubled + i.failed.length + holdGroups(i.holds ?? []).length + Number(!!i.away) + i.missed.length,
-    later: (i.budgets ?? []).length + (i.rule_hints ?? []).length + i.suggestions.reduce((n, s) => n + s.count, 0)
+    later: (i.budgets ?? []).length + (i.rule_hints ?? []).length + (i.unread ?? []).length + i.suggestions.reduce((n, s) => n + s.count, 0)
       + (i.unconfirmed ?? []).reduce((n, s) => n + s.count, 0) + Number(!!i.server_update),
   }
 }
@@ -673,6 +674,15 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
   const item = itemOf(focus)
   const [target, setTarget] = useState<string | null>(null)
   const [stale, setStale] = useState<string | null>(null)
+  // What an answer to "Routines nobody reads" did: stays (announced, with focus on it) after its last card goes.
+  const [said, setSaid] = useState<{ id: number; text: string } | null>(null)
+  const saidOk = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!said) return
+    // On to the next routine asked about, if any; otherwise on what was done.
+    const next = document.querySelector<HTMLButtonElement>(`[data-testid^="unread-"]:not([data-testid="unread-${said.id}"]) button`)
+    ;(next ?? saidOk.current)?.focus()
+  }, [said])
   // Recheck the DOM on each inbox refresh, but never move focus back after the item was found.
   const resolved = useRef<string | null>(null)
   useEffect(() => {
@@ -716,13 +726,23 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
   )
   if (!data && loadError) return <div className="inbox">{head}<p role="alert" className="error">{loadError} <button className="btn btn-sm" onClick={reload}>Retry</button></p></div>
   if (!data) return <div className="inbox">{head}<LoadingRows label="Loading what needs you" /></div>
-  const notice = stale && (
-    <div className="inbox-stale" role="status">
-      <Icon name="clock" size={14} />
-      <span>{stale}</span>
-      <button type="button" className="btn btn-sm btn-ghost" onClick={() => setStale(null)}>OK</button>
-    </div>
-  )
+  const notice = <>
+    {stale && (
+      <div className="inbox-stale" role="status">
+        <Icon name="clock" size={14} />
+        <span>{stale}</span>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={() => setStale(null)}>OK</button>
+      </div>
+    )}
+    <p className="sr-only" role="status">{said?.text}</p>
+    {said && (
+      <div className="inbox-stale" data-testid="unread-said">
+        <Icon name="check" size={14} />
+        <span id="unread-said">{said.text}</span>
+        <button type="button" ref={saidOk} className="btn btn-sm btn-ghost" aria-describedby="unread-said" onClick={() => setSaid(null)}>OK</button>
+      </div>
+    )}
+  </>
   if (!total) return (
     <div className="inbox">{head}{notice}
       <Empty icon="check" title="All clear">Nothing needs you right now. Approvals, runs that didn't work, bots that can't connect, memory suggestions and memories to confirm show up here.</Empty>
@@ -735,7 +755,7 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
   const goals = data.goals ?? [], mail = data.mail ?? []
   const budgetHolds = (data.holds ?? []).filter(h => h.key.startsWith('hold:budget:')), budgetAlerts = data.budgets ?? []
   const holds = holdGroups((data.holds ?? []).filter(h => !h.key.startsWith('hold:budget:')))
-  const hints = data.rule_hints ?? [], unconfirmed = data.unconfirmed ?? []
+  const hints = data.rule_hints ?? [], unconfirmed = data.unconfirmed ?? [], unread = data.unread ?? []
   const SUMMARY: { id: TierId; tone: Tone; words: (n: number) => string }[] = [
     { id: 'decide', tone: 'waiting', words: n => plural(n, 'decision', 'decisions') },
     { id: 'problems', tone: 'blocked', words: n => plural(n, 'problem', 'problems') },
@@ -987,6 +1007,10 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
               <button className="btn btn-sm" aria-label={`Review suggested memory changes for ${where(s.chat_id)}`} onClick={() => openChat(s.chat_id, 'memory')}>Review</button>
             </Row>
           ))}</div>
+        </>}
+        {unread.length > 0 && <>
+          <Sub title="Routines nobody reads" count={unread.length} of={['routine', 'routines']} />
+          <UnreadRoutines list={unread} where={where} reload={reload} said={(id, text) => setSaid({ id, text })} />
         </>}
         {hints.length > 0 && <>
           <Sub title="Ask less?" />

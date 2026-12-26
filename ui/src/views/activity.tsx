@@ -9,6 +9,7 @@ import { when, useLoad, Bots, RUN_DOT } from '../shared'
 import type { Run, Routine } from '../types'
 import { explainRun, RunExplanation, type ToolCall } from './run-explanation'
 import { failure } from './inbox'
+import { markRead } from './routine-advice'
 
 type Totals = { runs: number; errors: number; tokens_in: number; tokens_out: number; cost_usd: number }
 
@@ -58,9 +59,11 @@ export function ActivityView({ chatId, initialRun }: { chatId: number; initialRu
   const found = runs.data?.some(r => r.id === initialRun)
   useEffect(() => {
     if (!initialRun || !found) return
+    // Opened straight to a routine's result (from Today, the briefing, a link or a notification): that's reading it.
+    if (runs.data?.find(r => r.id === initialRun)?.trigger === 'routine') void markRead(chatId, initialRun).catch(() => {})
     target.current?.focus({ preventScroll: true })
     target.current?.scrollIntoView({ block: 'center' })
-  }, [initialRun, found])
+  }, [initialRun, found]) // eslint-disable-line react-hooks/exhaustive-deps -- once, when it's found
   const botOf = useContext(Bots)
   const name = (id: number) => botOf(id).name
   const list = runs.data ?? []
@@ -93,7 +96,7 @@ export function ActivityView({ chatId, initialRun }: { chatId: number; initialRu
             const out = runOutcome(r)
             return (
               <div key={r.id} className="run">
-                <button ref={r.id === initialRun ? target : undefined} data-run={r.id} className="runrow" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
+                <button ref={r.id === initialRun ? target : undefined} data-run={r.id} className="runrow" onClick={() => { if (open !== r.id && r.trigger === 'routine') void markRead(chatId, r.id).catch(() => {}); setOpen(open === r.id ? null : r.id) }} aria-expanded={open === r.id}>
                   <span className={'dot ' + RUN_DOT[r.status]} />
                   <span className="run-t">
                     <b>{title}</b>

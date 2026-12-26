@@ -2337,6 +2337,8 @@ impl Host {
                     "mail": crate::email::handed_over(&self.db),
                     // Routines paused because the person was away (since when), until they write or press Resume.
                     "away": self.db.away(),
+                    // Routines whose results nobody opens: keep, pause or move to the digest?
+                    "unread": self.db.routines_unread(now)?,
                     // The daily check found the database damaged: restore a backup.
                     "damage": self.db.setting(crate::backup::DAMAGE)?,
                     // Plain asks you keep allowing: stop asking?
@@ -2385,6 +2387,10 @@ impl Host {
                 let scope = crate::db::Scope::parse(&arg::<String>(a, "scope")?).context("a budget is for all, bot:<id> or routine:<id>")?;
                 ok(self.db.budget_alert_dismiss(&scope)?)
             }
+            // A routine's result was on screen in the app (a focused window), or its Activity entry was opened.
+            "run_read" => ok(self.db.run_read(arg(a, "chat_id")?, arg(a, "run_id")?, crate::db::now())?),
+            // Keep, pause or move to the digest a routine nobody reads: only while Needs you still asks about it.
+            "unread_answer" => ok(self.db.unread_answer(arg(a, "routine_id")?, &arg::<String>(a, "answer")?, crate::db::now())?),
             // Routines paused while the person was away: resume them (as their first message back would).
             "away_resume" => ok(self.db.away_end()?),
             // Days without a word before routines pause (0: never); without `days`, the current value.

@@ -97,7 +97,12 @@ export type Inbox = { approvals: Approval[]; missed: Approval[]; failed: Run[]; 
   /** Routines paused since then because you were away; your next message (or Resume) starts them again. */
   away?: number | null
   /** Monthly budgets past 50, 75 or 90% this month, until dismissed; and money budgets that no longer count anything. */
-  budgets?: { budget: BudgetUse; routine: string | null }[] }
+  budgets?: { budget: BudgetUse; routine: string | null }[]
+  /** Routines whose results nobody opens: keep, pause or move to the digest? */
+  unread?: UnreadRoutine[] }
+
+/** A routine nobody reads: its last `unread` results weren't opened. `digest`: Move to digest is offered. */
+export type UnreadRoutine = { routine_id: number; bot_id: number; chat_id: number; prompt: string; unread: number; digest: boolean; seen: 'app' | 'chat' | 'mixed' }
 
 /** A reply to a bot's email it handed to you instead of answering: who, what, and the bot's one line. */
 export type HandedOver = { id: number; bot_id: number; chat_id: number; account: string; from: string; subject: string; summary: string; at: number }

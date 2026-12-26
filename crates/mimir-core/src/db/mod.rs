@@ -34,6 +34,7 @@ mod settings;
 mod skills;
 mod suggestions;
 mod today;
+mod unread;
 pub(crate) use today::MY_CHATS;
 mod tasks;
 mod projects;
@@ -58,6 +59,7 @@ pub use runs::*;
 pub use skills::*;
 pub use suggestions::*;
 pub use tasks::*;
+pub use unread::*;
 pub use projects::*;
 
 pub const TYPES: [&str; 3] = ["convention", "knowledge", "task"];
@@ -288,6 +290,7 @@ fn migrate(c: &Connection) -> Result<()> {
     if v < 25 {
         budget::migrate_spent_kept(c)?;
         groups::migrate_groups(c)?;
+        unread::migrate_read(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {

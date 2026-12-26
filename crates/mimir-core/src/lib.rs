@@ -376,6 +376,11 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
     let _ = ctx.db.setting_take(&progress);
     // The person is back (their own message, not a guest's or a rehearsal): routines paused while they were away go on.
     let back = kind == "message" && ctx.person.is_none() && !ctx.rehearsal && ctx.db.away_end().unwrap_or(false);
+    // Their own message is a sign they were in this chat: what this bot sent there in the last day counts as read
+    // (db/unread.rs; not in the app's chats, where what's on screen says).
+    if kind == "message" && ctx.person.is_none() && !ctx.rehearsal {
+        let _ = ctx.db.runs_seen(ctx.chat_id, ctx.bot_id, db::now());
+    }
     let out = turn_inner(provider, &ctx, trigger).await;
     let out = match out {
         Ok((text, usage)) if back => {
