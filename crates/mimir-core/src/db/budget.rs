@@ -433,8 +433,10 @@ impl Db {
     /// Before background work of this bot (or this routine) starts: false when a monthly budget's hold is on, or it
     /// just went over one, which then holds it (Needs you asks). True: go ahead.
     pub fn budget_allows(&self, r: Option<&Routine>, bot: i64, t: i64) -> Result<bool> {
-        if self.budget_held(r.map(|r| r.id), bot, t)?.is_some() {
-            return Ok(false);
+        match self.budget_held(r.map(|r| r.id), bot, t)? {
+            Some((_, h)) if h.until > t => return Ok(false),
+            Some((key, _)) => self.budget_hold_end(&key)?,
+            None => {}
         }
         match self.over_budget(r, bot, t)? {
             Some((key, h)) => {
@@ -445,20 +447,27 @@ impl Db {
         }
     }
 
-    /// A monthly budget's hold that covers this routine (or bot) now: its key and hold. An ended one is cleared.
+    /// A monthly budget's hold on this routine (or bot): its own, its bot's or all bots'. One still on first; else one
+    /// that has ended (the 1st came, or you let it go on), so a late run can say why (`budget_hold_end` removes it).
     pub fn budget_held(&self, routine: Option<i64>, bot: i64, t: i64) -> Result<Option<(String, Hold)>> {
-        let scopes = routine.map(Scope::Routine).into_iter().chain([Scope::Bot(bot), Scope::All]);
-        for s in scopes {
-            let key = s.hold_key();
-            match self.hold(&key)? {
-                Some(h) if h.until > t => return Ok(Some((key, h))),
-                Some(_) => {
-                    self.c().execute("DELETE FROM settings WHERE key IN (?1, ?2)", [key, s.wait_key()])?;
+        let mut ended = None;
+        for s in routine.map(Scope::Routine).into_iter().chain([Scope::Bot(bot), Scope::All]) {
+            match self.hold(&s.hold_key())? {
+                Some(h) if h.until > t => return Ok(Some((s.hold_key(), h))),
+                Some(h) => {
+                    ended.get_or_insert((s.hold_key(), h));
                 }
                 None => {}
             }
         }
-        Ok(None)
+        Ok(ended)
+    }
+
+    /// An ended monthly budget's hold goes, with its Wait until the 1st.
+    pub fn budget_hold_end(&self, key: &str) -> Result<()> {
+        let wait = key.strip_prefix("hold:budget:").and_then(Scope::parse).map(|s| s.wait_key()).unwrap_or_default();
+        self.c().execute("DELETE FROM settings WHERE key IN (?1, ?2)", [key, wait.as_str()])?;
+        Ok(())
     }
 
     /// Needs you's Wait until the 1st: the hold stays, and Needs you stops asking about it this month.
@@ -739,7 +748,7 @@ mod tests {
         // A run still going counts, at the average: two starting together don't both pass.
         let going = db.run_start(1, 0, "routine", Some(r.id), "claude -p")?;
         assert!(!db.budget_allows(Some(&r), 1, t)?, "600 + one more at the average reaches it");
-        db.run_finish(going, Ok(&Usage::default()))?;
+        db.run_finish(going, Ok(&Usage { tokens_in: 500, ..Default::default() }))?;
         let key = Scope::Routine(r.id).hold_key();
         let h = db.hold(&key)?.expect("held");
         assert!(h.until == month_end(t) && h.why.contains("this routine reached the monthly budget of 1000 tokens"), "{h:?}");
@@ -758,14 +767,15 @@ mod tests {
         db.setting_take(&Scope::Routine(r.id).waive_key())?;
         assert!(!db.budget_allows(Some(&r), 1, t)?);
         db.hold_clear(&format!("hold:routine:{}", r.id), true)?;
-        assert!(db.budget_held(Some(r.id), 1, t)?.is_some());
+        let on = |db: &Db| db.budget_held(Some(r.id), 1, t).unwrap().is_some_and(|(_, h)| h.until > t);
+        assert!(on(&db));
         // Raising it above what's spent ends its own hold; Wait until the 1st keeps it, out of Needs you.
         db.budget_set(&Scope::Routine(r.id), tok(5_000.0))?;
-        assert!(db.budget_held(Some(r.id), 1, t)?.is_none());
+        assert!(db.budget_held(Some(r.id), 1, t)?.is_none(), "gone, not just ended");
         db.budget_set(&Scope::Routine(r.id), tok(100.0))?;
         assert!(!db.budget_allows(Some(&r), 1, t)?);
         assert!(db.budget_wait(&Scope::Routine(r.id))?);
-        assert!(db.budget_waiting(&key) && db.budget_held(Some(r.id), 1, t)?.is_some());
+        assert!(db.budget_waiting(&key) && on(&db));
         // A bot's budget holds its other work too; all bots' holds every bot.
         db.budget_set(&Scope::All, tok(500.0))?;
         assert!(!db.budget_allows(None, 2, t)?);
@@ -786,7 +796,8 @@ mod tests {
         // Let go on: no alert or hold again this month.
         db.hold_clear("hold:budget:bot:1", true)?;
         run(&db, 1, 0, None, 5_000, None);
-        assert!(db.budget_check(t)?.is_empty() && db.budget_held(None, 1, t)?.is_none());
+        assert!(db.budget_check(t)?.is_empty() && db.budget_allows(None, 1, t)?);
+        assert!(db.budget_held(None, 1, t)?.is_none(), "the ended hold went when it was let go on");
         Ok(())
     }
 

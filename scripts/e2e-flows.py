@@ -407,5 +407,41 @@ else:
     kept = q("SELECT (SELECT count(*) FROM messages WHERE content LIKE '%Fake words%') + (SELECT count(*) FROM settings WHERE value LIKE '%Fake words%')")
     check("dictation: none of it is kept", kept == [(0,)], kept)
 
+# Monthly budgets (#300): money only where an account reports prices; at a bot's budget, whoever holds a chat API token
+# waits and Needs you asks; Go on this month lifts that hold only. All of it is taken off again.
+def why_refused(cmd, args):
+    try:
+        api(cmd, args)
+        return ""
+    except urllib.error.HTTPError as e:
+        return e.read().decode()
+    except RuntimeError as e:
+        return str(e)
+check("budget: no money budget where no account reports a price", "doesn't report prices" in why_refused("forecast", {"budget": {"scope": f"bot:{search_id}", "unit": "usd", "amount": 5}}))
+now_s = int(time.time())
+seeded = sqlite3.connect(DB).execute("INSERT INTO runs(chat_id, bot_id, trigger, provider, status, started_at, ended_at, tokens_in) VALUES (0, ?, 'message', 'fake', 'ok', ?, ?, 50)", (search_id, now_s, now_s))
+seeded.connection.commit()
+f = api("forecast", {"budget": {"scope": f"bot:{search_id}", "unit": "tokens", "amount": 10}})
+part = next(b for b in f["month"]["bots"] if b["key"] == f"bot:{search_id}")
+check("budget: this month counts the bot's runs against its budget", part["tokens"] >= 50 and part["budget"]["pct"] >= 100, part)
+token = api("chat_token_add", {"botId": search_id, "name": "Budget check"})
+def chat_api(text):
+    r = urllib.request.Request(API.replace("/api/", "/v1/chat/completions"), json.dumps({"messages": [{"role": "user", "content": text}]}).encode(), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    return json.loads(urllib.request.urlopen(r, timeout=120).read())["choices"][0]["message"]["content"]
+said = chat_api("hello from the speaker")
+held = [h for h in api("inbox")["holds"] if h["key"] == f"hold:budget:bot:{search_id}"]
+check("budget: a chat API token waits at the bot's monthly budget", "this month's share" in said, said)
+check("budget: Needs you asks, with where the budget stands", held and held[0]["budget"]["amount"] == 10, held)
+api("hold_clear", {"key": f"hold:budget:bot:{search_id}"})
+check("budget: Go on this month lets it answer again", "this month's share" not in chat_api("hello again"))
+check("budget: and lifted only that hold", not [h for h in api("inbox")["holds"] if h["key"].startswith("hold:budget:")])
+api("forecast", {"budget": {"scope": f"bot:{search_id}", "amount": None}})
+api("chat_token_delete", {"id": next(t["id"] for t in api("chat_tokens") if t["name"] == "Budget check")})
+c = sqlite3.connect(DB)
+c.executescript("DELETE FROM messages WHERE chat_id >= 7000000000000000 AND chat_id < 8000000000000000; DELETE FROM runs WHERE chat_id >= 7000000000000000 AND chat_id < 8000000000000000;"
+                f"DELETE FROM chats WHERE chat_id >= 7000000000000000 AND chat_id < 8000000000000000; DELETE FROM runs WHERE id = {seeded.lastrowid}; DELETE FROM digest_items WHERE routine_id IS NULL")
+c.commit()
+check("budget: nothing left behind", q("SELECT count(*) FROM settings WHERE key LIKE '%budget%'") == [(0,)], q("SELECT key FROM settings WHERE key LIKE '%budget%'"))
+
 print("ALL PASS" if ok_all else "SOME FAILED")
 raise SystemExit(0 if ok_all else 1)

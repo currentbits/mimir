@@ -1069,6 +1069,38 @@ check('a personal cap updates the forecast', await forecastRow.getAttribute('dat
 await byTest(`routine-budget-clear-${review.id}`).click()
 await byTest(`routine-budget-clear-${review.id}`).waitFor({ state: 'hidden' })
 check('removing the budget restores the default', (await api('forecast')).routines.find(r => r.id === review.id)?.own_cap === null)
+// Monthly budgets (#300): This month in the forecast, a bot's budget set and taken off in place (in tokens: the fake AI
+// reports no prices, so money isn't offered); then in Needs you an alert dismissed and a reached budget's Wait until the 1st.
+const month = byTest('forecast-this-month')
+check('the forecast shows this month', await month.isVisible() && (await month.innerText()).includes('spent so far'))
+const botBudget = byTest('month-budget-bot:1')
+await botBudget.fill('5000')
+await botBudget.press('Enter')
+await byTest('month-budget-clear-bot:1').waitFor()
+check('a bot’s monthly budget is saved, in thousands of tokens', (await api('forecast')).month.bots.find(b => b.key === 'bot:1')?.budget?.amount === 5_000_000)
+check('no money budget where no account reports a price', await byTest('month-budget-unit-bot:1').count() === 0)
+await byTest('month-budget-clear-bot:1').click()
+await byTest('month-budget-clear-bot:1').waitFor({ state: 'hidden' })
+check('taking it off leaves no budget', (await api('forecast')).month.bots.find(b => b.key === 'bot:1')?.budget === null)
+// 80% of a budget, already told at 75% (the scheduler's own check finds nothing new), and a reached one's hold.
+const spentNow = (await api('forecast')).month.bots.find(b => b.key === 'bot:1').tokens
+const today = new Date(), monthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`, monthEnd = Math.floor(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1).getTime() / 1000)
+const big = Math.max(1, Math.ceil(spentNow / 0.8))
+await api('forecast', { budget: { scope: 'bot:1', unit: 'tokens', amount: big } })
+sql(`UPDATE settings SET value='{"month":"${monthKey}","amount":${big},"level":75,"open":true}' WHERE key='budget_alert:bot:1';
+  INSERT OR REPLACE INTO settings(key, value) VALUES ('hold:budget:all', '{"until":${monthEnd},"why":"all your bots together reached the monthly budget","waive":"budget_waived:all"}')`)
+await p.locator('.inbox-item').click()
+const alert = byTest('budget-alert-bot:1'), held = byTest('budget-hold-all')
+check('Needs you says a budget passed 75%', await until(() => alert.isVisible()) && (await alert.innerText()).includes('% of its monthly budget'))
+await alert.getByRole('button', { name: /^Dismiss/ }).click()
+check('a dismissed budget alert goes', await until(async () => !(await alert.count())))
+check('a reached budget asks: go on, or wait for the 1st', await held.isVisible() && await held.getByRole('button', { name: 'Go on this month' }).isVisible())
+await held.getByRole('button', { name: 'Wait until the 1st' }).click()
+check('Wait until the 1st keeps the hold, out of Needs you', await until(async () => !(await held.count())) && sql("SELECT count(*) FROM settings WHERE key='hold:budget:all'") === '1')
+await api('forecast', { budget: { scope: 'bot:1', amount: null } })
+sql("DELETE FROM settings WHERE key IN ('hold:budget:all', 'budget_wait:all'); DELETE FROM digest_items WHERE routine_id IS NULL")
+check('budgets leave nothing behind', sql("SELECT count(*) FROM settings WHERE key LIKE '%budget%'") === '0')
+await p.getByRole('button', { name: 'Settings', exact: true }).click()
 // Letting bots add events is a choice at Google's sign-in only, off unless ticked, and says what Google's screen will ask.
 await settingsSearch.fill('Read your calendar')
 const calService = p.getByRole('tablist', { name: 'Calendar service' })

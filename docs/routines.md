@@ -223,8 +223,37 @@ the bot's and the day's.
 Tokens read back from the AI's cache (Claude Code and Codex send the bot's instructions that way) count a tenth, as
 they're billed, so a cap isn't eaten by the same instructions read again; each routine shows what it uses on average
 on that scale, which is a good guide for its cap. An AI that doesn't report what it used (some local models) gets an
-estimate from the text, about four characters a token, marked "about" in an opened run in Activity, so caps still apply to it. Where the AI reports them (Claude Code does), Limits also shows
-your plan's own windows: how much of the 5-hour and weekly windows is used, and when each resets.
+estimate from the text, about four characters a token, marked "about" in an opened run in Activity, so caps still apply to it. Where the AI reports them (Claude Code does),
+**Settings → AI keys** shows your Claude plan's own windows: how much of the 5-hour and weekly windows is used, and when
+each resets. No other account tells Mimir how much of a plan is left, so nothing is shown for them.
+
+## Monthly budgets
+
+Next to each daily cap, **Settings → Limits** has a monthly budget for all bots together, and **This month** in the
+usage forecast below it has one for each bot and each of your routines. A month is the calendar month on the machine
+running Mimir. A budget is in money where the AI account reports what a run cost (OpenRouter and Claude Code do; Mimir
+keeps no price list, which would go out of date), and otherwise in thousands of tokens, weighed as the daily caps weigh
+them. A bot whose account reports no prices isn't offered a money budget. When some runs had no price (a bot on another
+account, or a fallback), the money total leaves them out and says how many.
+
+**Needs you** tells you once at 50, 75 and 90% of a budget (crossing several at once is one notice, the highest), and so
+does the next digest; from 90% the decisions chat hears it too. Dismiss a notice and it doesn't come back for that
+level; a new month starts over, and changing a budget starts from where the month stands, without telling you again
+what has already passed.
+
+At 100%, what runs on its own waits until the 1st: routines, tasks bots hand to each other, a goal's follow-ups and the
+memory tidy-up. Mimir checks before each of them starts, counting runs still going at their average, so several
+starting together don't all pass; a run that's already going finishes. **Needs you** asks: *Go on this month* (no
+limit until the 1st), *Raise it*, or *Wait until the 1st*. Replies to your own messages are always answered. People you
+share a bot with (a guest, a family member, a chat API token) get a short note instead, as with their daily
+allowance. A monthly budget's wait is its own: letting it go on never lifts a daily cap, a usage limit or a pause, and
+the other way round. A one-off due while it waits runs once afterwards, as after a daily cap.
+
+**This month** shows what was spent so far and where the month is heading at this pace, by bot, routine, AI account
+or app. A guest's or the incognito chat's routines are counted but never named. Clearing a chat's history or deleting
+a bot deletes its runs, but this month's totals (numbers only, no words) are kept, so a budget isn't reset by clearing
+history. A routine shows what it will likely cost a month, from its schedule and its last runs ("Runs 48 times a day,
+about $0.90 a month at the last runs' average"); before its first run, a rehearsal shows it from the rehearsal's own use.
 
 **Model for routines** (also in Limits) runs every routine on a lighter model of the same account, e.g. `haiku` on
 Claude or `gpt-5-mini` on ChatGPT, while replies to you keep the bot's own model. Routines are usually the bulk of

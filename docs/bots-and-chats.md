@@ -138,7 +138,7 @@ does the same with the bot's own file: an export, then an import on this compute
   up to an hour in all, and the line says when it will stop if you don't. If it's waiting for your OK then, it gets
   until that request runs out, and a minute to finish. Time your computer sleeps doesn't count. At its limit it stops and says so, keeping
   what it wrote and listing what it had already done. It's also stopped when nothing at all happens for 5 minutes (no
-  text, no step, no tool; change or turn this off under **Settings → Limits**, "Stop a reply when nothing happens
+  text, no step, no tool; change or turn this off under **Settings → Replies**, "Stop a reply when nothing happens
   for"), but never while it waits for your OK, a tool is still within its own time, or the AI may just be thinking (it
   hasn't started its answer, or it's the Codex app, which says nothing until it's done), and a Wait holds that off too.
   Routines and other runs nobody watches keep 10 minutes. If Mimir itself stops mid-reply (a crash, a quit, an update,
@@ -173,7 +173,7 @@ does the same with the bot's own file: an export, then an import on this compute
   the Gateway), so you don't need a public address. A chat that has been quiet for 12 hours starts a new conversation
   with its next message, opening with a short "where we left off" quoted from Mimir's log. Each reply then re-sends
   less, and anything outside the bot read earlier stops counting (unless it's in the quoted part). Set the hours, or 0
-  for never, under **Settings → Limits**.
+  for never, under **Settings → Replies**.
 - **Signal**, through signal-cli-rest-api and a number of the bot's own: direct chats, with approval cards and
   questions as numbered lists you answer with a number. Setup: [Connect](connect.md#signal).
 - **WhatsApp**, through Meta's Cloud API and a business number of the bot's own, on a server only (Meta calls Mimir's

@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { invoke } from '../api'
-import { ago, ahead, fullTime, IDLE } from '../format'
+import { ago, ahead, amountOf, fullTime, IDLE } from '../format'
 import { Markdown, openLink } from '../markdown'
 import { ask, tell, Avatar, Empty, Icon, Row } from '../ui'
 import { runTitle } from './activity'
@@ -509,7 +509,7 @@ export function inboxCounts(i: Inbox | null, troubled: number): Record<TierId, n
   if (!i) return { decide: 0, problems: troubled, later: 0 }
   return {
     decide: i.approvals.length + (i.goals ?? []).length + (i.mail ?? []).length,
-    problems: Number(!!i.damage) + troubled + i.failed.length + holdGroups(i.holds ?? []).length + Number(!!i.away) + i.missed.length,
+    problems: Number(!!i.damage) + troubled + i.failed.length + holdGroups(i.holds ?? []).length + (i.budgets ?? []).length + Number(!!i.away) + i.missed.length,
     later: (i.rule_hints ?? []).length + i.suggestions.reduce((n, s) => n + s.count, 0)
       + (i.unconfirmed ?? []).reduce((n, s) => n + s.count, 0) + Number(!!i.server_update),
   }
@@ -561,6 +561,58 @@ function Tier({ id, tone, title, state, lead, children }: { id: TierId; tone: To
   )
 }
 
+/** Whose monthly budget, from its scope (all, bot:<id>, routine:<id>). */
+function budgetWho(scope: string, botName: (id: number) => string, routine?: string | null) {
+  const [kind, id] = scope.split(':')
+  return kind === 'all' ? null : kind === 'bot' ? botName(Number(id)) : `“${routine || 'A routine'}”`
+}
+
+/** A monthly budget reached (its hold): go on this month without a limit, raise it, or wait for the 1st. Each acts on
+ *  this budget's hold only; the daily caps, usage limits and pauses keep theirs. */
+function BudgetHold({ h, reload }: { h: Hold; reload: () => unknown }) {
+  const botOf = useContext(Bots)
+  const [raising, setRaising] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const scope = h.key.slice('hold:budget:'.length), b = h.budget
+  const who = budgetWho(scope, id => botOf(id).name, h.routine)
+  const what = who === null ? 'What your bots run on their own' : scope.startsWith('bot:') ? `What ${who} runs on its own` : who
+  const act = (p: Promise<unknown>, fail: string) => { setBusy(true); p.then(reload, e => tell(`${fail}: ${e}`)).finally(() => setBusy(false)) }
+  const unitWord = b?.unit === 'usd' ? 'dollars' : 'thousand tokens'
+  const suggest = b ? (b.unit === 'usd' ? Math.ceil(Math.max(b.amount, b.spent) * 1.5) : Math.ceil(Math.max(b.amount, b.spent) * 1.5 / 1000)) : 0
+  const raise = (raw: string) => {
+    const n = Number(raw)
+    if (!b || !Number.isFinite(n) || n <= 0) return tell('Enter an amount above 0.')
+    const amount = b.unit === 'usd' ? Math.round(n * 100) / 100 : Math.round(n * 1000)
+    act(invoke('forecast', { budget: { scope, unit: b.unit, amount } }), 'Couldn’t raise it')
+  }
+  const b2 = h.bot_id ? botOf(h.bot_id) : null
+  return (
+    <div className="inbox-row" data-testid={`budget-hold-${scope}`}>
+      {b2 ? <Avatar id={b2.id} name={b2.name} size={28} still /> : <span className="row-icon"><Icon name="pause" size={15} /></span>}
+      <div className="inbox-main">
+        <div className="inbox-title">{what} waits until the 1st</div>
+        <div className="inbox-desc">{b ? `${who ?? 'Your bots together'} reached ${who === null ? 'this month’s' : 'its monthly'} budget: ${amountOf(b.unit, b.spent)} of ${amountOf(b.unit, b.amount)}.` : `${h.why}.`} Your own messages are still answered; people you share a bot with wait.</div>
+        {raising && b && (
+          <form className="inbox-raise" onSubmit={e => { e.preventDefault(); raise(new FormData(e.currentTarget).get('amount') as string) }}>
+            <label><span className="inbox-sr">New monthly budget, in {unitWord}</span>
+              {b.unit === 'usd' && <span aria-hidden="true">$</span>}
+              <input name="amount" className="input mono" type="number" min={0} step={b.unit === 'usd' ? 0.01 : 1} defaultValue={suggest} autoFocus style={{ width: 96 }} />
+              {b.unit === 'tokens' && <span className="hint" aria-hidden="true">k tokens</span>}
+            </label>
+            <button className="btn btn-sm btn-primary" disabled={busy}>Save</button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRaising(false)}>Cancel</button>
+          </form>
+        )}
+      </div>
+      {!raising && <div className="row-ctl">
+        <button className="btn btn-sm" disabled={busy} title="No limit until the 1st" onClick={() => act(invoke('hold_clear', { key: h.key }), 'Couldn’t let it go on')}>Go on this month</button>
+        {b && <button className="btn btn-sm" disabled={busy} onClick={() => setRaising(true)}>Raise it</button>}
+        <button className="btn btn-sm btn-ghost" disabled={busy} onClick={() => act(invoke('budget_wait', { key: h.key }), 'Couldn’t do that')}>Wait until the 1st</button>
+      </div>}
+    </div>
+  )
+}
+
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 const capital = (s: string) => s ? s[0].toUpperCase() + s.slice(1) : s
 const reduceMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -584,7 +636,7 @@ function staleWords(item: string, expired: boolean): string {
  *  suggestions that can wait. `focus` scrolls to and focuses one item: approval-<id> or run-<id> (a failed run). A new
  *  value opens it again. What bots are working on is in Tasks → Following. */
 export function InboxView({ data, troubled, reload, chats, chatName, openBot, openChat, openSettings, focus, loadError }: {
-  data: Inbox | null; troubled: { id: number; text: string }[]; reload: () => unknown; chats: Chat[]; chatName: (c: Chat) => string; openBot: (id: number) => void; openChat: (chat: number, view: Tab) => void; openSettings: () => void
+  data: Inbox | null; troubled: { id: number; text: string }[]; reload: () => unknown; chats: Chat[]; chatName: (c: Chat) => string; openBot: (id: number) => void; openChat: (chat: number, view: Tab) => void; openSettings: (find?: string) => void
   focus?: string; loadError: string | null
 }) {
   const botOf = useContext(Bots)
@@ -654,7 +706,9 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
   // Live requests run out (and count as denied): the soonest first, then routine asks, which wait longer.
   const approvals = [...data.approvals].sort((a, b) => Number(!!a.parked) - Number(!!b.parked) || a.expires_at - b.expires_at)
   const live = approvals.filter(a => !a.parked).length
-  const goals = data.goals ?? [], mail = data.mail ?? [], holds = holdGroups(data.holds ?? [])
+  const goals = data.goals ?? [], mail = data.mail ?? []
+  const budgetHolds = (data.holds ?? []).filter(h => h.key.startsWith('hold:budget:')), budgetAlerts = data.budgets ?? []
+  const holds = holdGroups((data.holds ?? []).filter(h => !h.key.startsWith('hold:budget:')))
   const hints = data.rule_hints ?? [], unconfirmed = data.unconfirmed ?? []
   const SUMMARY: { id: TierId; tone: Tone; words: (n: number) => string }[] = [
     { id: 'decide', tone: 'waiting', words: n => plural(n, 'decision', 'decisions') },
@@ -680,7 +734,7 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
             <div className="inbox-title">The database reports damage</div>
             <div className="inbox-desc selectable">Today's check found: {data.damage}. No backup was taken over the good ones; restore the latest from Settings.</div>
           </div>
-          <div className="row-ctl"><button className="btn btn-sm" onClick={openSettings}>Restore a backup…</button></div>
+          <div className="row-ctl"><button className="btn btn-sm" onClick={() => openSettings()}>Restore a backup…</button></div>
         </div>
       </div>}
 
@@ -786,6 +840,28 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
               </div>
             )
           })}</div>
+        </>}
+        {(budgetHolds.length > 0 || budgetAlerts.length > 0) && <>
+          <Sub title="Monthly budgets" count={budgetHolds.length + budgetAlerts.length} of={['budget', 'budgets']} />
+          <div className="group">
+            {budgetHolds.map(h => <BudgetHold key={h.key} h={h} reload={reload} />)}
+            {budgetAlerts.map(({ budget: b, routine }) => {
+              const who = budgetWho(b.scope, id => botOf(id).name, routine)
+              return (
+                <div key={b.scope} className="inbox-row" data-testid={`budget-alert-${b.scope}`}>
+                  <span className="row-icon"><Icon name="activity" size={15} /></span>
+                  <div className="inbox-main">
+                    <div className="inbox-title">{who ?? 'Your bots together'} {who === null ? 'have' : 'has'} used {Math.floor(b.pct)}% of {who === null ? 'this month’s' : 'its monthly'} budget</div>
+                    <div className="inbox-desc">{amountOf(b.unit, b.spent)} of {amountOf(b.unit, b.amount)} so far.{b.unpriced > 0 ? ` ${plural(b.unpriced, 'run', 'runs')} without a price aren’t in it.` : ''} At the budget, what runs on its own waits until the 1st, and you’re asked here.</div>
+                  </div>
+                  <div className="row-ctl">
+                    <button className="btn btn-sm btn-ghost" onClick={() => openSettings('Usage forecast')}>Change it</button>
+                    <button className="btn btn-sm btn-ghost" aria-label={`Dismiss: ${who ?? 'your bots together'} at ${Math.floor(b.pct)}%`} onClick={() => invoke('budget_alert_dismiss', { scope: b.scope }).then(reload, e => tell(`Couldn't dismiss it: ${e}`))}>Dismiss</button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
         </>}
         {(holds.length > 0 || data.away) && <>
           <Sub title="Paused" count={holds.length + (data.away ? 1 : 0)} of={['hold', 'holds']} />

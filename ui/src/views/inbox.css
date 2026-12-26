@@ -54,3 +54,7 @@
   .inbox .inbox-tier .row > .row-ctl { flex-basis: 100%; padding-left: 38px; }
   .inbox-anchor .approval { min-width: 0; }
 }
+
+/* A monthly budget's Raise it, in place. */
+.inbox-raise { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.inbox-raise label { display: inline-flex; align-items: center; gap: 6px; }

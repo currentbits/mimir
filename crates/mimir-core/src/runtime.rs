@@ -2652,7 +2652,7 @@ impl Core {
                             continue;
                         }
                         if let Some((key, _)) = &budget {
-                            let _ = self.db.hold_clear(key, false);
+                            let _ = self.db.budget_hold_end(key);
                         }
                         let budget = budget.map(|(_, h)| h);
                         let why = match (&own, &hold, &budget) {
@@ -3885,6 +3885,37 @@ pub(crate) mod tests {
         assert!(db.over_cap(&r, 0).unwrap().is_none());
         db.set_setting("cap_routine", "3000").unwrap();
         assert!(db.over_cap(&r, 0).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_monthly_budget_pauses_a_routine_until_the_1st_or_until_let_go_on() {
+        use crate::db::{Budget, Scope, Unit};
+        let p = std::env::temp_dir().join(format!("mimir-mbudget-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let ok = core_on(&db, &fake_ai("200 OK", r#"{"choices":[{"message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#).await);
+        let r = db.routine_create(1, 0, "0 8 * * *", "brief me", false).unwrap();
+        let other = db.routine_create(1, 0, "0 9 * * *", "and this", false).unwrap();
+        let get = |id: i64| db.routines(0).unwrap().into_iter().find(|x| x.id == id).unwrap();
+        db.budget_set(&Scope::Routine(r.id), Some(Budget { unit: Unit::Tokens, amount: 5.0 })).unwrap();
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        // 5 of 5 used: the next run waits on the budget's own hold, until the 1st, still due.
+        let before = get(r.id).next_fire;
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        let key = format!("hold:budget:routine:{}", r.id);
+        let h = db.hold(&key).unwrap().expect("paused");
+        assert!(h.why.contains("this routine reached the monthly budget of 5 tokens") && h.until > crate::db::now(), "{h:?}");
+        assert_eq!((get(r.id).next_fire, db.runs(Some(0), 9).unwrap().len()), (before, 1), "no run, nothing advanced");
+        assert!(db.hold(&format!("hold:routine:{}", r.id)).unwrap().is_none(), "not a daily cap's hold");
+        // Another routine has no budget of its own and goes on.
+        ok.run_routine(&[], get(other.id), None).await.unwrap();
+        assert_eq!(db.runs(Some(0), 9).unwrap().len(), 2);
+        // "Go on this month": it runs, and doesn't pause again this month.
+        db.hold_clear(&key, true).unwrap();
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        assert!(db.hold(&key).unwrap().is_none_or(|h| h.until < crate::db::now()), "not paused again this month");
+        assert_eq!(db.runs(Some(0), 9).unwrap().len(), 4);
     }
 
     #[tokio::test]
