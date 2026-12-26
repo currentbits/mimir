@@ -33,7 +33,7 @@ export const SETTING_WORDS: Record<string, string> = {
   'What would happen?': 'preview simulate check test permission would ask allow deny outside content sensitive email recipients',
   'Main bot': 'main primary first contact coordinator team bots tidy',
   'Export folders': 'export copy files folder skills file_export',
-  'Ask first rules': 'email domain outside recipient folder ask deny rule target',
+  'Never or ask first': 'never ask first rule email domain outside recipient message phone site website only folder file words account number iban secret amount payment limit deny target own words',
   'Browser': 'playwright chromium saved logins passwords vault',
   'Tool servers': `mcp plugins integrations connectors apps browse directory ${DIRECTORY.map(d => d.name).join(' ')}`,
   'Sensitive sources': 'bank banking health medical private finance money leak',
@@ -1412,32 +1412,73 @@ export const TOOL_LABEL: Record<string, string> = {
 /** "browser__browser_click" → "Click" (grouped under Browser) */
 export const toolLabel = (t: string) => TOOL_LABEL[t] ?? (t.includes('__') ? t.split('__')[1].replace(/^browser_/, '').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()) : t)
 
-type TargetRule = { kind: 'email' | 'folder'; pattern: string; action: 'ask' | 'deny'; label?: string }
+// 'folder': a rule saved before 'files' rules (an ask there still covers only files copied into it, and says so).
+type TargetRule = { kind: 'email' | 'message' | 'site' | 'files' | 'folder' | 'words' | 'amount'; pattern: string; action: 'ask' | 'deny'; label?: string; blind?: string }
+type Proposal = { rules: TargetRule[]; skipped: string[]; cant: string | null }
 
-/** Rules about what an action is for: emails to someone, or files copied into a folder. They hold over Always and "Don't ask me first". */
-function AskFirstRules({ onChange }: { onChange: () => void }) {
+const RULE_KINDS: { id: TargetRule['kind']; label: string; hint: string }[] = [
+  { id: 'email', label: 'Emails to', hint: '!acme.com' },
+  { id: 'site', label: 'Opening', hint: 'example.com' },
+  { id: 'files', label: 'Files in', hint: '~/Documents/taxes' },
+  { id: 'words', label: 'Sending the words', hint: 'NL91 ABNA 0417 1643 00' },
+  { id: 'amount', label: 'Amounts over', hint: '500' },
+  { id: 'message', label: 'Messages to', hint: '+31 6 1234 5678' },
+]
+
+/** Things no bot may ever do, or must ask you first, said in your words: each kept as the exact check Mimir runs, over
+ *  Always, “Don't ask me first”, plans and grants. Your words become checks once (your main bot's AI account proposes
+ *  them, the core checks each one); nothing is kept until you accept. */
+function NeverRules({ onChange }: { onChange: () => void }) {
   const rules = useLoad(() => invoke<TargetRule[]>('target_rules'), [], 60000)
-  const [draft, setDraft] = useState<TargetRule>({ kind: 'email', pattern: '', action: 'ask' })
+  const [said, setSaid] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [proposal, setProposal] = useState<Proposal | null>(null)
+  const [draft, setDraft] = useState<TargetRule>({ kind: 'email', pattern: '', action: 'deny' })
   const [err, setErr] = useState<string | null>(null)
+  const input = useRef<HTMLInputElement>(null)
   const all = rules.data ?? []
+  const verdict = (r: TargetRule) => r.action === 'deny' ? 'never' : 'ask first'
   const save = (next: TargetRule[]) => invoke<TargetRule[]>('target_rules', { rules: next.map(({ kind, pattern, action }) => ({ kind, pattern, action })) })
-    .then(() => { setErr(null); setDraft(d => ({ ...d, pattern: '' })); rules.reload(); onChange() }, e => setErr(String(e)))
+    .then(() => { setErr(null); void rules.reload(); onChange(); return true }, e => { setErr(String(e)); return false })
+  const propose = () => {
+    setBusy(true); setErr(null); setProposal(null)
+    invoke<Proposal>('target_rules_propose', { text: said.trim() }).then(setProposal, e => setErr(String(e))).finally(() => setBusy(false))
+  }
+  const done = () => { setProposal(null); input.current?.focus() }
+  const n = proposal?.rules.length ?? 0
   return (
-    <Group title="Ask first rules" note={err ?? 'Rules about who or where, on top of Permissions: every bot asks (or never does it) when one matches, even with Always or “Don’t ask me first”. For emails: an address (dana@acme.com), a domain (acme.com), or !acme.com for anyone outside it.'}>
+    <Group title="Never or ask first" note={err ?? 'Things no bot may do, or must ask you about first, whatever else allows it: Always, “Don’t ask me first”, plans, grants and approvals. Say one in your own words: your main bot’s AI account turns it into checks once, and nothing is kept until you accept.'}>
       {all.map((r, i) => (
-        <Row key={r.kind + r.pattern + r.action} icon={<Icon name="shield" size={15} />} title={r.label ?? r.pattern} desc={r.action === 'deny' ? 'Never done' : 'Asks you first'}>
-          <button type="button" className="btn btn-sm btn-ghost btn-danger" onClick={() => save(all.filter((_, j) => j !== i))}>Remove</button>
+        <Row key={r.kind + r.pattern + r.action} icon={<Icon name="shield" size={15} />} title={`${r.label ?? r.pattern}: ${verdict(r)}`} desc={r.blind}>
+          <button type="button" className="btn btn-sm btn-ghost btn-danger" onClick={() => void save(all.filter((_, j) => j !== i))}>Remove</button>
         </Row>
       ))}
-      <form className="row" onSubmit={e => { e.preventDefault(); if (draft.pattern.trim()) void save([...all, draft]) }}>
-        <select className="select" style={{ width: 'auto' }} aria-label="Rule about" value={draft.kind} onChange={e => setDraft({ ...draft, kind: e.target.value as TargetRule['kind'] })}>
-          <option value="email">Emails to</option>
-          <option value="folder">Files copied into</option>
-        </select>
-        <input className="input" aria-label="Who or where" placeholder={draft.kind === 'email' ? '!acme.com' : '~/Documents'} value={draft.pattern} onChange={e => setDraft({ ...draft, pattern: e.target.value })} autoComplete="off" spellCheck={false} />
-        <Segmented size="sm" label="Action" value={draft.action} onChange={v => setDraft({ ...draft, action: v })} options={[{ id: 'ask', label: 'Ask' }, { id: 'deny', label: 'Never' }]} />
-        <button type="submit" className="btn btn-sm" disabled={!draft.pattern.trim()}>Add</button>
+      <form className="row" onSubmit={e => { e.preventDefault(); if (said.trim() && !busy) propose() }}>
+        <input ref={input} className="input" aria-label="A rule in your own words" placeholder="Never email anyone outside acme.com" value={said} onChange={e => setSaid(e.target.value)} maxLength={1000} autoComplete="off" />
+        <button type="submit" className="btn btn-sm" disabled={!said.trim() || busy}>{busy ? 'Working it out…' : 'Check'}</button>
       </form>
+      {proposal && (
+        <div className="never-proposal" role="status" aria-live="polite" data-testid="never-proposal">
+          {proposal.rules.map(r => <p key={r.kind + r.pattern}><b>{r.label}: {verdict(r)}</b>{r.blind}</p>)}
+          {proposal.skipped.map(s => <p key={s} className="hint">Left out {s}</p>)}
+          {proposal.cant && <p className="never-cant">{proposal.cant}</p>}
+          <div className="never-actions">
+            {n > 0 && <button type="button" className="btn btn-sm" onClick={() => void save([...all, ...proposal.rules]).then(ok => { if (ok) { setSaid(''); done() } })}>{n === 1 ? 'Keep this rule' : `Keep these ${n} rules`}</button>}
+            <button type="button" className="btn btn-sm btn-ghost" onClick={done}>{n ? 'Not now' : 'OK'}</button>
+          </div>
+        </div>
+      )}
+      <details className="never-pick">
+        <summary>Or choose the check yourself</summary>
+        <form className="row" onSubmit={e => { e.preventDefault(); if (draft.pattern.trim()) void save([...all, draft]).then(ok => { if (ok) setDraft(d => ({ ...d, pattern: '' })) }) }}>
+          <select className="select" style={{ width: 'auto' }} aria-label="Rule about" value={draft.kind} onChange={e => setDraft({ ...draft, kind: e.target.value as TargetRule['kind'] })}>
+            {RULE_KINDS.map(k => <option key={k.id} value={k.id}>{k.label}</option>)}
+          </select>
+          <input className="input" aria-label="Who, where or what" placeholder={RULE_KINDS.find(k => k.id === draft.kind)?.hint} value={draft.pattern} onChange={e => setDraft({ ...draft, pattern: e.target.value })} autoComplete="off" spellCheck={false} />
+          <Segmented size="sm" label="Action" value={draft.action} onChange={v => setDraft({ ...draft, action: v })} options={[{ id: 'deny', label: 'Never' }, { id: 'ask', label: 'Ask' }]} />
+          <button type="submit" className="btn btn-sm" disabled={!draft.pattern.trim()}>Add</button>
+        </form>
+      </details>
     </Group>
   )
 }
@@ -1484,7 +1525,7 @@ function PermissionSettings() {
     <AccessPreview rules={rules.data ?? []} version={version} />
     <SensitiveSettings />
     <Permissions rules={rules} sites={sites} onChange={onChange} />
-    <AskFirstRules onChange={onChange} />
+    <NeverRules onChange={onChange} />
   </>
 }
 
@@ -1521,7 +1562,7 @@ function ActiveAccess({ rules, sites, version, onChange }: PolicyProps & { versi
       ))}
       {always.map(r => (
         <Row key={'a' + r.tool} icon={<Icon name="alert" size={15} />} title={`Every bot: ${toolLabel(r.tool)}`}
-          desc="Always: in every chat, with no end, not even after outside content. Your Ask first rules, commands and changes to your own files still ask.">
+          desc="Always: in every chat, with no end, not even after outside content. Your Never or ask first rules still hold, and commands and changes to your own files still ask.">
           <button className="btn btn-sm btn-ghost btn-danger" onClick={() => done(invoke('set_rule', { tool: r.tool, action: 'ask' }))}>Back to ask</button>
         </Row>
       ))}
@@ -1533,7 +1574,7 @@ function ActiveAccess({ rules, sites, version, onChange }: PolicyProps & { versi
       ))}
       {offBots.map(id => (
         <Row key={'b' + id} icon={<Icon name="user" size={15} />} title={`${botOf(id).name}: Don’t ask me first`}
-          desc="What would ask runs without a card, even after outside content. Your Ask first rules, commands, your own files, signing in and a guest’s chat still need you.">
+          desc="What would ask runs without a card, even after outside content. Your Never or ask first rules, commands, your own files, signing in and a guest’s chat still need you.">
           <button className="btn btn-sm btn-ghost btn-danger" onClick={() => done(invoke('set_hands_off', { botId: id, on: false }))}>Ask me again</button>
         </Row>
       ))}

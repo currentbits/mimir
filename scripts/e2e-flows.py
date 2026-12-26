@@ -120,6 +120,21 @@ scout = q("SELECT id FROM bots WHERE name='Scout'")
 check("bot_create approved: Scout exists", len(scout) == 1, (r, q("SELECT id,name FROM bots")))
 check("bot_create: Scout shows in the bot list", any(b["name"] == "Scout" for b in api("bots")))
 
+# Never or ask first (#319): your words become checks only once you accept them, and a Never rule stops a call whatever
+# else allows it (Always here), named in the run log; the bot is told not to try another way.
+p = api("target_rules_propose", {"text": "never email anyone outside acme.com, and never be rude"})
+check("never rules: your words come back as the checks Mimir runs", [(r["label"], r["action"]) for r in p["rules"]] == [("Emails to anyone outside acme.com", "deny")] and p["rules"][0]["blind"], p)
+check("never rules: what can't be checked is said plainly", "polite" in (p["cant"] or ""), p)
+check("never rules: nothing is kept until you accept", api("target_rules") == [])
+api("target_rules", {"rules": [{"kind": "site", "pattern": "blocked.example", "action": "deny"}]})
+api("set_rule", {"tool": "web_fetch", "action": "always"})
+r = send(1, "FETCH the page")
+logged = q("SELECT decision, result FROM tool_calls WHERE tool='web_fetch' ORDER BY id DESC LIMIT 1")
+check("never rules: a blocked site is refused over Always, named in the run log", logged and logged[0][0] == "deny" and "Opening blocked.example" in logged[0][1], (r, logged))
+check("never rules: the bot is told not to try another way", "another way" in json.dumps(r), r)
+api("set_rule", {"tool": "web_fetch", "action": "default"})
+api("target_rules", {"rules": []})
+
 # Project team requests have a separate, explicit handoff history. Never pollute the bot's regular conversation.
 before_team = q("SELECT count(*) FROM messages")
 team = api("project_save", {"project": {"name": "Trip", "members": [1, search_id], "budget": 2, "memory": "Private notes"}})

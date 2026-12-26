@@ -1356,6 +1356,15 @@ pub async fn call(ctx: &ToolCtx, full: &str, args: &Value) -> Result<String> {
         sessions.insert(server.to_string(), Client::start(&conf, &ctx.db, ctx.bot_id).await?);
     }
     let client = sessions.get_mut(server).expect("just inserted");
+    // The browser never stays on a site the person's rules keep bots off: not the page it's on before a step (opening
+    // another address is how to leave it), nor the one a link or a redirect took it to.
+    let stop = |url: &Option<String>| url.as_deref().and_then(|u| crate::tools::site_stop(&ctx.db, u).map(|r| crate::tools::left_page(&r, u)));
+    let was = ctx.page_url.lock().unwrap().clone();
+    if server == BROWSER && tool != "browser_navigate" && let Some(why) = crate::tools::browser_stop(&ctx.db, was, crate::computer::usable(&ctx.db), crate::computer::screen_url).await {
+        let _ = client.request("tools/call", json!({"name": "browser_navigate", "arguments": {"url": "about:blank"}})).await;
+        *ctx.page_url.lock().unwrap() = None;
+        bail!("{why}");
+    }
     let res = client.request("tools/call", json!({"name": tool, "arguments": args})).await?;
     if server != BROWSER {
         // The answer as the server gave it, without any saved login's value (as the model gets it): for its card, and for
@@ -1374,6 +1383,12 @@ pub async fn call(ctx: &ToolCtx, full: &str, args: &Value) -> Result<String> {
     // text (which come first in the result) to pass for a site a saved login is allowed on.
     if let Some(url) = text.split("\n### Page").nth(1).and_then(|page| page.lines().find_map(|l| l.trim().trim_start_matches("- ").strip_prefix("Page URL: "))) {
         *ctx.page_url.lock().unwrap() = Some(url.trim().to_string());
+    }
+    let now = ctx.page_url.lock().unwrap().clone();
+    if server == BROWSER && let Some(why) = stop(&now) {
+        let _ = client.request("tools/call", json!({"name": "browser_navigate", "arguments": {"url": "about:blank"}})).await;
+        *ctx.page_url.lock().unwrap() = None;
+        bail!("{why}");
     }
     if server == BROWSER && tool == "browser_navigate" && crate::computer::usable(&ctx.db) {
         // How often sites block the server's browser (#160), in the daily usage count: a number, never the page.

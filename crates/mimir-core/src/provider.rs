@@ -303,6 +303,7 @@ async fn claude(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str
     // every chat's photos and scans (a guest's turn mustn't reach the household's).
     let photos = Photos::of(home, &ctx.images)?;
     let read = photos.files.iter().map(|f| format!(",Read(/{})", f.display())).collect::<String>();
+    let search = !crate::tools::words_ruled(&ctx.db);
     let mut cmd = tokio::process::Command::new(std::env::var("MIMIR_CLAUDE_BIN").unwrap_or_else(|_| "claude".into()));
     cmd.current_dir(&workdir)
         // stream-json + partial messages: text arrives as it's written; the final `result` line has the same shape as --output-format json.
@@ -318,10 +319,11 @@ async fn claude(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str
         .arg(&system_file.0)
         // Only WebSearch from the built-in set. Page fetches go through our web_fetch so they
         // taint the turn; side effects go through our policy-gated MCP tools.
-        // (A WebSearch marks the run as having read outside content: see searched_web.)
-        .args(["--tools", if ctx.tools_off { "" } else if ctx.images.is_empty() { "WebSearch" } else { "WebSearch,Read" }])
+        // (A WebSearch marks the run as having read outside content: see searched_web.) Not with a rule about words
+        // that may never be sent out: its query leaves from outside Mimir's tools, where that can't be checked.
+        .args(["--tools", &if ctx.tools_off { String::new() } else { [search.then_some("WebSearch"), (!ctx.images.is_empty()).then_some("Read")].into_iter().flatten().collect::<Vec<_>>().join(",") }])
         // With a photo attached, Read is allowed for exactly this turn's photos (nothing else on disk).
-        .args(["--allowedTools", &if ctx.tools_off { String::new() } else { format!("mcp__mimir,WebSearch{read}") }])
+        .args(["--allowedTools", &if ctx.tools_off { String::new() } else { format!("mcp__mimir{}{read}", if search { ",WebSearch" } else { "" }) }])
         // Our tools can legitimately take minutes (waiting on an approval, a handed-over task).
         .env("MCP_TOOL_TIMEOUT", (TOOL_TIMEOUT.as_millis() as u64).to_string())
         // No fork subagents (on by default since 2.1.302): one process per turn, and the turn's usage is what it shows.
@@ -465,6 +467,13 @@ fn grok_cmd(home: &std::path::Path) -> tokio::process::Command {
 /// grok drops the whole list for one it doesn't (x_search included, as of 1.0.52) and offers every tool.
 const GROK_TOOLS: [&str; 3] = ["web_search", "search_tool", "use_tool"];
 
+/// The tools grok gets: without its web search when a rule about words that may never be sent out or about websites
+/// is set (its query leaves, and it opens pages, from outside Mimir's tools, where that can't be checked).
+fn grok_tools(db: &crate::db::Db) -> Vec<&'static str> {
+    let search = crate::tools::page_search_ok(db);
+    GROK_TOOLS.into_iter().filter(|t| search || *t != "web_search").collect()
+}
+
 /// The grok config: our MCP server, and grok's own extras pinned off, since every bot and incognito share this home:
 /// memory (bots would read each other's, and incognito would be kept), goals, and the Claude/Cursor/Codex imports.
 /// It's shared by every run, so the per-run arguments travel in MIMIR_MCP_ARGS (`mimir mcp --from-env` reads them);
@@ -574,10 +583,11 @@ async fn grok_turn(ctx: &ToolCtx, home: &std::path::Path, model: Option<&str>, s
         // `--flag=value` so a message starting with "-" can't be read as a flag.
         _ => cmd.arg(format!("--prompt-json={}", Value::from(prompt.to_vec()))),
     };
+    let allowed = grok_tools(&ctx.db);
     if ctx.tools_off {
         cmd.args(["--tools", ""]);
     } else {
-        cmd.args(["--allow", "mcp__mimir", "--tools", &GROK_TOOLS.join(",")]);
+        cmd.args(["--allow", "mcp__mimir", "--tools", &allowed.join(",")]);
     }
     cmd.args(["--output-format", "streaming-messages-json", "--include-partial-messages"])
         .args(["--permission-mode", "dontAsk", "--no-subagents", "--no-plan"])
@@ -612,7 +622,7 @@ async fn grok_turn(ctx: &ToolCtx, home: &std::path::Path, model: Option<&str>, s
             crate::live::stirred();
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
             cli_tool(&v);
-            grok_tools_checked(&mut checked, &v, ctx.tools_off)?;
+            grok_tools_checked(&mut checked, &v, if ctx.tools_off { &[] } else { &allowed })?;
             match v["type"].as_str() {
                 Some("result") => result = Some(v),
                 // The plan's usage windows (5-hour, weekly): shown with routines, and when a limit resets.
@@ -673,12 +683,12 @@ fn grok_at_least(version: &str, min: &[u32]) -> bool {
 /// Fail closed on grok's toolset, one stream line at a time: grok offers every tool it has (shell, files) when it
 /// can't read --tools, and says which it offers in its init line. Nothing the model does may come before an init
 /// that lists only ours; an init without a tool list means grok's output changed, and that stops the run too.
-fn grok_tools_checked(checked: &mut bool, v: &Value, tools_off: bool) -> Result<()> {
+fn grok_tools_checked(checked: &mut bool, v: &Value, allowed: &[&str]) -> Result<()> {
     let changed = || anyhow!("grok's output has changed (no list of its tools), so the message wasn't run. Update Mimir, or use another AI account");
     match v["type"].as_str() {
         Some("system") if v["subtype"] == "init" => {
             let tools = v["tools"].as_array().ok_or_else(changed)?;
-            let extra: Vec<&str> = tools.iter().map(|t| t.as_str().unwrap_or("?")).filter(|t| tools_off || !GROK_TOOLS.contains(t) && !t.starts_with("mcp__")).collect();
+            let extra: Vec<&str> = tools.iter().map(|t| t.as_str().unwrap_or("?")).filter(|t| allowed.is_empty() || !allowed.contains(t) && !t.starts_with("mcp__")).collect();
             if !extra.is_empty() {
                 bail!("grok offered tools Mimir didn't allow ({}), so the message wasn't run", extra.join(", "));
             }
@@ -1226,7 +1236,8 @@ async fn codex(ctx: &ToolCtx, home: &PathBuf, model: Option<&str>, system: &str,
         // Cached, not live: live search also opens any address (open_page) from OpenAI's servers, out of leaks_out's
         // sight, so a URL could carry data out. Cached answers those with a cache miss; fresh pages go through web_fetch.
         // Off after outside content, which could be asking for exactly that.
-        format!("web_search={:?}", if ctx.tools_off || ctx.is_tainted() { "disabled" } else { "cached" }),
+        // Off too with a rule about words that may never be sent out (its query can't be checked).
+        format!("web_search={:?}", if ctx.tools_off || ctx.is_tainted() || crate::tools::words_ruled(&ctx.db) { "disabled" } else { "cached" }),
         // A JSON string is also a valid TOML string (Windows backslashes included).
         format!("model_instructions_file={}", serde_json::to_string(&instructions.0)?),
     ] {
@@ -1611,19 +1622,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// #319: a rule about words that may never be sent out turns grok's own web search off (its query can't be checked).
+    #[test]
+    fn a_words_rule_turns_groks_own_search_off() {
+        let p = std::env::temp_dir().join(format!("mimir-grok-words-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = crate::db::Db::open(&p).unwrap();
+        assert!(super::grok_tools(&db).contains(&"web_search"));
+        crate::tools::set_target_rules(&db, &[crate::tools::TargetRule { kind: "words".into(), pattern: "Project Falcon".into(), action: "deny".into() }]).unwrap();
+        assert_eq!(super::grok_tools(&db), ["search_tool", "use_tool"]);
+        // A website rule too: the pages it opens can't be checked (ChatGPT's search goes by the same check).
+        crate::tools::set_target_rules(&db, &[crate::tools::TargetRule { kind: "site".into(), pattern: "evil.example".into(), action: "deny".into() }]).unwrap();
+        assert_eq!(super::grok_tools(&db), ["search_tool", "use_tool"]);
+        assert!(!crate::tools::page_search_ok(&db) && !crate::tools::words_ruled(&db));
+    }
+
     #[test]
     fn grok_runs_only_after_an_init_listing_our_tools() {
         let run = |lines: &[serde_json::Value]| {
             let mut checked = false;
-            lines.iter().try_for_each(|v| super::grok_tools_checked(&mut checked, v, false)).map_err(|e| e.to_string())
+            lines.iter().try_for_each(|v| super::grok_tools_checked(&mut checked, v, &super::GROK_TOOLS)).map_err(|e| e.to_string())
         };
         let init = |tools: serde_json::Value| serde_json::json!({"type": "system", "subtype": "init", "tools": tools});
         let text = serde_json::json!({"type": "stream_event", "event": {"type": "content_block_delta"}});
         let reply = serde_json::json!({"type": "assistant", "message": {"content": []}});
         let result = serde_json::json!({"type": "result", "is_error": false});
-        assert!(super::grok_tools_checked(&mut false, &init(serde_json::json!([])), true).is_ok());
+        assert!(super::grok_tools_checked(&mut false, &init(serde_json::json!([])), &[]).is_ok());
         for tool in ["web_search", "mcp__mimir__memory_search"] {
-            assert!(super::grok_tools_checked(&mut false, &init(serde_json::json!([tool])), true).is_err());
+            assert!(super::grok_tools_checked(&mut false, &init(serde_json::json!([tool])), &[]).is_err());
         }
         // A good init, and a signed-out one (grok lists no tools, then reports the error).
         assert!(run(&[init(serde_json::json!(["search_tool", "use_tool", "web_search"])), text.clone(), reply.clone(), result.clone()]).is_ok());

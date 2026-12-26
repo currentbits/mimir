@@ -241,9 +241,10 @@ pub struct Push {
     bad: Mutex<HashMap<String, (i64, u32)>>,
 }
 
-/// Collapsed to one line, masked like a webhook's text, and cut to `n` characters.
+/// Collapsed to one line, masked like a webhook's text (secrets, and a words rule's words: a lock screen is seen by
+/// whoever is near it), and cut to `n` characters.
 fn clip(db: &Db, text: &str, n: usize) -> String {
-    let line = mimir_core::redact::mask(db, text).text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = mimir_core::tools::blank_words(db, &mimir_core::redact::mask(db, text).text).split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= n { line } else { format!("{}…", line.chars().take(n - 1).collect::<String>().trim_end()) }
 }
 
@@ -466,7 +467,7 @@ impl Push {
         // Allow only on what's shown whole, exactly as it would act: nothing masked, nothing cut, and nothing in the
         // title above it (a bot's, a routine's or a chat's name) that hides or reorders text either.
         let title = self.named(a.bot_id, place);
-        let whole = a.lock_screen_allow() && mimir_core::redact::mask(db, &a.summary).text == a.summary && mimir_core::db::plain_line(&title);
+        let whole = a.lock_screen_allow() && mimir_core::redact::mask(db, &a.summary).text == a.summary && mimir_core::tools::blank_words(db, &a.summary) == a.summary && mimir_core::db::plain_line(&title);
         let body = if whole { a.summary.clone() } else { clip(db, &a.summary, 110) };
         Note { title, body, tag, open, act: whole.then_some(a.id) }
     }
@@ -1065,6 +1066,11 @@ mod tests {
         db.approval_create(1, 5, "calendar_create", card, 300, "rule", None)?;
         let b = push.pass()?.into_iter().find(|o| o.0.endpoint == OTHER).unwrap().1.body.unwrap();
         assert!(b["body"] == card && b.get("act").is_none(), "{b}");
+        // A words rule's words: blanked on the lock screen too, so not shown whole, and no buttons.
+        mimir_core::tools::set_target_rules(&db, &[mimir_core::tools::TargetRule { kind: "words".into(), pattern: "Project Falcon".into(), action: "deny".into() }])?;
+        db.approval_create(1, 0, "calendar_create", "Add to your calendar: Project Falcon review", 300, "rule", None)?;
+        let b = push.pass()?.into_iter().find(|o| o.0.endpoint == OTHER).unwrap().1.body.unwrap();
+        assert!(b["body"] == "Add to your calendar: •••• review" && b.get("act").is_none(), "{b}");
         Ok(())
     }
 

@@ -292,7 +292,7 @@ const DRIFT_SIZE: [&str; 9] = ["quantity", "qty", "count", "amount", "total", "p
 const DRIFT_UNIT: [&str; 4] = ["unit", "units", "currency", "uom"];
 
 /// A key's words: `item_quantity` and `itemQuantity` are both item, quantity.
-fn key_words(k: &str) -> Vec<String> {
+pub(super) fn key_words(k: &str) -> Vec<String> {
     let mut words = vec![String::new()];
     let mut prev_lower = false;
     for c in k.chars() {
@@ -493,107 +493,6 @@ pub(super) fn site_of(name: &str, args: &Value) -> Option<String> {
     let host = u.host_str()?.to_lowercase();
     let host = host.trim_start_matches("www.").to_string();
     (!host.is_empty()).then_some(host)
-}
-
-/// A rule about what an action is for (Settings → Permissions → Ask first rules): emails to an address, to anyone at a
-/// domain or anyone outside it (`!acme.com`), or files copied into a folder. It asks (or denies) whatever the tool's
-/// rule, Always or "Don't ask me first" say. Kept in the setting target_rules.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct TargetRule {
-    /// email | folder
-    pub kind: String,
-    pub pattern: String,
-    /// ask | deny
-    pub action: String,
-}
-
-impl TargetRule {
-    /// The rule in words, for the card, a denial and Settings.
-    pub fn label(&self) -> String {
-        let p = self.pattern.trim_start_matches(['!', '@']);
-        match (self.kind.as_str(), self.pattern.starts_with('!'), self.pattern.contains('@') && !self.pattern.starts_with('@')) {
-            ("email", true, _) => format!("Emails to anyone outside {p}"),
-            ("email", false, true) => format!("Emails to {p}"),
-            ("email", ..) => format!("Emails to anyone at {p}"),
-            _ => format!("Files copied into {}", self.pattern),
-        }
-    }
-
-    fn matches(&self, ctx: &ToolCtx, name: &str, args: &Value) -> bool {
-        match (self.kind.as_str(), name) {
-            ("email", "email_send" | "email_draft" | "mail_send") => {
-                let to = recipients(args);
-                let p = self.pattern.to_lowercase();
-                let at = |d: &str, a: &str| a.rsplit_once('@').is_some_and(|(_, h)| h == d || h.ends_with(&format!(".{d}")));
-                match p.strip_prefix('!') {
-                    Some(d) => to.iter().any(|a| !at(d.trim_start_matches('@'), a)),
-                    None if p.contains('@') && !p.starts_with('@') => to.contains(&p),
-                    None => to.iter().any(|a| at(p.trim_start_matches('@'), a)),
-                }
-            }
-            // Where each file really lands (a folder exported into ~/Documents lands in ~/Documents/<its name>), not just
-            // the folder named: a rule for ~/Documents/private holds for an export of "private" into ~/Documents.
-            ("folder", "file_export") => {
-                let (path, dest) = (args["path"].as_str().unwrap_or(""), args["dest"].as_str().unwrap_or(""));
-                match ws(ctx).and_then(|w| crate::files::export_plan(&ctx.db, w, path, dest)) {
-                    Ok((dir, files, _)) => dir.starts_with(&self.pattern) || files.iter().any(|(_, to)| to.starts_with(&self.pattern)),
-                    // Can't tell where it would go: it won't go anywhere either (the export fails the same way).
-                    Err(_) => crate::files::real_dir(&ctx.db, dest).is_ok_and(|d| d.starts_with(&self.pattern)),
-                }
-            }
-            _ => false,
-        }
-    }
-}
-
-/// Every address an email goes to (to and cc), in lower case.
-fn recipients(args: &Value) -> Vec<String> {
-    ["to", "cc"]
-        .iter()
-        .filter_map(|k| args[*k].as_str())
-        .flat_map(|s| s.split([',', ';', ' ', '<', '>', '"']))
-        .map(|a| a.trim().trim_matches(['\'', '(', ')']).to_lowercase())
-        .filter(|a| a.contains('@'))
-        .collect()
-}
-
-pub fn target_rules(db: &Db) -> Vec<TargetRule> {
-    db.setting("target_rules").ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
-}
-
-/// Save the rules, each checked: an email pattern is an address, a domain or !domain; a folder is a real one (kept with
-/// links resolved, like an export's destination).
-pub fn set_target_rules(db: &Db, rules: &[TargetRule]) -> Result<Vec<TargetRule>> {
-    let mut kept: Vec<TargetRule> = vec![];
-    for r in rules {
-        let pattern = r.pattern.trim().to_string();
-        if !["ask", "deny"].contains(&r.action.as_str()) {
-            bail!("a rule asks or denies");
-        }
-        let pattern = match r.kind.as_str() {
-            "email" => {
-                let d = pattern.trim_start_matches(['!', '@']);
-                if d.is_empty() || !d.contains('.') || d.contains(char::is_whitespace) || d.matches('@').count() > 1 {
-                    bail!("an email rule takes an address (dana@acme.com), a domain (acme.com) or !acme.com for anyone outside it");
-                }
-                pattern.to_lowercase()
-            }
-            "folder" => crate::files::real_dir(db, &pattern)?.display().to_string(),
-            _ => bail!("a rule is about emails or folders"),
-        };
-        let rule = TargetRule { kind: r.kind.clone(), pattern, action: r.action.clone() };
-        if !kept.contains(&rule) {
-            kept.push(rule);
-        }
-    }
-    db.set_setting("target_rules", &serde_json::to_string(&kept)?)?;
-    Ok(kept)
-}
-
-/// The rule that applies to this call, if any: a deny before an ask.
-pub(super) fn target_rule(ctx: &ToolCtx, name: &str, args: &Value) -> Option<TargetRule> {
-    let hits: Vec<TargetRule> = target_rules(&ctx.db).into_iter().filter(|r| r.matches(ctx, name, args)).collect();
-    hits.iter().find(|r| r.action == "deny").or(hits.first()).cloned()
 }
 
 /// What Mimir itself puts in a call before anything else looks at it, never the bot: a command's folder; for an event,
@@ -1305,7 +1204,7 @@ pub(crate) fn unanswered(delivery: &str) -> String {
 /// Approved, it gives back the call's arguments with any text you edited on the card (`args` itself otherwise).
 pub(crate) async fn wait_for_approval_with(ctx: &ToolCtx, name: &str, args: &Value, summary: &str, kind: &str, site: Option<&str>) -> Result<Value> {
     // "Don't ask me first" skips a card, but never one that must always be asked: a command, a change to the person's own
-    // files, or one of their Ask first rules.
+    // files, or one of their Never or ask first rules.
     if hands_off(ctx) && !matches!(kind, "shell" | "userfile" | "target") {
         return Ok(args.clone());
     }
@@ -1523,7 +1422,7 @@ fn parked_ctx(db: &Db, a: &crate::db::Approval, who: Option<&str>, tainted: bool
 }
 
 /// Checked again when a parked call is approved, since the person may have changed things while it waited (#360): its
-/// goal paused or done, a Deny or Ask first rule set, the tool taken from the bot or no longer usable in that chat, the
+/// goal paused or done, a Deny rule or a Never rule set, the tool taken from the bot or no longer usable in that chat, the
 /// bot that handed the task over gone or no longer allowed to hand tasks over, and the call's own limits (the 20 emails
 /// a day among them). An ask is fine: it was just answered. Err says why it won't run.
 pub(super) fn still_allowed(ctx: &ToolCtx, a: &crate::db::Approval, args: &Value) -> Result<()> {
@@ -1544,7 +1443,7 @@ pub(super) fn still_allowed(ctx: &ToolCtx, a: &crate::db::Approval, args: &Value
     }
     if v.decision == "deny" {
         match &v.target {
-            Some(r) if v.why == "target" => bail!("your rule “{}” blocks it now", r.label()),
+            Some(r) if v.why == "target" => bail!("{}", blocked(r)),
             _ => bail!("it's set to deny now, by {}", rule_source(&ctx.db, &a.tool, v.site.as_deref())),
         }
     }
@@ -1708,8 +1607,8 @@ pub fn preview(db: &Db, bot: i64, tool: &str, destination: Option<&str>, outside
         if email && destination.is_none() && target_rules(db).iter().any(|r| r.kind == "email") {
             why.push("Enter the recipients to check your email rules.".into());
         }
-        if tool == "file_export" && target_rules(db).iter().any(|r| r.kind == "folder") {
-            why.push("Your folder rules can still ask or block depending on where the files go.".into());
+        if matches!(tool, "file_export" | "file_write" | "file_delete" | "shell_run") && target_rules(db).iter().any(|r| matches!(r.kind.as_str(), "files" | "folder")) {
+            why.push("Your rules about files can still ask or block depending on which files it changes.".into());
         }
         // The same call after outside content, from the same evaluator.
         if decision == "allow" && !outside {

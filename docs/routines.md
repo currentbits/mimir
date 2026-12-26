@@ -154,7 +154,8 @@ notification through ntfy, or start an n8n flow. The body is a small JSON:
 `event` is `routine_finished`, `routine_failed`, `approval_waiting` or `reply_sent` (`test` from **Send a test**), and
 the `X-Mimir-Event` header says the same. `link` opens Needs you and is only there when the app has a web address (on
 `mimir server`). Message text (the result, the error, the reply, what the approval is for) is only sent as `text` when
-you turn on **Include the text**. Each body is signed like the calls Mimir takes, `X-Hub-Signature-256: sha256=<HMAC-SHA256
+you turn on **Include the text**, with secrets masked and [words that may never be sent out](tools-and-safety.md#approve-once-for-a-whole-job)
+blanked (••••), from any chat. Each body is signed like the calls Mimir takes, `X-Hub-Signature-256: sha256=<HMAC-SHA256
 hex>`, with the signing secret shown there (kept in the keychain, or the server's database). A send goes through the
 outbox: if the address doesn't answer with 2xx, it's tried again every 5 minutes, up to 5 times. A redirect isn't
 followed and doesn't count as sent: the error names the host it points to, so you can save that address instead. If

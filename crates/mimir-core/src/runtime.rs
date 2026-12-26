@@ -162,9 +162,7 @@ impl Chan {
                 }
                 let steps = crate::tools::checklist(&crate::tools::progress(&db, bot, chat_id));
                 let text = crate::live::get(bot, chat_id).unwrap_or_default();
-                let draft = [steps, text].into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
-                // Secrets hidden, and one still arriving held back until it can be (redact.rs), before it's cut to size.
-                let draft = crate::redact::draft(&db, &draft);
+                let draft = shown_draft(&db, chat_id, &[steps, text].into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n"));
                 if draft.is_empty() {
                     continue;
                 }
@@ -409,6 +407,16 @@ impl Core {
 pub(crate) struct Sender<'a> {
     pub id: &'a str,
     pub dm: bool,
+}
+
+/// A reply as its draft shows it while it's written: secrets hidden, and one still arriving held back until it can be
+/// (redact.rs). Nothing in a chat others see while there's a words rule: a word could go out half-written, before it
+/// can be blanked; the typing sign stays until the finished reply, blanked, replaces it.
+fn shown_draft(db: &Db, chat: i64, draft: &str) -> String {
+    if crate::tools::words_guard(db, chat) {
+        return String::new();
+    }
+    crate::redact::draft(db, draft)
 }
 
 /// `/why`: the memories, skills and pages the last reply used, with how to fix a memory that steered it wrong.
@@ -1691,7 +1699,8 @@ impl Core {
                         self.db.mirror_mark_closed(a.id)?;
                     }
                 }
-                Ok(a)
+                // What the card then says, in this chat: without a words rule's words where others see it.
+                Ok(a.map(|a| Approval { summary: crate::tools::keep_words_in(&self.db, chat, &a.summary), ..a }))
             }
             None => Ok(None),
         }
@@ -1789,7 +1798,7 @@ impl Core {
                 None => {
                     let ask = trf("✍️ Type your answer: {question}", &[("question", &question)]);
                     self.db.log(self.bot, chat, "assistant", &ask, None)?;
-                    chan.send(ext, &ask).await;
+                    chan.send(ext, &crate::tools::keep_words_in(&self.db, chat, &ask)).await;
                     tr("Type your answer.").into()
                 }
             },
@@ -2048,7 +2057,9 @@ impl Core {
         // Replies and results were masked when made (turn_run); this catches the rest (an error, a digest of older
         // results) before it's kept in the outbox or sent.
         let masked = crate::redact::mask(&self.db, text);
-        let text = masked.text.as_str();
+        // Words a Never rule keeps in don't reach a chat others see (a group, a guest's), whoever wrote them.
+        let kept = crate::tools::keep_words_in(&self.db, chat, &masked.text);
+        let text = kept.as_str();
         let (rows, files) = (serde_json::to_string(rows).unwrap_or_default(), serde_json::to_string(files).unwrap_or_default());
         let id = self.db.outbox_add(self.bot, chat, chan.kind(), ext, draft.as_deref(), text, &rows, &files, run).unwrap_or_else(|e| {
             // Not kept, but still sent now.
@@ -2674,6 +2685,8 @@ impl Core {
                 continue;
             }
             a.edit_link = edit_link(&self.db, &a);
+            // Its card shows it in that chat: in one others see, without a words rule's words (`keep_words_in`).
+            a.summary = crate::tools::keep_words_in(&self.db, a.chat_id, &a.summary);
             match c.card(&ext, &a).await {
                 Ok(card) => {
                     tries.cards.remove(&a.id);
@@ -2707,7 +2720,7 @@ impl Core {
                     continue;
                 }
                 a.edit_link = edit_link(&self.db, &a);
-                a.summary = format!("{}\n\n{}", a.summary, trf("From: {chat}", &[("chat", &chat_name(&self.db, a.chat_id))]));
+                a.summary = crate::tools::keep_words_in(&self.db, to, &format!("{}\n\n{}", a.summary, trf("From: {chat}", &[("chat", &chat_name(&self.db, a.chat_id))])));
                 match c.card(&ext, &a).await {
                     Ok(card) => {
                         tries.mirrors.remove(&id);
@@ -2729,7 +2742,7 @@ impl Core {
         }
         for (a, chat, card) in self.db.mirrors_to_close(self.bot).unwrap_or_default() {
             if let Some((c, ext)) = Self::chan_for(chans, chat, &self.db) {
-                c.draft_edit(&ext, &card, &verdict(&a)).await;
+                c.draft_edit(&ext, &card, &crate::tools::keep_words_in(&self.db, chat, &verdict(&a))).await;
                 let _ = self.db.mirror_mark_closed(a.id);
             }
         }
@@ -2737,7 +2750,7 @@ impl Core {
         for (a, card) in self.db.approvals_to_close(self.bot).unwrap_or_default() {
             // Channel not connected: try again on a later pass.
             if let Some((c, ext)) = Self::chan_for(chans, a.chat_id, &self.db) {
-                c.draft_edit(&ext, &card, &verdict(&a)).await;
+                c.draft_edit(&ext, &card, &crate::tools::keep_words_in(&self.db, a.chat_id, &verdict(&a))).await;
                 let _ = self.db.approval_mark_closed(a.id);
             }
         }
@@ -2902,6 +2915,22 @@ pub(crate) mod tests {
         assert_eq!(digest_due_at(&db, at(6, 23)), at(6, 23).timestamp());
         // Quiet hours 22:00-07:00 held it back last night: this morning it's still due (yesterday's slot).
         assert_eq!(digest_due_at(&db, at(7, 8)), at(6, 23).timestamp());
+    }
+
+    /// #319: a reply in a group isn't shown while it's written when there's a words rule: a word could go out half
+    /// written, before it can be blanked. Your own chat still sees it grow.
+    #[test]
+    fn no_draft_where_others_read_it_while_words_are_kept_in() {
+        let p = std::env::temp_dir().join(format!("mimir-draft-words-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let half = "The plan for Project Fal";
+        let before = crate::redact::draft(&db, half);
+        assert!(before.starts_with("The plan for"), "{before}");
+        assert_eq!(shown_draft(&db, -100, half), before, "no rule: as before");
+        crate::tools::set_target_rules(&db, &[crate::tools::TargetRule { kind: "words".into(), pattern: "Project Falcon".into(), action: "deny".into() }]).unwrap();
+        assert_eq!(shown_draft(&db, -100, half), "");
+        assert_eq!(shown_draft(&db, crate::host::LOCAL_CHAT, half), before);
     }
 
     #[test]
