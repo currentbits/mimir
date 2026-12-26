@@ -18,6 +18,8 @@ const UNREAD_DAYS: i64 = 30;
 const KEEP_DAYS: i64 = 60;
 /// Asked about at most this many routines at a time.
 const UNREAD_SHOWN: usize = 3;
+/// How far back its results are looked at: by time, not count, so one that runs every hour is asked about too.
+const LOOK_DAYS: i64 = UNREAD_DAYS + 15;
 
 /// A routine whose results nobody opens: Needs you asks Keep, Pause or Move to digest.
 #[derive(Debug, Clone, Serialize)]
@@ -28,6 +30,9 @@ pub struct Unread {
     pub prompt: String,
     /// Its results in a row nobody opened.
     pub unread: usize,
+    /// Where they went, so the card says only what Mimir knows: "app" (opened or not), "chat" (a chat app: only a
+    /// reply, reaction or tap shows), or "mixed".
+    pub seen: &'static str,
     /// Move to digest is offered (not for a briefing before calendar events, which would come after them).
     pub digest: bool,
 }
@@ -38,7 +43,10 @@ pub(super) fn migrate_read(c: &Connection) -> Result<()> {
     if !c.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name='read_at'")?.exists([])? {
         c.execute_batch("ALTER TABLE runs ADD COLUMN read_at INTEGER")?;
     }
-    c.execute_batch("CREATE INDEX IF NOT EXISTS runs_read ON runs(read_at) WHERE read_at > 0")?;
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS runs_read ON runs(read_at) WHERE read_at > 0;
+         CREATE INDEX IF NOT EXISTS runs_routine ON runs(routine_id, started_at);",
+    )?;
     Ok(())
 }
 
@@ -55,6 +63,22 @@ fn keep_key(id: i64) -> String {
     format!("unread_keep:{id}")
 }
 
+/// When its words or schedule last changed: only results after that count (what came before was for another routine).
+fn since_key(id: i64) -> String {
+    format!("unread_since:{id}")
+}
+
+/// "app" if every one of `app` of `of` results went to the app, "chat" if none did, else "mixed".
+fn seen(app: i64, of: i64) -> &'static str {
+    if app == of {
+        "app"
+    } else if app == 0 {
+        "chat"
+    } else {
+        "mixed"
+    }
+}
+
 impl Db {
     /// A routine's result was sent where Mimir can tell whether it's read (the app, or a chat app in READ_KNOWN), in
     /// one of the person's own chats: it waits for a sign.
@@ -68,22 +92,42 @@ impl Db {
         Ok(self.c().execute("UPDATE runs SET read_at=?3 WHERE id=?1 AND chat_id=?2 AND read_at = 0", params![run, chat, now.max(1)])? > 0)
     }
 
-    /// The person was in this chat (wrote, reacted, tapped): what came there in the last day counts as read.
-    pub fn runs_seen(&self, chat: i64, now: i64) -> Result<usize> {
+    /// The person was in this chat with this bot (wrote, reacted, tapped): what it sent there in the last day counts as
+    /// read. Not in the app's chat, where what's on screen says (a button under a result reads that one: `run_read`).
+    pub fn runs_seen(&self, chat: i64, bot: i64, now: i64) -> Result<usize> {
+        if chat == crate::host::LOCAL_CHAT {
+            return Ok(0);
+        }
         Ok(self.c().execute(
-            "UPDATE runs SET read_at=?2 WHERE chat_id=?1 AND read_at = 0 AND coalesce(ended_at, started_at) >= ?2 - ?3",
-            params![chat, now.max(1), WITHIN],
+            "UPDATE runs SET read_at=?3 WHERE chat_id=?1 AND bot_id=?2 AND read_at = 0 AND coalesce(ended_at, started_at) >= ?3 - ?4",
+            params![chat, bot, now.max(1), WITHIN],
         )?)
     }
 
-    /// Of a routine's last 10 results whose reading Mimir can tell, how many were read: (read, of). None when unknown.
-    pub(crate) fn routine_reads(&self, id: i64, chat: i64) -> Result<Option<(i64, i64)>> {
-        let (read, of): (i64, i64) = self.c().query_row(
-            &format!("SELECT coalesce(sum(read_at > 0), 0), count(*) FROM (SELECT read_at FROM runs WHERE routine_id=?1 AND chat_id=?2 AND trigger='routine' AND {} ORDER BY started_at DESC, id DESC LIMIT 10)", reached()),
-            params![id, chat],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+    /// Is `who` the person who paired some chat on this channel?
+    pub(crate) fn chat_paired_by(&self, channel: &str, who: &str) -> Result<bool> {
+        Ok(!who.is_empty() && self.c().query_row("SELECT EXISTS(SELECT 1 FROM chats WHERE coalesce(channel, 'telegram')=?1 AND owner=?2)", params![channel, who], |r| r.get(0))?)
+    }
+
+    /// Of a routine's last 10 results whose reading Mimir can tell (since its last edit), how many were read, and
+    /// where they went (see `Unread::seen`): (read, of, seen). None when unknown.
+    pub(crate) fn routine_reads(&self, id: i64, chat: i64) -> Result<Option<(i64, i64, &'static str)>> {
+        let since = self.unread_since(id)?;
+        let (read, of, app): (i64, i64, i64) = self.c().query_row(
+            &format!("SELECT coalesce(sum(read_at > 0), 0), count(*), coalesce(sum(delivered = 'in the app'), 0) FROM (SELECT read_at, delivered FROM runs WHERE routine_id=?1 AND chat_id=?2 AND trigger='routine' AND started_at >= ?3 AND {} ORDER BY started_at DESC, id DESC LIMIT 10)", reached()),
+            params![id, chat, since],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        Ok((of > 0).then_some((read, of)))
+        Ok((of > 0).then_some((read, of, seen(app, of))))
+    }
+
+    fn unread_since(&self, id: i64) -> Result<i64> {
+        Ok(self.setting(&since_key(id))?.and_then(|v| v.parse().ok()).unwrap_or(0))
+    }
+
+    /// Kept within KEEP_DAYS: not asked about, and no other "move it to the digest" suggestion either.
+    pub(crate) fn unread_kept(&self, id: i64, now: i64) -> Result<bool> {
+        Ok(self.setting(&keep_key(id))?.and_then(|v| v.parse::<i64>().ok()).is_some_and(|t| now - t < KEEP_DAYS * 86_400))
     }
 
     /// Routines whose results nobody has opened in UNREAD_DAYS, with at least UNREAD_MIN of them sent while the person
@@ -101,16 +145,21 @@ impl Db {
         let mut streaks = vec![];
         // One that's failing lately says so first (Needs you, its suggestions): whether it's read can wait.
         for r in routines.into_iter().filter(|r| r.fails == 0) {
-            if self.setting(&keep_key(r.id))?.and_then(|v| v.parse::<i64>().ok()).is_some_and(|t| now - t < KEEP_DAYS * 86_400) {
+            if self.unread_kept(r.id, now)? {
+                continue;
+            }
+            let from = (now - LOOK_DAYS * 86_400).max(self.unread_since(r.id)?);
+            let c = self.c();
+            // Any of its results opened lately (an old one in Activity, too).
+            let read_lately: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE routine_id=?1 AND read_at > ?2)", params![r.id, now - UNREAD_DAYS * 86_400], |x| x.get(0))?;
+            if read_lately {
                 continue;
             }
             // Newest first, up to the newest one read.
-            let c = self.c();
-            let mut st = c.prepare(&format!("SELECT coalesce(ended_at, started_at), read_at FROM runs WHERE routine_id=?1 AND chat_id=?2 AND trigger='routine' AND {} ORDER BY started_at DESC, id DESC LIMIT 200", reached()))?;
-            let rows: Vec<(i64, i64)> = st.query_map(params![r.id, r.chat_id], |x| Ok((x.get(0)?, x.get(1)?)))?.collect::<Result<_, _>>()?;
-            let read_lately = rows.iter().any(|&(_, read)| read > now - UNREAD_DAYS * 86_400);
-            let streak: Vec<i64> = rows.iter().take_while(|&&(_, read)| read == 0).map(|&(at, _)| at).collect();
-            if read_lately || streak.len() < UNREAD_MIN || streak.last().is_none_or(|&first| now - first < UNREAD_DAYS * 86_400) {
+            let mut st = c.prepare(&format!("SELECT coalesce(ended_at, started_at), read_at, delivered = 'in the app' FROM runs WHERE routine_id=?1 AND chat_id=?2 AND trigger='routine' AND started_at >= ?3 AND {} ORDER BY started_at DESC, id DESC", reached()))?;
+            let rows: Vec<(i64, i64, bool)> = st.query_map(params![r.id, r.chat_id, from], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)))?.collect::<Result<_, _>>()?;
+            let streak: Vec<(i64, bool)> = rows.iter().take_while(|&&(_, read, _)| read == 0).map(|&(at, _, app)| (at, app)).collect();
+            if streak.len() < UNREAD_MIN || streak.last().is_none_or(|&(first, _)| now - first < UNREAD_DAYS * 86_400) {
                 continue;
             }
             streaks.push((r, streak));
@@ -118,30 +167,32 @@ impl Db {
         if streaks.is_empty() {
             return Ok(vec![]);
         }
-        let signs = self.signs(streaks.iter().filter_map(|(_, s)| s.last()).min().copied().unwrap_or(now))?;
+        let signs = self.signs(streaks.iter().filter_map(|(_, s)| s.last().map(|&(at, _)| at)).min().unwrap_or(now))?;
         let around = |at: i64| {
             let i = signs.partition_point(|&s| s <= at);
             signs.get(i).is_some_and(|&s| s <= at + WITHIN)
         };
         let mut out: Vec<Unread> = streaks
             .into_iter()
-            .filter(|(_, streak)| streak.iter().filter(|&&at| around(at)).count() >= UNREAD_MIN)
+            .filter(|(_, streak)| streak.iter().filter(|&&(at, _)| around(at)).count() >= UNREAD_MIN)
             .map(|(r, streak)| {
                 let digest = crate::calendar::trigger(&r.cron).ok().flatten().is_none();
-                Unread { routine_id: r.id, bot_id: r.bot_id, chat_id: r.chat_id, prompt: crate::tools::truncate(&r.prompt, 80), unread: streak.len(), digest }
+                let seen = seen(streak.iter().filter(|&&(_, app)| app).count() as i64, streak.len() as i64);
+                Unread { routine_id: r.id, bot_id: r.bot_id, chat_id: r.chat_id, prompt: crate::tools::truncate(&r.prompt, 80), unread: streak.len(), seen, digest }
             })
             .collect();
         out.sort_by_key(|u| std::cmp::Reverse(u.unread));
         Ok(out)
     }
 
-    /// When the person showed a sign anywhere since `since`, in order: wrote to a bot, opened a result, pressed Resume.
+    /// When the person showed a sign anywhere since `since`, in order: wrote to a bot in one of their own chats (not a
+    /// guest), opened a result, pressed Resume.
     fn signs(&self, since: i64) -> Result<Vec<i64>> {
         let c = self.c();
-        let mut st = c.prepare(
-            "SELECT started_at FROM runs WHERE trigger = 'message' AND person IS NULL AND started_at >= ?1
-             UNION ALL SELECT read_at FROM runs WHERE read_at > 0 AND read_at >= ?1",
-        )?;
+        let mut st = c.prepare(&format!(
+            "SELECT started_at FROM runs WHERE trigger = 'message' AND person IS NULL AND started_at >= ?1 AND {OWN}
+             UNION ALL SELECT read_at FROM runs WHERE read_at > 0 AND read_at >= ?1"
+        ))?;
         let mut v: Vec<i64> = st.query_map([since], |r| r.get(0))?.collect::<Result<_, _>>()?;
         drop(st);
         drop(c);
@@ -153,13 +204,20 @@ impl Db {
     /// The person's answer on a routine nobody reads (keep, pause or digest), only while Needs you would still ask
     /// about it: otherwise nothing changes, and the error says why. Returns what was done, in a few words.
     pub fn unread_answer(&self, id: i64, answer: &str, now: i64) -> Result<&'static str> {
-        let Some(u) = self.unread_all(now)?.into_iter().find(|u| u.routine_id == id) else {
-            if self.routine(id)?.is_none() {
-                bail!("That routine is gone, so nothing changed.");
-            }
-            bail!("Nothing changed: one of its results was opened since, or the routine was changed or paused.");
-        };
         let Some(r) = self.routine(id)? else { bail!("That routine is gone, so nothing changed.") };
+        let Some(u) = self.unread_all(now)?.into_iter().find(|u| u.routine_id == id) else {
+            // Pressed twice, or on another device.
+            if self.unread_kept(id, now)? {
+                return Ok("Already answered: it's kept, so nothing changed.");
+            }
+            if r.paused {
+                return Ok("Already answered: it's paused, so nothing changed.");
+            }
+            if r.delivery == "digest" {
+                return Ok("Already answered: it's in your daily digest, so nothing changed.");
+            }
+            bail!("Nothing changed: one of its results was opened since, or the routine was changed.");
+        };
         match answer {
             "keep" => {
                 self.set_setting(&keep_key(id), &now.to_string())?;
@@ -180,7 +238,14 @@ impl Db {
 
     /// A routine's Keep goes with it.
     pub(super) fn unread_forget(tx: &rusqlite::Connection, id: i64) -> Result<()> {
+        tx.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [keep_key(id), since_key(id)])?;
+        Ok(())
+    }
+
+    /// Its words or schedule changed: the question ends, and counting starts over from now.
+    pub(super) fn unread_restart(tx: &rusqlite::Connection, id: i64) -> Result<()> {
         tx.execute("DELETE FROM settings WHERE key=?1", [keep_key(id)])?;
+        tx.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?1, ?2)", params![since_key(id), now().to_string()])?;
         Ok(())
     }
 }
@@ -192,7 +257,10 @@ mod tests {
     fn open(name: &str) -> Db {
         let p = std::env::temp_dir().join(format!("mimir-unread-{name}-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&p);
-        Db::open(&p).unwrap()
+        let db = Db::open(&p).unwrap();
+        // Chat 5: the person's own, in a chat app (where `wrote` writes).
+        db.c().execute("INSERT INTO chats(chat_id, title, dm) VALUES (5, 'me', 1)", []).unwrap();
+        db
     }
 
     const DAY: i64 = 86_400;
@@ -233,16 +301,16 @@ mod tests {
         let r = ignored(&db, 35);
         let u = db.routines_unread(now()).unwrap();
         assert_eq!(u.len(), 1, "{u:?}");
-        assert_eq!((u[0].routine_id, u[0].unread, u[0].digest), (r, 35, true));
+        assert_eq!((u[0].routine_id, u[0].unread, u[0].digest, u[0].seen), (r, 35, true, "app"));
         // Reading one, even its oldest (opened in Activity), and it's gone by itself.
         let first = db.c().query_row("SELECT min(id) FROM runs WHERE routine_id=?1", [r], |x| x.get::<_, i64>(0)).unwrap();
         assert!(!db.run_read(7, first, now()).unwrap(), "another chat's id can't mark it");
         assert!(db.run_read(0, first, now()).unwrap() && !db.run_read(0, first, now()).unwrap(), "once");
         assert!(db.routines_unread(now()).unwrap().is_empty());
-        assert_eq!(db.routine_reads(r, 0).unwrap(), Some((0, 10)));
+        assert_eq!(db.routine_reads(r, 0).unwrap(), Some((0, 10, "app")));
         let last = db.c().query_row("SELECT max(id) FROM runs WHERE routine_id=?1", [r], |x| x.get::<_, i64>(0)).unwrap();
         db.run_read(0, last, now()).unwrap();
-        assert_eq!(db.routine_reads(r, 0).unwrap(), Some((1, 10)));
+        assert_eq!(db.routine_reads(r, 0).unwrap(), Some((1, 10, "app")));
     }
 
     #[test]
@@ -264,7 +332,7 @@ mod tests {
         assert_eq!(db.routines_unread(now()).unwrap().len(), 1, "8 known, over 40 days");
         db.c().execute("UPDATE runs SET delivered = 'not sent to telegram: blocked' WHERE routine_id=?1 AND started_at < ?2", params![r, now() - 27 * DAY]).unwrap();
         assert!(db.routines_unread(now()).unwrap().is_empty(), "5 known, but the older ones weren't sent: not 30 days");
-        assert_eq!(db.routine_reads(r, 0).unwrap(), Some((0, 5)));
+        assert_eq!(db.routine_reads(r, 0).unwrap(), Some((0, 5, "app")));
     }
 
     #[test]
@@ -318,10 +386,18 @@ mod tests {
         db.c().execute("INSERT INTO chats(chat_id, title, dm) VALUES (9, 'me', 1)", []).unwrap();
         let old = result(&db, r, 9, 2, "sent to telegram");
         let new = result(&db, r, 9, 0, "sent to telegram");
-        assert_eq!(db.runs_seen(9, now()).unwrap(), 1, "only the one within a day");
+        // Another bot's result in the same chat isn't read by writing to this one.
+        let other = result(&db, r, 9, 0, "sent to telegram");
+        db.c().execute("UPDATE runs SET bot_id = 2 WHERE id=?1", [other]).unwrap();
+        assert_eq!(db.runs_seen(9, 1, now()).unwrap(), 1, "only the one within a day, from this bot");
         let read = |id: i64| db.c().query_row("SELECT read_at FROM runs WHERE id=?1", [id], |x| x.get::<_, i64>(0)).unwrap();
-        assert!(read(new) > 0 && read(old) == 0);
-        assert_eq!(db.runs_seen(10, now()).unwrap(), 0, "another chat");
+        assert!(read(new) > 0 && read(old) == 0 && read(other) == 0);
+        assert_eq!(db.runs_seen(10, 1, now()).unwrap(), 0, "another chat");
+        // In the app's chat what's on screen says, not a message written there.
+        let app = db.routine_create(1, 0, "0 9 * * *", "News", false).unwrap().id;
+        let shown = result(&db, app, 0, 0, "in the app");
+        assert_eq!(db.runs_seen(0, 1, now()).unwrap(), 0);
+        assert!(read(shown) == 0);
     }
 
     #[test]
@@ -330,8 +406,10 @@ mod tests {
         let r = ignored(&db, 35);
         assert!(db.unread_answer(r, "keep", now()).is_ok());
         assert!(db.routines_unread(now()).unwrap().is_empty(), "kept");
-        assert_eq!(db.routines_unread(now() + 59 * DAY).unwrap().len(), 0);
-        assert_eq!(db.routines_unread(now() + 61 * DAY).unwrap().len(), 1, "asked again after 60 days");
+        db.set_setting(&keep_key(r), &(now() - 59 * DAY).to_string()).unwrap();
+        assert_eq!(db.routines_unread(now()).unwrap().len(), 0, "kept 59 days ago");
+        db.set_setting(&keep_key(r), &(now() - 61 * DAY).to_string()).unwrap();
+        assert_eq!(db.routines_unread(now()).unwrap().len(), 1, "asked again after 60 days");
     }
 
     #[test]
@@ -345,7 +423,7 @@ mod tests {
         db.c().execute("UPDATE runs SET read_at = 0 WHERE id=?1", [last]).unwrap();
         assert!(db.unread_answer(r, "digest", now()).is_ok());
         assert_eq!(db.routine(r).unwrap().unwrap().delivery, "digest");
-        assert!(db.unread_answer(r, "pause", now()).is_err(), "not asked about any more");
+        assert!(db.unread_answer(r, "pause", now()).unwrap().starts_with("Already answered"), "pressed again, or on another device");
         assert!(!db.routine(r).unwrap().unwrap().paused);
         let p = ignored(&db, 35);
         assert!(db.unread_answer(p, "pause", now()).is_ok() && db.routine(p).unwrap().unwrap().paused);
@@ -356,6 +434,101 @@ mod tests {
         assert!(db.unread_answer(cal, "digest", now()).is_err() && db.routine(cal).unwrap().unwrap().delivery == "now");
         assert!(db.routine_delete(0, cal).unwrap());
         assert!(db.unread_answer(cal, "keep", now()).unwrap_err().to_string().contains("gone"));
+    }
+
+    #[test]
+    fn a_routine_that_runs_every_hour_is_asked_about_too() {
+        let db = open("hourly");
+        let r = db.routine_create(1, 0, "0 * * * *", "Hourly prices", false).unwrap().id;
+        for h in (1..=35 * 24).rev() {
+            let id = result(&db, r, 0, 0, "in the app");
+            db.c().execute("UPDATE runs SET started_at = started_at - ?2, ended_at = ended_at - ?2 WHERE id=?1", params![id, h * 3600]).unwrap();
+        }
+        for d in 0..35 {
+            wrote(&db, d as f64 + 0.5);
+        }
+        let u = db.routines_unread(now()).unwrap();
+        assert_eq!(u.len(), 1, "{u:?}");
+        assert!(u[0].unread >= 30 * 24, "{}", u[0].unread);
+    }
+
+    #[test]
+    fn the_card_says_only_what_mimir_can_know() {
+        let db = open("seen-where");
+        db.c().execute("INSERT INTO chats(chat_id, title, dm, channel) VALUES (9, 'me', 1, 'telegram')", []).unwrap();
+        let r = db.routine_create(1, 9, "0 9 * * *", "Weather", false).unwrap().id;
+        for d in (1..=35).rev() {
+            result(&db, r, 9, d, "sent to telegram");
+            wrote(&db, d as f64 - 0.5);
+        }
+        assert_eq!(db.routines_unread(now()).unwrap()[0].seen, "chat", "only a reply, reaction or tap shows there");
+        assert_eq!(db.routine_reads(r, 9).unwrap(), Some((0, 10, "chat")));
+        // Some fell back to the app.
+        db.c().execute("UPDATE runs SET delivered = 'in the app' WHERE routine_id=?1 AND started_at > ?2", params![r, now() - 3 * DAY]).unwrap();
+        assert_eq!(db.routines_unread(now()).unwrap()[0].seen, "mixed");
+        assert_eq!(db.routine_reads(r, 9).unwrap(), Some((0, 10, "mixed")));
+    }
+
+    #[test]
+    fn a_guests_messages_dont_say_the_person_was_around() {
+        let db = open("guest-signs");
+        db.c().execute("INSERT INTO chats(chat_id, title, guest) VALUES (77, 'Ben', 1)", []).unwrap();
+        let r = db.routine_create(1, 0, "0 9 * * *", "Morning news", false).unwrap().id;
+        for d in 1..=35 {
+            result(&db, r, 0, d, "in the app");
+            db.c().execute("INSERT INTO runs(bot_id, chat_id, trigger, provider, status, started_at) VALUES (1, 77, 'message', 'x', 'ok', ?1)", [now() - d * DAY + DAY / 2]).unwrap();
+        }
+        assert!(db.routines_unread(now()).unwrap().is_empty(), "only a guest was there");
+    }
+
+    #[test]
+    fn editing_its_words_or_schedule_ends_the_question_and_counts_from_there() {
+        let db = open("edited");
+        let r = ignored(&db, 35);
+        let x = db.routine(r).unwrap().unwrap();
+        // A pause and resume isn't an edit of what it does.
+        db.routine_update(0, r, &x.cron, &x.prompt, x.quiet, true, None).unwrap();
+        db.routine_update(0, r, &x.cron, &x.prompt, x.quiet, false, None).unwrap();
+        assert_eq!(db.routines_unread(now()).unwrap().len(), 1);
+        db.routine_update(0, r, &x.cron, "Morning news, shorter", x.quiet, false, None).unwrap();
+        assert!(db.routines_unread(now()).unwrap().is_empty(), "new words");
+        assert_eq!(db.routine_reads(r, 0).unwrap(), None, "counted from the edit");
+        assert!(db.unread_answer(r, "keep", now()).unwrap_err().to_string().starts_with("Nothing changed"));
+        // 35 days of new results nobody reads: asked again.
+        let later = now() + 36 * DAY;
+        for d in (1..=35).rev() {
+            let id = result(&db, r, 0, 0, "in the app");
+            db.c().execute("UPDATE runs SET started_at = ?2, ended_at = ?2 WHERE id=?1", params![id, later - d * DAY]).unwrap();
+            db.c().execute("INSERT INTO runs(bot_id, chat_id, trigger, provider, status, started_at) VALUES (1, 5, 'message', 'x', 'ok', ?1)", [later - d * DAY + DAY / 2]).unwrap();
+        }
+        let u = db.routines_unread(later).unwrap();
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].unread, 35, "only results since the edit");
+        // The schedule, too.
+        let s = ignored(&db, 35);
+        assert!(db.routines_unread(now()).unwrap().iter().any(|u| u.routine_id == s));
+        db.routine_update(0, s, "0 10 * * *", &x.prompt, x.quiet, false, None).unwrap();
+        assert!(!db.routines_unread(now()).unwrap().iter().any(|u| u.routine_id == s), "new schedule");
+    }
+
+    #[test]
+    fn kept_its_routine_doesnt_suggest_the_digest_either() {
+        let db = open("kept-asked");
+        let r = ignored(&db, 35);
+        let asked = |db: &Db| db.routine_stats(0, now()).unwrap().into_iter().find(|s| s.id == r).unwrap().asked;
+        assert!(asked(&db), "Needs you asks");
+        db.unread_answer(r, "keep", now()).unwrap();
+        assert!(asked(&db), "kept");
+        assert_eq!(db.unread_answer(r, "digest", now()).unwrap(), "Already answered: it's kept, so nothing changed.");
+        assert_eq!(db.routine(r).unwrap().unwrap().delivery, "now");
+    }
+
+    #[test]
+    fn only_the_person_who_paired_a_chat_counts_for_a_reaction() {
+        let db = open("paired-by");
+        db.c().execute("INSERT INTO chats(chat_id, title, channel, owner) VALUES (12, 'me', 'discord', 'u1')", []).unwrap();
+        assert!(db.chat_paired_by("discord", "u1").unwrap());
+        assert!(!db.chat_paired_by("discord", "u2").unwrap() && !db.chat_paired_by("telegram", "u1").unwrap() && !db.chat_paired_by("discord", "").unwrap());
     }
 
     #[test]
@@ -374,7 +547,9 @@ mod tests {
         assert!(db.routines_unread(now()).unwrap().is_empty() && db.routine_reads(r, 0).unwrap().is_none());
         // New results wait to be read; safe to run again.
         result(&db, r, 0, 0, "in the app");
-        assert_eq!(db.routine_reads(r, 0).unwrap(), Some((0, 1)));
+        assert_eq!(db.routine_reads(r, 0).unwrap(), Some((0, 1, "app")));
+        let plan: String = db.c().query_row("EXPLAIN QUERY PLAN SELECT started_at FROM runs WHERE routine_id=1 AND started_at >= 5 ORDER BY started_at DESC", [], |x| x.get(3)).unwrap();
+        assert!(plan.contains("runs_routine"), "{plan}");
         migrate_read(&db.c()).unwrap();
         let _ = std::fs::remove_file(&p);
     }

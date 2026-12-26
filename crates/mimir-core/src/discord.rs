@@ -336,8 +336,9 @@ impl Discord {
                                     let _ = tx.send((true, d.clone()));
                                 }
                                 "MESSAGE_CREATE" => drop(tx.send((false, d.clone()))),
-                                // Only a sign the person was there (db/unread.rs): nothing goes to the bot.
-                                "MESSAGE_REACTION_ADD" if d["user_id"].is_string() => {
+                                // Only a sign the person was there (db/unread.rs): nothing goes to the bot. Someone
+                                // else's reaction costs no lookup.
+                                "MESSAGE_REACTION_ADD" if d["user_id"].as_str().is_some_and(|u| core.pairs_any(&me, u)) => {
                                     let (dc, me, core, d) = (self.clone(), me.clone(), core.clone(), d.clone());
                                     tokio::spawn(async move {
                                         let raw = d["channel_id"].as_str().unwrap_or("");

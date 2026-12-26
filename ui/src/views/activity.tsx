@@ -58,9 +58,11 @@ export function ActivityView({ chatId, initialRun }: { chatId: number; initialRu
   const found = runs.data?.some(r => r.id === initialRun)
   useEffect(() => {
     if (!initialRun || !found) return
+    // Opened straight to a routine's result (from Today, the briefing, a link or a notification): that's reading it.
+    if (runs.data?.find(r => r.id === initialRun)?.trigger === 'routine') markRead(chatId, initialRun)
     target.current?.focus({ preventScroll: true })
     target.current?.scrollIntoView({ block: 'center' })
-  }, [initialRun, found])
+  }, [initialRun, found]) // eslint-disable-line react-hooks/exhaustive-deps -- once, when it's found
   const botOf = useContext(Bots)
   const name = (id: number) => botOf(id).name
   const list = runs.data ?? []

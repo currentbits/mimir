@@ -1080,9 +1080,14 @@ impl Core {
     /// last day counts as read (db/unread.rs). It isn't a message: nothing goes to the bot.
     pub(crate) fn reacted(&self, chan: &Chan, ext: &str, from: &str) -> Result<()> {
         if let Some(chat) = self.db.chat_lookup(chan.kind(), ext)?.filter(|_| self.is_owner(chan, ext, from)) {
-            self.db.runs_seen(chat, crate::db::now())?;
+            self.db.runs_seen(chat, self.bot, crate::db::now())?;
         }
         Ok(())
+    }
+
+    /// Did `from` pair any chat of this kind? A cheap check before looking anything up for their reaction.
+    pub(crate) fn pairs_any(&self, chan: &Chan, from: &str) -> bool {
+        self.db.chat_paired_by(chan.kind(), from).unwrap_or(false)
     }
 
     /// Whether each topic in a private Telegram chat is its own conversation (opt-in: the Bot API for it still shifts).
@@ -1785,7 +1790,7 @@ impl Core {
         let Some(tap) = tap else { return Ok(Some(tr("Already done.").into())) };
         let now = crate::db::now();
         // A tap is a sign the person was in this chat (db/unread.rs), and one under a routine's result reads it.
-        self.db.runs_seen(chat, now)?;
+        self.db.runs_seen(chat, self.bot, now)?;
         if let TapFor::Routine { run: Some(run), .. } = &tap.what {
             self.db.run_read(chat, *run, now)?;
         }

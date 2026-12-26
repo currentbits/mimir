@@ -387,9 +387,9 @@ for n in range(1, 36):
     db.execute("INSERT INTO runs(chat_id, bot_id, trigger, provider, status, started_at) VALUES (4242, 1, 'message', 'fake', 'ok', ?)", (now - n * 86400 + 3600,))
 db.commit()
 asked = [u for u in api("inbox").get("unread", []) if u["routine_id"] == nobody]
-check("unread: Needs you asks about a routine nobody reads", len(asked) == 1 and asked[0]["unread"] == 35 and asked[0]["digest"], asked)
+check("unread: Needs you asks about a routine nobody reads", len(asked) == 1 and asked[0]["unread"] == 35 and asked[0]["digest"] and asked[0]["seen"] == "app", asked)
 stats = [s for s in api("routine_stats", {"chatId": 0}) if s["id"] == nobody]
-check("unread: the routine says how many were read", stats and stats[0]["read"] == [0, 10] and stats[0]["unread"], stats)
+check("unread: the routine says how many were read", stats and stats[0]["read"] == [0, 10, "app"] and stats[0]["asked"], stats)
 newest = q("SELECT max(id) FROM runs WHERE routine_id=?", nobody)[0][0]
 check("unread: another chat can't mark it read", api("run_read", {"chatId": 7, "runId": newest}) is False)
 check("unread: opened once", api("run_read", {"chatId": 0, "runId": newest}) is True and api("run_read", {"chatId": 0, "runId": newest}) is False)
@@ -405,6 +405,8 @@ db.execute("UPDATE runs SET read_at = 0 WHERE id=?", (newest,))
 db.commit()
 said = api("unread_answer", {"routineId": nobody, "answer": "digest"})
 check("unread: Move to digest", "digest" in said and [r for r in api("routines", {"chatId": 0}) if r["id"] == nobody][0]["delivery"] == "digest", said)
+again = api("unread_answer", {"routineId": nobody, "answer": "pause"})
+check("unread: pressed again (or on another device), it says it was already answered", again.startswith("Already answered") and not [r for r in api("routines", {"chatId": 0}) if r["id"] == nobody][0]["paused"], again)
 db.execute("DELETE FROM runs WHERE routine_id=? OR chat_id=4242", (nobody,))
 db.commit()
 api("delete_routine", {"chatId": 0, "id": nobody})

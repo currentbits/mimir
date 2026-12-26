@@ -29,10 +29,12 @@ pub struct RoutineStats {
     /// Kinds of line on the watched page left out because they change on every load (e.g. "Views: #").
     pub ignored: Vec<String>,
     pub last: Vec<RunMark>,
-    /// Of its last 10 results whose reading Mimir can tell, how many were read: (read, of); None when unknown.
-    pub read: Option<(i64, i64)>,
-    /// Needs you is asking whether to keep it (nobody reads it), so the routine's own suggestions don't ask too.
-    pub unread: bool,
+    /// Of its last 10 results whose reading Mimir can tell, how many were read, and where they went ("app", "chat"
+    /// or "mixed": the app can say read, a chat app only answered): (read, of, seen); None when unknown.
+    pub read: Option<(i64, i64, &'static str)>,
+    /// Needs you is asking whether to keep it (nobody reads it), or it was kept: the routine's own suggestions don't
+    /// ask to move it to the digest too.
+    pub asked: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -588,6 +590,10 @@ impl Db {
             Some("") => { tx.execute("DELETE FROM settings WHERE key=?1", [phone_key(id)])?; }
             Some(p) => { tx.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?1, ?2)", params![phone_key(id), p])?; }
             None => {}
+        }
+        // New words or a new schedule: whether the old one was read says nothing about this one (db/unread.rs).
+        if done && (r.cron != cron || r.prompt != prompt.trim()) {
+            Self::unread_restart(&tx, id)?;
         }
         if done && !same {
             tx.execute("DELETE FROM routine_events WHERE routine_id=?1", [id])?;
@@ -1185,7 +1191,7 @@ impl Db {
         )?;
         let mut v: Vec<RoutineStats> = st
             .query_map(params![chat, now - 30 * 86400], |r| {
-                Ok(RoutineStats { id: r.get(0)?, runs: r.get(1)?, tokens: r.get(2)?, cost_usd: r.get(3)?, failed: r.get(4)?, missed: r.get(5)?, unchanged: r.get(6)?, ignored: vec![], last: vec![], read: None, unread: false })
+                Ok(RoutineStats { id: r.get(0)?, runs: r.get(1)?, tokens: r.get(2)?, cost_usd: r.get(3)?, failed: r.get(4)?, missed: r.get(5)?, unchanged: r.get(6)?, ignored: vec![], last: vec![], read: None, asked: false })
             })?
             .collect::<Result<_, _>>()?;
         let mut last = c.prepare(&format!("SELECT status, started_at, {WEIGHED} FROM runs WHERE routine_id=?1 AND chat_id=?2 AND trigger='routine' ORDER BY started_at DESC, id DESC LIMIT 8"))?;
@@ -1200,7 +1206,7 @@ impl Db {
         for s in &mut v {
             s.ignored = self.routine_noise(s.id)?;
             s.read = self.routine_reads(s.id, chat)?;
-            s.unread = unread.iter().any(|u| u.routine_id == s.id);
+            s.asked = unread.iter().any(|u| u.routine_id == s.id) || self.unread_kept(s.id, now)?;
         }
         Ok(v)
     }

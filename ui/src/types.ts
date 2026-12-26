@@ -83,7 +83,7 @@ export type Inbox = { approvals: Approval[]; missed: Approval[]; failed: Run[]; 
   unread?: UnreadRoutine[] }
 
 /** A routine nobody reads: its last `unread` results weren't opened. `digest`: Move to digest is offered. */
-export type UnreadRoutine = { routine_id: number; bot_id: number; chat_id: number; prompt: string; unread: number; digest: boolean }
+export type UnreadRoutine = { routine_id: number; bot_id: number; chat_id: number; prompt: string; unread: number; digest: boolean; seen: 'app' | 'chat' | 'mixed' }
 
 /** A reply to a bot's email it handed to you instead of answering: who, what, and the bot's one line. */
 export type HandedOver = { id: number; bot_id: number; chat_id: number; account: string; from: string; subject: string; summary: string; at: number }

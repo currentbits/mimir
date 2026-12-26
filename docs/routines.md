@@ -201,20 +201,25 @@ checks apply throughout. Rehearsing leaves the queue, schedule and watch history
 Each routine in the Routines tab shows its last runs as dots (green ran, red failed, hollow missed; hover one for
 when and how many tokens) and its last 30 days: how many runs, about how many tokens each, the API-equivalent cost
 where the AI reports it, and how many failed or were missed, and **Read 2 of the last 10**: how many of its results
-you opened. A routine that quietly uses a lot, keeps failing or goes unread shows on the routine itself.
+you opened (for results in a chat app, **Answered 2 of the last 10**: Mimir sees a reply, reaction or tap there, not
+whether you read it). Counting starts over when you change its words or schedule. A routine that quietly uses a lot, keeps failing or goes unread shows on the routine itself.
 
-**Routines nobody reads.** A result counts as read when it was on your screen in Mimir (in a window that's in front,
-not merely loaded), when you opened its Activity entry or its notification, or, in Telegram, Discord, WhatsApp and
-Signal, when you reacted in that chat, tapped a button under it, or wrote there within a day of it (WhatsApp's read
-receipts count too, if yours are on). Slack and iMessage can't tell Mimir (Slack's reactions would need another
+**Routines nobody reads.** A result counts as read when most of it was on your screen in Mimir while you were there (a
+window in front, used in the last two minutes: not merely loaded, or left open overnight, or under another page), when
+you opened its Activity entry (from Today, the briefing, a link or a notification too), or, in Telegram, Discord,
+WhatsApp and Signal, when you reacted in that chat, tapped a button under it, or wrote to that bot there within a day of
+it. WhatsApp's read receipts count too, if yours are on, except for results sent before Mimir last restarted. In a
+Telegram group, reactions reach Mimir only when its bot is an admin there. Slack and iMessage can't tell Mimir (Slack's reactions would need another
 permission), so results there are never counted as unread, and neither are those that went to the digest, the log or
 a card, quiet checks that found nothing, failures, missed runs and rehearsals. Results from before this update count
 as unknown. When a repeating routine of your own chats has had nothing opened for 30 days, with at least five results sent
-while you were around (you wrote to a bot or opened something within a day after), **Needs you** asks once:
-"None of its last 12 results were opened", with **Keep** (asked again no sooner than in 60 days), **Pause**, and
-**Move to digest** (not for a briefing before calendar events). At most three at a time, never while you're away, and
-not for goals' follow-ups or one-offs. Nothing changes by itself, and the question goes as soon as you open one of its
-results. Whether you read something never reaches a bot or an AI.
+while you were around (you wrote to a bot in one of your own chats, or opened something, within a day after),
+**Needs you** asks once: "None of its last 12 results were opened" (in a chat app: "No reply, reaction or tap on its
+last 12 results", since Mimir can't see whether you read them there), with **Keep** (asked again no sooner than in 60
+days, and no other suggestion to move it to the digest meanwhile), **Pause**, and **Move to digest** (not for a briefing
+before calendar events). At most three at a time, never while you're away, and not for goals' follow-ups or one-offs.
+Nothing changes by itself, and the question goes as soon as you open one of its results or change its words or
+schedule. Whether you read something never reaches a bot or an AI.
 
 A routine **missed** its time when it ran more than 15 minutes late: Mimir wasn't running then (the app was closed),
 the computer was asleep, or a long run before it held it up. It still runs once as soon as it can (not once for every
