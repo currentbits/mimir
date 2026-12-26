@@ -108,7 +108,6 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   at startup, so restart it for another.
 - **A photo stays with its message.** A bot on Claude Code can open the photos you just sent, not other chats' photos.
 - **Corrections and `/skill` commands work as replies.** Quoting a message no longer hides what you wrote.
-
 - **Quiet checks notice a score.** `1:0` becoming `2:0` no longer reads as a time of day, and one very long line no longer
   hides the rest of a page. (A score written like a time, such as `3:16`, still does.)
 - **Email-started routines don't watch a page too.** Doing both made them miss mail. An older one that does runs on its
