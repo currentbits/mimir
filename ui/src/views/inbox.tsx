@@ -24,7 +24,7 @@ function approvalRisk(a: Approval): { icon: string; label: string; tone: string;
   if (a.kind === 'remind') return { icon: 'user', label: 'Goes to someone else’s chat in your household. Asked once for each person.', tone: 'rule', always: true }
   if (a.kind === 'bot') return { icon: 'user', label: 'The new bot uses the same AI account.', tone: 'rule', always: true }
   if (a.kind === 'shell') return { icon: 'alert', label: 'Runs in the bot’s working folder, sandboxed: no network, nothing written outside it. Asks every time.', tone: 'rule', always: false }
-  if (a.kind === 'target') return { icon: 'shield', label: 'One of your Ask first rules asks (named first). Change them in Settings → Permissions.', tone: 'guarded', always: false }
+  if (a.kind === 'target') return { icon: 'shield', label: 'One of your Never or ask first rules asks (named first). Change them in Settings → Permissions.', tone: 'guarded', always: false }
   if (a.kind === 'userfile') return { icon: 'file', label: 'A file of yours, in the working folder you chose for this bot. Asks every time.', tone: 'rule', always: false }
   if (a.kind === 'plan') return { icon: 'check', label: 'One OK for the whole plan: its tools won\'t ask again during this reply. A step that names no site covers every site.', tone: 'rule', always: true }
   if (a.kind === 'unasked') return { icon: 'shield', label: 'Asking because who or what it acts on wasn’t in your message.', tone: 'guarded', always: true }
@@ -71,9 +71,9 @@ const coverage = (a: Approval) => `${toolLabel(a.tool).toLowerCase()}${a.site ? 
 
 /** What pressing Always on this card really does: a rule for the whole tool (or plans, or the tool on one site), for
  *  every bot and chat, and which checks it turns off. Said before it's set; the gate's own order decides what still
- *  asks (your files, commands, Ask first rules and a routine's drift ask over Always). */
+ *  asks (your files, commands, Never or ask first rules and a routine's drift hold over Always). */
 function alwaysEffects(a: Approval): { lead: string; off: string[]; still: string[] } {
-  const still = ['Your Ask first rules, changes to your own files, commands and a routine acting unlike its earlier runs still ask.']
+  const still = ['Your Never or ask first rules still hold; changes to your own files, commands and a routine acting unlike its earlier runs still ask.']
   if (a.kind === 'guest') return {
     lead: `Every bot may ${coverage(a)} in every chat, not only this guest’s, with no end.`,
     off: ['The everyday ask for it, as a plain allow rule.'],
@@ -165,7 +165,7 @@ function useConfirm(): [ReactNode, (c: Confirming) => Promise<boolean>] {
   return [node, confirm]
 }
 
-/** A card's text split into the action and the notes the core puts before it (an Ask first rule, a routine's drift, a
+/** A card's text split into the action and the notes the core puts before it (a Never or ask first rule, a routine's drift, a
  *  sensitive source, a loop), so a list shows what would be done first. Nothing is dropped: action + notes is the
  *  whole text. */
 function splitNote(summary: string): { action: string; notes: string[] } {
@@ -194,7 +194,7 @@ function needsOwnLook(a: Approval): string | null {
     case 'drift': return 'A routine doing this unlike its earlier runs.'
     case 'guarded': return 'Asked after outside content, which could be what’s asking.'
     case 'unasked': return 'Doesn’t look like what you asked for.'
-    case 'target': return 'One of your Ask first rules asks for it.'
+    case 'target': return 'One of your Never or ask first rules asks for it.'
     case 'userfile': return 'Changes or deletes a file of yours.'
     case 'shell': return 'Runs a command.'
     case 'loop': return 'The bot keeps repeating this step.'
@@ -217,7 +217,7 @@ function needsOwnLook(a: Approval): string | null {
 const plain = (s = '') => s.replace(/[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, '⁇')
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
 
-/** An email card read from its draft: the notes the core put before the email (an Ask first rule, a sensitive source, a
+/** An email card read from its draft: the notes the core put before the email (a Never or ask first rule, a sensitive source, a
  *  routine's drift, a helper asking for another bot), the verb, and the email as one line without its text. Null unless the summary is exactly that email, as
  *  gate.rs describe_email writes it (its text may be cut short there: the draft has all of it); then the card shows its
  *  summary whole, as before. */
@@ -908,7 +908,7 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
             // A plain Allow, not Always: it stops the everyday ask, and still asks after a bot reads outside content.
             // It's a rule for every bot, so that's said first.
             const accept = async () => {
-              if (!await ask(`Allow ${what} without asking?\n\nThis is a rule for every bot in every chat, not only ${b.name}. After a bot reads a web page, a file or a message, it still asks, and your Ask first rules still apply. Undo it in Settings → Permissions.`, 'Allow without asking')) return
+              if (!await ask(`Allow ${what} without asking?\n\nThis is a rule for every bot in every chat, not only ${b.name}. After a bot reads a web page, a file or a message, it still asks, and your Never or ask first rules still apply. Undo it in Settings → Permissions.`, 'Allow without asking')) return
               await (h.site ? invoke('set_site_rule', { tool: h.tool, host: h.site, action: 'allow' }) : invoke('set_rule', { tool: h.tool, action: 'allow' }))
               reload()
             }

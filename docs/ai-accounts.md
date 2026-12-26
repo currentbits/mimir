@@ -15,7 +15,8 @@ Mimir has no model of its own. Each bot uses an AI account you choose, on the bo
 
 **Web search.** Bots on Claude search the web on their own (Claude's built-in search). For bots on any other account,
 set up Brave Search or your own SearXNG once in Settings → Web search, and every bot can search
-([how](connect.md#web-search)).
+([how](connect.md#web-search)). While a [rule about words that may never be sent out](tools-and-safety.md#approve-once-for-a-whole-job)
+is set, the accounts' own web search is off (its query can't be checked); Mimir's own search still works.
 
 ## Signing in
 

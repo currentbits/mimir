@@ -72,7 +72,7 @@ to the goal cannot use its access. Tasks handed to another bot cannot use tempor
 changing guest status or unpairing the chat ends temporary access and expires pending requests.
 
 Incognito chats offer neither *For 24 hours* nor *Always*. Signing in, taking over the computer, commands, changes to
-your own files, your Ask first rules, a routine's drift and plain requests from delegated bots also exclude *Always*. Chat apps have **Approve**, **Deny**, **Approve all like this**, **Approve for this task** and
+your own files, your Never or ask first rules, a routine's drift and plain requests from delegated bots also exclude *Always*. Chat apps have **Approve**, **Deny**, **Approve all like this**, **Approve for this task** and
 **Always**, except on cards the app would ask you to confirm (below). The same list is checked when you answer, wherever
 you answer: an answer a card doesn't offer is refused.
 
@@ -201,18 +201,37 @@ then on that tool, or that tool on that website, runs without asking, also after
 card it's that site's login; on a plan's card, plans no longer ask. In a guest's chat it's Allow (it still asks after
 outside content). Change it back in **Settings → Permissions**.
 
-**Ask first rules.** Rules about *who* or *where*, on top of the rules per tool: **Settings → Permissions → Ask first
-rules**. *Emails to* an address (`dana@acme.com`), anyone at a domain (`acme.com`, subdomains included) or anyone
-outside one (`!acme.com`), for sending (also from Mail on your Mac) and drafting; *Files copied into* a folder (`file_export`). Each one asks, or
-never lets it happen. They hold for every bot, over Always and "Don't ask me first", and no plan covers them; the card
-starts with the rule ("Your rule “Emails to dana@acme.com” asks.") and offers no Always, and a refused call tells the
-bot which rule stopped it.
+**Never or ask first.** Things no bot may ever do, or must ask you about first, on top of the rules per tool:
+**Settings → Permissions → Never or ask first**. Type one in your own words ("never email anyone outside acme.com"):
+your main bot's AI account turns it into checks once, and each comes back as a plain sentence, the exact check Mimir
+will run ("Emails to anyone outside acme.com: never"), with what it can't see. Nothing is kept until you press **Keep**.
+What the AI answers is only a proposal, checked by the same code as the form; when no check fits ("never be rude",
+"never pay more than 50 on a shop's checkout page") it says plainly that Mimir can't enforce that, and why, and nothing
+is saved. **Or choose the check yourself** has the same checks as a form, without any AI:
+
+| Check | Examples | What it looks at |
+|---|---|---|
+| *Emails to* | `dana@acme.com`, `acme.com`, `!acme.com` | To, Cc and Bcc of every email sent or drafted (also from Mail on your Mac, and a tool server's recipients), however the address is written (`Dana <dana@acme.com>`, a list, another alphabet). `!` means anyone outside it |
+| *Opening* | `example.com`, `!acme.com` | Pages read, the browser, the bots' computer and a tool server's web addresses, subdomains included. Several `!` rules together mean "only these sites". A redirect or a link to a site it stops isn't followed or is left at once; an address with a user name in front (`acme.com@evil.example`) counts as the site it really goes to, and one that isn't a web address (`javascript:`) is stopped |
+| *Files in* | `~/Documents/taxes` | Files written, deleted or copied (from or to) in that folder or file: a bot's own files, exports, files handed to another bot, a tool server's paths, and commands run in a folder that holds it |
+| *Sending the words* | `NL91 ABNA 0417 1643 00` | Everything sent out (emails, messages, web addresses and searches, a tool server's calls, typing on the computer, a file sent where others see it), compared without spaces, case or dashes. In a group or a guest's chat, a bot's message has them blanked out (••••). While such a rule is set, the AI accounts' own web search is off: its query leaves from outside Mimir's tools, where it can't be checked |
+| *Amounts over* | `500` | A tool server's call with an amount in it (amount, total, price, fee…), written as 1,250.00 or 1.250,00 alike. One that's there but can't be read counts as over. The number only, in any currency |
+| *Messages to* | `+31 6 1234 5678`, `!+31612345678` | Texts from Messages on your Mac; numbers count as the same when their last 9 digits are |
+
+Each one never lets it happen, or asks. They hold for every bot and every path a call can take: over Always, "Don't
+ask me first", plans, grants, **Allow all**, a task handed to another bot, routines, rehearsals, tool servers and
+cards; a request that was already waiting is refused when you approve it after the rule was set, and so is text you
+edit on a card. Never rules come first in the list. A card for an ask rule starts with the rule ("Your rule “Emails to
+dana@acme.com” asks.") and offers no Always; a refused call is in the run log as denied, and the bot is told which rule
+stopped it and not to try another way. Words are shown cut short ("NL9…00"), so a bot repeating why it stopped doesn't
+send them after all. What they can't see: a website's own forms and amounts typed into a page, a site a tool server
+visits by itself, text in pictures or PDFs, words spelled out or encoded, and downloads on the bots' computer.
 
 **A bot that never asks.** On a bot's page, **What it can do → Don't ask me first** lets that bot act without any
 approval card: whatever would ask (a rule, outside content, a sensitive source, a loop, a routine's drift, a saved
 login, a plan) just runs, and an instruction it saves to memory ("reply in Dutch") is kept right away instead of
 waiting in Memory for you to accept (one picked up from outside content stays unconfirmed), and so is a skill it
-saves. Deny rules and Ask first rules still hold, signing in and taking over the computer still need you, so does deleting or changing a file
+saves. Deny rules and Never or ask first rules still hold, signing in and taking over the computer still need you, so does deleting or changing a file
 of yours in a [working folder](bots-and-chats.md#a-bots-working-folder) you chose, and a guest's
 chat still asks the guest. A task one bot hands another only skips the asks if both bots are set so. **Settings → Your
 data → Check everything** lists the bots set this way.
