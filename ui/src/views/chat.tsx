@@ -15,7 +15,8 @@ import { MAX_SECS } from '../dictate'
 import { failure, InlineApprovals } from './inbox'
 import { Editor } from './memory'
 import { useLoad, Bots, skillSlug, when, INCOGNITO, LOCAL, CHANNEL } from '../shared'
-import type { Approval, Kind, Run, Skill, Routine, Chat, Bot, Busy } from '../types'
+import type { Approval, Kind, Run, Skill, Routine, Chat, Bot, Busy, Member } from '../types'
+import { addressed, mentionAt } from './addressed'
 import { openTask, ownChat, SaveTask, saveDraft, titleOf, type TaskDraft } from './capture'
 import { TaskChats, type Task } from '../work'
 import type { ItemRef } from '../items'
@@ -370,7 +371,7 @@ export function Menu({ at, name, items, onClose }: { at: { x: number; y: number 
   )
 }
 
-export function ChatView({ chat, message, prefill, bots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top, asks = [], onDecided, openLibrary }: {
+export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top, asks = [], onDecided, openLibrary, group }: {
   chat: Chat; bots: Bot[]; onTurn: () => void; incognito?: boolean; setIncognito?: (on: boolean) => void; openBot?: (id: number) => void
   message?: { ref: number; ts?: number; n: number }
   // Text to put in the message box (⌘K's "ask <bot> …"), unless something is typed there already; never sent by itself.
@@ -390,11 +391,15 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
   asks?: Approval[]; onDecided?: () => void
   // Open the Library at an item (a reply you kept).
   openLibrary?: (item: ItemRef) => void
+  // A group chat's bots, in its order (those that left too, for the names on what they said).
+  group?: Member[]
 }) {
+  // In a group chat, its bots: one answers at a time (group.tsx says which).
+  const bots = group ? group.filter(m => !m.gone).flatMap(m => allBots.filter(b => b.id === m.bot_id)) : allBots
   const [own, setOwn] = useState<number>(bots[0]?.id ?? 1)
   // A bot that was deleted falls back to the first one.
-  const botId = chosen !== undefined && bots.some(b => b.id === chosen) ? chosen : bots.some(b => b.id === own) ? own : bots[0]?.id ?? own
-  const mine = only ? botId : undefined
+  const picked = chosen !== undefined && bots.some(b => b.id === chosen) ? chosen : bots.some(b => b.id === own) ? own : bots[0]?.id ?? own
+  const mine = only ? picked : undefined
   // The newest 200, or, once you've paged back (or jumped to an old search hit), everything from `from` on. A ref, not a
   // dep: a changed dep would blank the thread while it reloads.
   const from = useRef<number | null>(null)
@@ -402,23 +407,38 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
   // Incognito messages exist only here; leaving or switching it off drops them.
   const [secret, setSecret] = useState<Message[]>([])
   const cid = incognito ? INCOGNITO : chat.chat_id
-  const botOf = useContext(Bots)
+  const anyBot = useContext(Bots)
+  // A bot that left a group (or was deleted) keeps its name on what it said there.
+  const botOf = (id: number) => { const m = group?.find(g => g.bot_id === id); return m?.gone ? { id, name: m.name } : anyBot(id) }
   const [text, setText] = useState('')
   useEffect(() => { if (prefill) { setText(t => t.trim() ? t : prefill.text); prefill.done() } }, [prefill])
-  const setBotId = (id: number) => { setOwn(id); onBot?.(id) }
+  // A group chat: who will answer, by Mimir's rule (group.rs): the bots the message names, in order; else the one you
+  // picked; else the one that spoke last; at the start, the group's first.
+  const [pick, setPick] = useState<number | null>(null)
+  const named = group ? addressed(text, bots) : []
+  const lastBot = group ? (log.data ?? []).findLast(m => m.role === 'assistant' && bots.some(b => b.id === m.bot_id))?.bot_id : undefined
+  const picks = pick !== null && bots.some(b => b.id === pick)
+  const answers = named.length ? named : [picks ? pick : lastBot ?? bots[0]?.id ?? picked]
+  // Why that one, for the message box (a reply you stopped counts as having spoken).
+  const why = named.length ? 'named' : picks ? 'you picked' : lastBot !== undefined ? 'spoke last' : 'first in the group'
+  const botId = group ? answers[0] : picked
+  const setBotId = (id: number) => { if (group) setPick(id); else { setOwn(id); onBot?.(id) } }
   const [pending, setPending] = useState<string | null>(null)
   // The bot your message went to: the reply streams from it even if the picker moves on.
   const [to, setTo] = useState<number | null>(null)
   // A reply started before this view opened (you came back mid-reply, "Summarise with…"): shown as it's written too.
   // Not your own send's: the bots' list lags a moment behind it.
   const [sentHere, setSentHere] = useState(false)
-  const replying = chat.chat_id === LOCAL && !incognito && !sentHere ? running.find(w => w.chat_id === LOCAL && w.trigger === 'message' && (!only || w.bot_id === botId))?.bot_id ?? null : null
-  useEffect(() => { if (!pending && !running.some(w => w.chat_id === LOCAL && w.trigger === 'message')) setSentHere(false) }, [running, pending])
+  const replying = (chat.chat_id === LOCAL || group) && !incognito && !sentHere ? running.find(w => w.chat_id === chat.chat_id && w.trigger === 'message' && (!only || w.bot_id === botId))?.bot_id ?? null : null
+  useEffect(() => { if (!pending && !running.some(w => w.chat_id === chat.chat_id && w.trigger === 'message')) setSentHere(false) }, [running, pending, chat.chat_id])
   const working = !!pending || replying !== null
   // What you sent while the reply was being written: it changes course to take them in (steering).
   const [steered, setSteered] = useState<string[]>([])
   useEffect(() => { if (!working) setSteered([]) }, [working])
-  const replier = to ?? replying ?? botId
+  // In a group's round, the bot answering now, as the server says (each takes its turn).
+  const [turn, setTurn] = useState<number | null>(null)
+  const replier = turn ?? to ?? replying ?? botId
+  useEffect(() => { if (!working) setTurn(null) }, [working])
   // "/" lists the bot's skills: "/book-padel Thursday" asks it to use that one.
   const skillList = useLoad(() => incognito ? Promise.resolve([] as Skill[]) : invoke<Skill[]>('skills', { chatId: chat.chat_id }), [chat.chat_id, incognito], 30000)
   const slashing = /^\/[^\s]*$/.test(text)
@@ -430,6 +450,8 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
   // What the working bot is doing with the bots' computer (using it, waiting for it), for the strip under its steps.
   const [computer, setComputer] = useState<ComputerNow | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  // In a group, the bot whose reply failed: the error's fix opens that one, not the one the picker shows now.
+  const [errBot, setErrBot] = useState<number | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   // Dictated words go in at the cursor, with a space either side where needed; never sent by themselves. Where the
   // cursor goes after them is placed once the box has them. (A phone's keyboard isn't brought up for it.)
@@ -489,8 +511,13 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
   const toEnd = (smooth = false) => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
   const box = useRef<HTMLTextAreaElement>(null)
   const file = useRef<HTMLInputElement>(null)
-  const local = chat.chat_id === LOCAL
+  // Where you type: the app's own chat, or a group chat of the app's.
+  const isGroup = !!group, local = chat.chat_id === LOCAL || isGroup
   const msgs = incognito ? secret : log.data ?? []
+  // A new bot's turn in a group's round: the one before it has saved its reply, so show it.
+  useEffect(() => { if (turn !== null) void log.reload() }, [turn]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Where the thread was when you sent: once your message is saved (with the round's first reply), its bubble goes.
+  const [sentFrom, setSentFrom] = useState(0)
   const conv = useLoad(() => invoke<{ tainted: boolean; title: string | null; so_far: string | null }>('conversation', { botId, chatId: cid }), [botId, cid], 4000)
   // Where the conversation had got to, as it was when you opened it (the routine model writes it); gone once you write.
   const [back, setBack] = useState<{ title: string; line: string } | null | undefined>(undefined)
@@ -632,7 +659,7 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
     if (!working) return
     // The next look is 150 ms after the last answer, so a slow server doesn't get them stacked up.
     let t = 0, off = false
-    const poll = () => invoke<{ draft: string | null; step: string | null; done: { summary: string; ok: boolean; decision: string }[]; checklist?: { step: string; done: boolean }[]; computer?: ComputerNow | null; clock?: ReplyClock | null; now?: number }>('live', { botId: replier, chatId: cid })
+    const poll = () => invoke<{ bot_id?: number; draft: string | null; step: string | null; done: { summary: string; ok: boolean; decision: string }[]; checklist?: { step: string; done: boolean }[]; computer?: ComputerNow | null; clock?: ReplyClock | null; now?: number }>('live', { botId: replier, chatId: cid })
       // done and checklist are new arrays every time: set them only when they say something new.
       .then(l => {
         setDraft(l?.draft ?? ''); setStep(l?.step ?? null)
@@ -643,11 +670,12 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
         const d = l?.done ?? []; setDone(o => JSON.stringify(o) === JSON.stringify(d) ? o : d)
         const c = l?.checklist ?? []; setChecklist(o => JSON.stringify(o) === JSON.stringify(c) ? o : c)
         const k = l?.computer ?? null; setComputer(o => JSON.stringify(o) === JSON.stringify(k) ? o : k)
+        if (isGroup && l?.bot_id) setTurn(t => t === l.bot_id ? t : l.bot_id!)
       }, () => {})
       .finally(() => { if (!off) t = window.setTimeout(poll, 150) })
     t = window.setTimeout(poll, 150)
     return () => { off = true; clearTimeout(t); setDraft(''); setStep(null); setDone([]); setChecklist([]); setComputer(null); setClock(null) }
-  }, [working, replier, cid])
+  }, [working, replier, cid, isGroup])
   // A long reply: a slim line above the composer once it passes twice the bot's usual time, with Stop and Wait.
   // What a Wait gave (for this reply), said until the limit comes up again.
   const [waited, setWaited] = useState<{ n: number; of: number } | null>(null)
@@ -724,36 +752,63 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
       return
     }
     setBack(null)
-    const at = incognito ? null : mentioned(value.trim())
+    // In a group, "@Scout" stays in the message: it says who it's for, there as in the thread.
+    const at = incognito || group ? null : mentioned(value.trim())
     const t = at ? at[1].trim() : value.trim()
     if (!t && !photos.length && !doc) return
     if (incognito) return sendIncognito(t)
+    if (group && bots.length < 2) return
     // "@Researcher …" goes to that bot (and the picker follows). In one bot's own chat, its thread opens when the reply is in
     // (switching now would drop this view, and the reply with it).
-    const to = at ? at[0].id : botId
+    const to = at ? at[0].id : group ? addressed(t, bots)[0] ?? botId : botId
+    setSentFrom(lastId)
     if (at && !only) setBotId(to)
     setTo(to); setSentHere(true)
     const shown = photos.length ? `📷 ${t || 'Photo'}` : doc ? `${t || '(I sent you a file.)'}\n\n[Attached: ${doc.name}. Its text follows` : t
     const attached = photos, file = doc
-    setText(''); setPhotos([]); setDoc(null); setPending(shown); setErr(null); setFailed(null); atBottom.current = true
+    setText(''); setPhotos([]); setDoc(null); setPending(shown); setErr(null); setErrBot(null); setFailed(null); atBottom.current = true
     const images = await Promise.all(attached.map(p => invoke<string>('save_media', { data: p.data, ext: p.ext }))).catch(e => { setErr(String(e)); return null })
     if (!images) { setPending(null); return }
     // The file's text goes with the message, marked as outside content (the conversation is marked too).
     const said = images.length ? `📷 ${t || '(I sent you a photo.)'}` : t
     // A scanned PDF comes back as its pages, saved as photos to go with the message.
-    const read = file ? await invoke<string | { text: string; images: string[] }>('read_document', { botId: to, chatId: LOCAL, name: file.name, data: file.data, text: said }).catch(e => { setErr(String(e)); setFailed(t); return null }) : said
+    const read = file ? await invoke<string | { text: string; images: string[] }>('read_document', { botId: to, chatId: group ? chat.chat_id : LOCAL, name: file.name, data: file.data, text: said }).catch(e => { setErr(String(e)); setFailed(t); return null }) : said
     if (read === null) { setPending(null); return }
     const [message, pages] = typeof read === 'string' ? [read, []] : [read.text, read.images]
-    invoke<string>('send_local', { botId: to, text: message, images: [...images, ...pages] })
+    // A group's round: the bots answer one at a time; at its limit, who was still to answer is named.
+    // A reply in it that failed ends the round and names that bot; Try again only while your message isn't saved (the
+    // first reply saves it), so it's never there twice.
+    const sent = group
+      ? invoke<{ replies: number; waiting: string[]; failed: { bot_id: number; name: string; error: string } | null }>('send_group', { chatId: chat.chat_id, text: message, botId: addressed(t, bots).length ? undefined : to, images: [...images, ...pages] })
+        .then(r => {
+          if (r.failed) { setErr(`${r.failed.name} couldn’t answer, so the bots stopped there: ${r.failed.error}`); setErrBot(r.failed.bot_id); if (!r.replies) setFailed(t) }
+          else if (r.waiting.length) note(`That’s ${r.replies} replies in a row, so the bots stopped there. Ask ${r.waiting.join(' or ')} if you want ${r.waiting.length === 1 ? 'its' : 'their'} answer too.`, 8000)
+        })
+      : invoke<string>('send_local', { botId: to, text: message, images: [...images, ...pages] })
+    // Your own Stop: in a group the round says exactly "stopped" (any other error is a failure to show).
+    const stopped = (e: unknown) => group ? /^(Error: )?stopped$/.test(String(e)) : /stopped/i.test(String(e))
+    sent
       // Cut off by Mimir (its time limit, nothing happening): the thread has what it wrote and why, so no error and no
       // surprised face (that's for your own Stop).
-      .then(() => flash('happy'), e => { if (/^(Error: )?cut off:/.test(String(e))) return; if (/stopped/i.test(String(e))) flash('surprised', 900); else { setErr(String(e)); setFailed(t) } })
+      .then(() => flash('happy'), e => { if (/^(Error: )?cut off:/.test(String(e))) return; if (stopped(e)) flash('surprised', 900); else { setErr(String(e)); setFailed(t) } })
       // Swap the pending bubbles for the saved messages in one frame: no flash in between.
-      .finally(() => { ownSend.current = true; log.reload().finally(() => { setPending(null); setTo(null) }); conv.reload(); onTurn(); if (only && to !== botId) onBot?.(to) })
+      .finally(() => { ownSend.current = true; log.reload().finally(() => { setPending(null); setTo(null); setPick(null) }); conv.reload(); onTurn(); if (only && to !== botId) onBot?.(to) })
+  }
+  // "@Na…" completes to a bot's name: at the start of the message, or anywhere in a group's.
+  const frag = incognito || bots.length < 2 ? null : group ? mentionAt(text) : /^@[^\s]*$/.test(text) ? text.slice(1) : null
+  const mentionHits = frag === null ? [] : bots.filter(b => b.name.toLowerCase().startsWith(frag.toLowerCase()) && (!group || b.name.toLowerCase() !== frag.toLowerCase()))
+  // The name the arrow keys are on (Enter or Tab fills it in); back to the first as you type.
+  const [hitAt, setHitAt] = useState({ frag: null as string | null, i: 0 })
+  const hit = hitAt.frag === frag ? hitAt.i : 0
+  const onHit = mentionHits[Math.min(hit, mentionHits.length - 1)]
+  const complete = (b: Bot) => {
+    if (group) setText(t => `${t.slice(0, t.length - (frag?.length ?? 0) - 1)}@${b.name} `)
+    else { setText(`@${b.name} `); if (!only) setBotId(b.id) }
+    box.current?.focus()
   }
   // What Read aloud knows a reply by (incognito replies have no saved id of their own).
   const readId = (m: Message) => `${m.id}:${m.ts}`
-  const branchable = (m: Message) => m.role === 'assistant' && local && !incognito && !working && (!only || m.bot_id === botId)
+  const branchable = (m: Message) => m.role === 'assistant' && local && !group && !incognito && !working && (!only || m.bot_id === botId)
   const note = (t: string, ms = 1800) => { setFresh(t); setTimeout(() => setFresh(f => (f === t ? null : f)), ms) }
   // A reply kept in the Library: a file in the workspace its bot uses here. Kept already, it opens.
   const [kept, setKept] = useState<{ item: ItemRef; path: string } | null>(null)
@@ -937,6 +992,11 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
               <Empty icon="incognito" title="Incognito chat">
                 {me.name} won't see or save your memories here, and nothing from this chat is kept: not in history, memory or the run log. It ends when you switch it off or leave.
               </Empty>
+            ) : group ? (
+              bots.length < 2 ? <Empty icon="users" title="This group needs two bots">Add a bot with the group button at the top, so one of them can answer.</Empty>
+              : <Empty icon={<span className="group-faces" aria-hidden="true">{bots.map(b => <Avatar key={b.id} id={b.id} name={b.name} size={36} still />)}</span>} title={bots.length > 3 ? `Talk to these ${bots.length} bots` : `Talk to ${bots.map(b => b.name).join(' and ')}`}>
+                One answers at a time: the one you name (“{bots[1].name}, …” or @{bots[1].name}) or pick, else the one that spoke last. A bot can bring in another; after four replies it’s your turn.
+              </Empty>
             ) : local ? (
               <Empty icon={<Avatar id={me.id} name={me.name} size={72} alive beat={text.length} mood={text.trim() ? 'listening' : 'idle'} />} title={`Say hello to ${me.name}`} actions={<div className="starters">{STARTERS.map(s => <button key={s} className="starter" onClick={() => send(s)}>{s}</button>)}</div>}>
                 Tell it about yourself or ask for something. Whatever it learns is saved to Memory, where you can see and change it.
@@ -953,12 +1013,16 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
               <Fragment key={m.id}>
                 {sep && <div className="day-sep" role="separator"><span>{dayLabel(m.ts)} {time(new Date(m.ts * 1000))}</span></div>}
                 {bubble(m, i === msgs.length - 1, !sep && m.role === 'assistant' && prev.role === 'assistant' && prev.bot_id === m.bot_id)}
+                {/* A bot that brought another in: a quiet line, before that one's reply. */}
+                {group && m.actions?.filter(a => a.tool === 'bring_in' && a.ok).map((a, j) => (
+                  <div key={`j${j}`} className="msg-trigger" title={a.summary.replace(/^Ask .*? to join: /, '')}><Icon name="users" size={13} /><span>{botOf(m.bot_id).name} asked {a.summary.match(/^Ask (.*?) to join/)?.[1] ?? 'another bot'} to join</span></div>
+                ))}
               </Fragment>
             )
           })}
           {working && (
             <>
-              {pending && <div className="msg-user msg-in" style={{ '--pig': pigment(them.id) } as React.CSSProperties}><Said text={pending} /></div>}
+              {pending && !(group && msgs.some(m => m.role === 'user' && m.id > sentFrom)) && <div className="msg-user msg-in" style={{ '--pig': pigment(them.id) } as React.CSSProperties}><Said text={pending} /></div>}
               {steered.map((t, i) => <div key={i} className="msg-user msg-in" style={{ '--pig': pigment(them.id) } as React.CSSProperties}><Said text={t} /></div>)}
               <div className="msg-bot msg-in" style={{ '--pig': pigment(them.id), animationDelay: '120ms' } as React.CSSProperties}>
                 <Avatar id={them.id} name={them.name} size={28} alive mood={moodOf(step, draft)} />
@@ -987,9 +1051,9 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
             const f = failure(err)
             return (
               <div className="send-failed">
-                <div className="sf-text"><b>{f.title}</b>
+                <div className="sf-text"><b>{errBot !== null && `${botOf(errBot).name}: `}{f.title}</b>
                   <details className="inbox-raw"><summary>Details</summary><code className="selectable">{err}</code></details></div>
-                {f.fix === 'bot' && openBot && <button className="btn btn-sm" onClick={() => openBot(botId)}>{f.fixLabel}</button>}
+                {f.fix === 'bot' && openBot && <button className="btn btn-sm" onClick={() => openBot(errBot ?? botId)}>{f.fixLabel}{errBot !== null && ` (${botOf(errBot).name})`}</button>}
                 {failed && <button className="btn btn-sm" onClick={() => send(failed)}><Icon name="retry" size={13} />Try again</button>}
               </div>
             )
@@ -1002,7 +1066,7 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
           {local && !incognito && conv.data?.tainted && !pending && (
             <div className="guarded" role="status">
               <Icon name="shield" size={14} />
-              <span>{me.name} read outside content (a web page, a file, a tool’s result) in this conversation, so what changes your memory or data asks you first, unless you chose Always for it or set {me.name} to “Don’t ask me first”.</span>
+              <span>{group ? 'A bot here' : me.name} read outside content (a web page, a file, a tool’s result) in this conversation, so what changes your memory or data asks you first, unless you chose Always for it or set {group ? 'that bot' : me.name} to “Don’t ask me first”.</span>
               <button className="btn btn-sm btn-ghost" onClick={startFresh} title="Start a fresh conversation. Memories are kept.">Start fresh</button>
             </div>
           )}
@@ -1025,7 +1089,9 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
           {fresh && <div className="guarded ok" role="status"><Icon name="check" size={14} /><span>{fresh}</span></div>}
           {kept && <div className="guarded ok" role="status" data-testid="kept-note"><Icon name="check" size={14} /><span>Kept in the Library as {kept.path}.</span>
             <button className="btn btn-sm btn-ghost" onClick={() => { openLibrary?.(kept.item); setKept(null) }}>Open it</button></div>}
-          {local ? (
+          {group && bots.length < 2 ? (
+            <p className="composer-note">This group needs two bots to answer. Add one with the group button at the top.</p>
+          ) : local ? (
             <>
               {!incognito && doc && (
                 <div className="attach-row">
@@ -1041,15 +1107,17 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
                   ))}
                 </div>
               )}
-              {!incognito && bots.length > 1 && /^@[^\s]*$/.test(text) && (
-                <div className="mention-pick" role="listbox" aria-label="Message which bot?">
-                  {bots.filter(b => b.name.toLowerCase().startsWith(text.slice(1).toLowerCase())).map(b => (
-                    <button key={b.id} type="button" role="option" aria-selected={false} onClick={() => { setText(`@${b.name} `); if (!only) setBotId(b.id); box.current?.focus() }}>
+              {mentionHits.length > 0 && (
+                <div className="mention-pick" role="listbox" id="mention-list" aria-label="Message which bot?">
+                  {mentionHits.map(b => (
+                    <button key={b.id} id={`mention-${b.id}`} type="button" role="option" aria-selected={b === onHit} className={b === onHit ? 'on' : undefined} onClick={() => complete(b)}>
                       <Avatar id={b.id} name={b.name} size={18} still />{b.name}
                     </button>
                   ))}
                 </div>
               )}
+              {/* Who answers, said while you type (the placeholder says it before): the face alone isn't enough. */}
+              {group && text.trim() && !working && <p className="composer-note" data-testid="group-order" aria-live="polite">{named.length > 1 ? `${named.map(id => botOf(id).name).join(', then ')} will answer, in that order.` : `${botOf(botId).name} will answer${named.length ? '' : ' (pick another, or name one with @)'}.`}</p>}
               {skillHits.length > 0 && (
                 <div className="slash-menu" role="listbox" aria-label="Skills">{skillHits.map(k => (
                   <button key={k.id} type="button" role="option" aria-selected="false" onClick={() => { setText(`/${skillSlug(k.name)} `); box.current?.focus() }}>
@@ -1062,11 +1130,11 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
                 onDragOver={e => { if (!incognito && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true) } }}
                 onDragLeave={() => setDragging(false)}
                 onDrop={e => { e.preventDefault(); setDragging(false); if (!incognito) addPhotos(e.dataTransfer.files) }}>
-                <span className="bot-pick" title={bots.length > 1 ? 'Choose a bot' : me.name}>
+                <span className="bot-pick" title={group && named.length ? 'Named in your message' : bots.length > 1 ? 'Choose a bot' : me.name}>
                   <Avatar id={me.id} name={me.name} size={28} alive beat={text.length}
                     mood={working ? moodOf(step, draft) : react ?? (talk.state !== 'idle' || text.trim() ? 'listening' : err ? 'sad' : 'idle')} />
                   {bots.length > 1 && (
-                    <select value={botId} disabled={working} onChange={e => setBotId(Number(e.target.value))} aria-label="Bot to message">
+                    <select value={botId} disabled={working || named.length > 0} onChange={e => setBotId(Number(e.target.value))} aria-label={group ? 'Who answers' : 'Bot to message'}>
                       {bots.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
                     </select>
                   )}
@@ -1078,12 +1146,15 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
                       onChange={e => { if (e.target.files) addPhotos([...e.target.files]); e.target.value = '' }} />
                   </>
                 )}
-                <textarea ref={box} rows={1} placeholder={incognito ? `Message ${me.name} incognito` : working ? 'Add to what you asked, or change it' : `Message ${me.name}`} value={text} onChange={e => setText(e.target.value)} disabled={working && !steerable} autoFocus
+                <textarea ref={box} rows={1} placeholder={incognito ? `Message ${me.name} incognito` : working ? 'Add to what you asked, or change it' : group ? `${me.name} answers (${why})` : `Message ${me.name}`} value={text} onChange={e => setText(e.target.value)} disabled={working && !steerable} autoFocus
+                  aria-autocomplete="list" aria-controls={onHit ? 'mention-list' : undefined} aria-activedescendant={onHit ? `mention-${onHit.id}` : undefined}
                   onPaste={e => { if (incognito) return; const imgs = [...e.clipboardData.files].filter(f => f.type.startsWith('image/')); if (imgs.length) { e.preventDefault(); addPhotos(imgs) } }}
                   onKeyUp={talk.keys.onKeyUp} onBlur={talk.keys.onBlur}
                   onKeyDown={e => {
                     talk.keys.onKeyDown(e)
                     if (e.key === 'Tab' && skillHits[0]) { e.preventDefault(); setText(`/${skillSlug(skillHits[0].name)} `); return }
+                    if (onHit && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setHitAt({ frag, i: (hit + (e.key === 'ArrowDown' ? 1 : mentionHits.length - 1)) % mentionHits.length }); return }
+                    if (onHit && ((e.key === 'Tab' && !e.shiftKey) || (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing))) { e.preventDefault(); complete(onHit); return }
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() }
                   }} />
                 {inDesktop && !working && (
@@ -1095,7 +1166,7 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
                     <Icon name={talk.state === 'listening' ? 'stop' : 'mic'} size={16} />
                   </button>
                 )}
-                {!working && setIncognito && (
+                {!working && setIncognito && !group && (
                   <button type="button" className={'incog-toggle' + (incognito ? ' on' : '')} aria-pressed={incognito} onClick={() => setIncognito(!incognito)}
                     title={incognito ? 'Back to the normal chat' : 'Incognito chat: no memory, nothing saved'}><Icon name="incognito" size={18} /></button>
                 )}

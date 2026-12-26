@@ -148,6 +148,8 @@ impl Db {
         if self.bots()?.len() <= 1 {
             bail!("keep at least one bot");
         }
+        // It leaves its group chats, where what it said stays readable, with its name.
+        self.group_leave_all(id)?;
         // Its conversations and what it did go with it (memories are the person's, shared by all bots: they stay). This
         // month's spending stays counted, as totals.
         budget::keep_spent(&self.c(), "bot_id = ?1", [id])?;
@@ -155,7 +157,7 @@ impl Db {
             "DELETE FROM tool_calls WHERE run_id IN (SELECT id FROM runs WHERE bot_id={id}); DELETE FROM tool_cards WHERE bot_id={id};
              UPDATE approvals SET status='expired' WHERE status='pending' AND (bot_id={id} OR run_id IN (SELECT id FROM runs WHERE bot_id={id}));
              DELETE FROM settings WHERE key IN (SELECT 'charts:' || id FROM runs WHERE bot_id={id});
-             DELETE FROM runs WHERE bot_id={id}; DELETE FROM messages WHERE bot_id={id};
+             DELETE FROM runs WHERE bot_id={id}; DELETE FROM messages WHERE bot_id={id} AND chat_id NOT IN (SELECT chat_id FROM group_bots);
              DELETE FROM signals WHERE bot_id={id}; DELETE FROM cases WHERE bot_id={id}; DELETE FROM digest_items WHERE bot_id={id}; DELETE FROM cards WHERE bot_id={id}; DELETE FROM kept WHERE bot_id={id}; DELETE FROM grants WHERE bot_id={id};
              DELETE FROM settings WHERE key IN (
                 SELECT prefix || id FROM routines CROSS JOIN
@@ -289,7 +291,7 @@ impl Db {
         let c = self.c();
         let mut out = serde_json::Map::new();
         out.insert("exported_at".into(), serde_json::json!(now()));
-        for table in ["entries", "messages", "meetings", "meeting_lines", "skills", "routines", "chats", "bots", "suggestions", "tasks", "projects", "project_replies"] {
+        for table in ["entries", "messages", "meetings", "meeting_lines", "skills", "routines", "chats", "bots", "suggestions", "tasks", "projects", "project_replies", "group_bots"] {
             let mut st = c.prepare(&format!("SELECT * FROM {table}"))?;
             let cols: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
             let rows: Vec<serde_json::Value> = st

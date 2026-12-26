@@ -49,6 +49,9 @@ pub(super) fn usable(ctx: &ToolCtx, tool: &str) -> bool {
         && (!tool.starts_with("computer_") || (crate::computer::usable(&ctx.db) && !ctx.incognito() && ctx.db.chat_private(ctx.chat_id)))
         && (!ctx.read_only || is_read_only(&ctx.db, tool) || QUIET_EXTRA.contains(&tool))
         && (tool != "ask_bot" || ctx.depth == 0)
+        // Only in a group chat's round: a reply to the person, never a comment, a routine, a report back, another bot's
+        // task or a rehearsal (none of them starts or adds to a round).
+        && (tool != "bring_in" || (ctx.group.is_some() && crate::host::is_group_chat(ctx.chat_id) && ctx.depth == 0 && !ctx.unattended && !ctx.rehearsing()))
         // A goal is the chat's: kept by the bot the person talks to, never incognito (nothing there lasts).
         && (!tool.starts_with("goal_") || (ctx.depth == 0 && !ctx.incognito()))
         // A file goes with the reply to the person: not from a task handed over by another bot, nor incognito (it's kept
@@ -157,7 +160,8 @@ pub(super) fn gate(db: &Db, tool: &str, site: Option<&str>, tainted: bool) -> Re
     // progress_set only ticks the run's own checklist.
     // An ask after outside content is guarded too, so it never offers "always" (a page could be asking).
     // email_hand_over only puts an email in front of the person, in Needs you.
-    let exempt = is_read_only(db, tool) || matches!(tool, "plan_propose" | "skill_save" | "ask_choice" | "send_file" | "progress_set" | "email_hand_over");
+    // bring_in only lets another of your bots answer you next, in the same chat, within the round's limit.
+    let exempt = is_read_only(db, tool) || matches!(tool, "plan_propose" | "skill_save" | "ask_choice" | "send_file" | "progress_set" | "email_hand_over" | "bring_in");
     Ok(if tainted && !exempt && ((action == "allow" && !browser) || action == "ask") { ("ask".into(), "guarded") } else { (action, "rule") })
 }
 
@@ -677,6 +681,7 @@ pub(super) fn describe(ctx: &ToolCtx, name: &str, args: &Value) -> String {
         "computer_scroll" => format!("Scroll {} on the computer", args["direction"].as_str().unwrap_or("")),
         "computer_open" => format!("Open {} on the computer", args["url"].as_str().unwrap_or("")),
         "ask_bot" => format!("Ask {}: {}", args["bot"].as_str().unwrap_or("?"), args["task"].as_str().unwrap_or("")),
+        "bring_in" => format!("Ask {} to join: {}", args["bot"].as_str().unwrap_or("?").trim_start_matches('@'), args["reason"].as_str().unwrap_or("")),
         // The whole role: it becomes the new bot's standing instructions, so the card must show what you approve.
         "bot_create" => format!(
             "Create a bot \"{}\" with this role: {} (tools: {})",
@@ -1070,6 +1075,7 @@ pub(crate) fn describe_tool(name: &str) -> String {
         // In words, like Settings → Permissions in the app (its TOOL_LABEL).
         None => match name {
         "ask_bot" => "hand tasks to other bots",
+        "bring_in" => "bring another bot in, in a group chat",
         "ask_choice" => "ask with buttons",
         "progress_set" => "keep a checklist",
         "bot_create" => "make new bots",

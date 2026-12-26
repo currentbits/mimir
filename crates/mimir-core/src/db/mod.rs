@@ -22,6 +22,7 @@ mod follow;
 mod forecast;
 mod goals;
 mod grants;
+mod groups;
 mod meetings;
 mod memory;
 mod messages;
@@ -47,6 +48,7 @@ pub use find::{FIND_KINDS, Group, Hit};
 pub use follow::*;
 pub use goals::*;
 pub use grants::*;
+pub use groups::*;
 pub use meetings::*;
 pub use memory::*;
 pub use messages::*;
@@ -285,6 +287,7 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 25 {
         budget::migrate_spent_kept(c)?;
+        groups::migrate_groups(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {

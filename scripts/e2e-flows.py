@@ -470,5 +470,44 @@ c.executescript("DELETE FROM messages WHERE chat_id >= 7000000000000000 AND chat
 c.commit()
 check("budget: nothing left behind", q("SELECT count(*) FROM settings WHERE key LIKE '%budget%'") == [(0,)], q("SELECT key FROM settings WHERE key LIKE '%budget%'"))
 
+# Group chats (#341): two to five bots in one chat of the app's, one answering at a time, and never more than 4 replies to
+# one message of yours. Ada and Search are in it, then Cleo; all of it is deleted again at the end.
+def refused_group(cmd, args):
+    try:
+        return f"not refused: {api(cmd, args)}"
+    except (RuntimeError, urllib.error.HTTPError) as e:
+        return str(e) if isinstance(e, RuntimeError) else e.read().decode()
+
+check("group: one bot isn't a group", "two to five" in refused_group("save_group", {"bots": [1]}))
+g = api("save_group", {"name": "", "bots": [1, search_id]})
+said = lambda: q("SELECT bot_id, role, content FROM messages WHERE chat_id=? ORDER BY id", g)
+check("group: listed with its bots, as a chat of its own", any(x["chat_id"] == g and [m["name"] for m in x["members"]] == ["Ada", "Search"] for x in api("groups"))
+      and any(c["chat_id"] == g and c["channel"] == "group" and c["title"] == "Ada and Search" and not c["guest"] for c in api("chats"))
+      and next(x["name"] for x in api("groups") if x["chat_id"] == g) == "")
+r = api("send_group", {"chatId": g, "text": "hello group"})
+check("group: at the start its first bot answers, once", r == {"replies": 1, "waiting": [], "failed": None} and [(b, role) for b, role, _ in said()] == [(1, "user"), (1, "assistant")], said())
+api("send_group", {"chatId": g, "text": "@Search and @Ada, hello again"})
+last = said()[2:]
+check("group: the bots named answer one after another, in that order, and your message is saved once",
+      [(b, role) for b, role, _ in last] == [(search_id, "user"), (search_id, "assistant"), (1, "assistant")], last)
+api("send_group", {"chatId": g, "text": "thanks"})
+check("group: with nobody named, the bot that spoke last answers", said()[-1][0] == 1, said()[-2:])
+r = api("send_group", {"chatId": g, "text": "Ada, BRING Search please"})
+runs = q("SELECT id, bot_id, asked FROM runs WHERE chat_id=? ORDER BY id DESC LIMIT 2", g)
+check("group: a bot brings another in, which answers after it", r["replies"] == 2 and [b for _, b, _ in runs] == [search_id, 1], (r, runs))
+check("group: the bring-in is in the first bot's run", q("SELECT count(*) FROM tool_calls WHERE run_id=? AND tool='bring_in' AND ok=1", runs[1][0]) == [(1,)])
+check("group: your words are what the named bot was asked, not the one brought in", runs[1][2] == "Ada, BRING Search please" and runs[0][2] is None, runs)
+cleo = api("save_bot", {"bot": {"id": 0, "name": "Cleo", "persona": "", **fake}})
+api("save_group", {"chatId": g, "name": "Trio", "bots": [1, search_id, cleo]})
+before = len(said())
+r = api("send_group", {"chatId": g, "text": "@Ada BRING Cleo BRING Ada"})
+check("group: at most 4 replies to one message, then it's your turn (who was next is named)", r == {"replies": 4, "waiting": ["Ada"], "failed": None} and len(said()) - before == 5, (r, said()[before:]))
+check("group: a bot can't be made to answer for a group it isn't in", "isn't a group" in refused_group("send_group", {"chatId": 0, "text": "hi"}))
+api("delete_bot", {"id": cleo})
+members = next(x["members"] for x in api("groups") if x["chat_id"] == g)
+check("group: a deleted bot leaves, its messages stay with its name", {"bot_id": cleo, "name": "Cleo", "gone": True} in members and any(b == cleo for b, _, _ in said()), members)
+api("delete_group", {"chatId": g})
+check("group: deleted, with its conversation", not said() and not any(x["chat_id"] == g for x in api("groups")) and not q("SELECT 1 FROM chats WHERE chat_id=?", g))
+
 print("ALL PASS" if ok_all else "SOME FAILED")
 raise SystemExit(0 if ok_all else 1)

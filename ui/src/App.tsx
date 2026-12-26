@@ -4,7 +4,8 @@ import { moodOf, type Mood } from './face'
 import { ahead, setLooks } from './format'
 import { ask, AskHost, tell, Avatar, Icon, Page, Segmented, SidePanel } from './ui'
 import { CHANNEL, useLoad, LOCAL, HOUSEHOLD, INCOGNITO, Bots, online, presenceOf } from './shared'
-import type { Tab, Status, Busy, Bot, Chat, Inbox, ComputerStatus, Pause } from './types'
+import type { Tab, Status, Busy, Bot, Chat, Inbox, ComputerStatus, Pause, GroupInfo } from './types'
+import { GroupDialog } from './views/group'
 import { LoadingRows } from './foundation'
 import { ActivityView } from './views/activity'
 import { BotImport, BotPage } from './views/bot'
@@ -150,6 +151,12 @@ function Main() {
   // What each bot is working on right now (a reply, a routine, a task from another bot, a memory tidy-up).
   const busy = useLoad(() => invoke<Busy[]>('busy'), [], 1500)
   const chats = useLoad(() => invoke<Chat[]>('chats'), [], 15000) // someone new writing to a bot adds a chat
+  // Group chats' bots (a group is a chat of its own, in the list above).
+  const groups = useLoad(() => invoke<GroupInfo[]>('groups'), [], 15000)
+  const groupOf = (id: number) => groups.data?.find(g => g.chat_id === id)
+  const membersOf = (id: number) => groupOf(id)?.members
+  // Making a group chat (no chatId) or changing one.
+  const [groupEdit, setGroupEdit] = useState<{ chatId?: number } | null>(null)
   // Approvals waiting come with the inbox. Each poll says whether you're looking at Mimir (phone pushes wait then).
   const inbox = useLoad(() => invoke<Inbox>('inbox', { here: lookingHere() }), [], 2000)
   const approvals = inbox.data?.approvals ?? []
@@ -494,7 +501,8 @@ function Main() {
         onClick={() => openChatHere(c.chat_id)} title={collapsed ? chatName(c) : undefined}
         {...rowMenu(at => setMenu({ ...at, id: null, chat: c.chat_id }))}>
         <span className="ri-glyph"><Icon name={cc.icon} size={14} /></span>
-        <span className="ri-text"><span className="ri-name">{chatName(c)}</span><span className="ri-sub">{c.family ? `${cc.name} · family` : `${cc.name}${c.guest ? ' · guest' : ''}${c.household && c.guest ? ' · household' : ''}`}</span></span>
+        <span className="ri-text"><span className="ri-name">{chatName(c)}</span><span className="ri-sub">{c.channel === 'group' ? (membersOf(c.chat_id) ?? []).filter(m => !m.gone).map(m => m.name).join(', ') || cc.name
+          : c.family ? `${cc.name} · family` : `${cc.name}${c.guest ? ' · guest' : ''}${c.household && c.guest ? ' · household' : ''}`}</span></span>
         <span className="ri-count" title={`${c.memories} memories`}>{c.memories || ''}</span>
       </button>
     )
@@ -549,13 +557,23 @@ function Main() {
         <button type="button" className="chat-pill" onClick={() => openBot(talking.id)} title={`${talking.name}'s page: role, AI account, messaging apps`}>
           <Avatar id={talking.id} name={talking.name} size={22} still /><b>{talking.name}</b>
         </button>
+      ) : chat.channel === 'group' ? (
+        // A group chat: its bots' faces and name; a click changes who is in it.
+        <button type="button" className="chat-pill" onClick={() => setGroupEdit({ chatId: chat.chat_id })} title="Change this group: its name and bots, or clear or delete it" data-testid="group-pill">
+          {(() => {
+            // Three faces at most, then how many more (one face and the rest counted on a phone): the group's name stays readable.
+            const here = (membersOf(chat.chat_id) ?? []).filter(m => !m.gone), more = here.length - 3
+            return <span className="group-faces" aria-hidden="true">{here.slice(0, more > 0 ? 2 : 3).map(m => <Avatar key={m.bot_id} id={m.bot_id} name={m.name} size={20} still />)}{more > 0 && <span className="group-more-faces wide">+{more + 1}</span>}{here.length > 1 && <span className="group-more-faces narrow">+{here.length - 1}</span>}</span>
+          })()}
+          <b>{chatName(chat)}</b><small className="group-tag">Group</small>
+        </button>
       ) : (
         <span className="chat-pill" title={`${ch.name} · ${chat.memories} ${chat.memories === 1 ? 'memory' : 'memories'}, shared by all your bots${chat.household ? ' · reads the household' : ''}`}>
           <span className="pill-glyph"><Icon name={ch.icon} size={13} /></span><b>{chatName(chat)}</b>{chat.chat_id !== LOCAL && <small>{ch.name}</small>}
         </span>
       )}
       <div className="chat-tools">
-        {!botChat && chat.chat_id !== LOCAL && !chat.family && (
+        {!botChat && chat.chat_id !== LOCAL && !chat.family && chat.channel !== 'group' && (
           <button className={'btn btn-sm btn-ghost' + (chat.guest ? ' guest-on' : '')}
             title={chat.guest ? 'Paired by someone else: bots here have their own memory, and none of your email, calendar, meetings, saved logins or tool servers. Click if this chat is yours.' : 'Click if someone else uses this chat (a partner, a housemate): bots here then get none of your email, calendar, meetings, saved logins or tool servers.'}
             onClick={() => ask(chat.guest ? 'Make this chat yours? Bots here get your email, calendar, meetings, saved logins and tool servers.' : 'Treat this chat as a guest’s? Bots here lose your email, calendar, meetings, saved logins and tool servers.', chat.guest ? 'Make it mine' : 'Make it a guest’s')
@@ -745,7 +763,8 @@ function Main() {
           {pinnedChats.map(chatRow)}
           {otherBots.length > 0 && <div className="rail-label">Bots</div>}
           {otherBots.map(botRow)}
-          {otherChats.length > 0 && <div className="rail-label">Chats</div>}
+          {(otherChats.length > 0 || botList.length >= 2) && <div className="rail-label">Chats
+            {botList.length >= 2 && <button type="button" className="label-add" onClick={() => setGroupEdit({})} aria-label="New group chat" title="New group chat: two to five of your bots together"><Icon name="plus" size={13} /></button>}</div>}
           {otherChats.map(chatRow)}
           {list.length <= 1 && <p className="rail-hint">Telegram, Slack and Discord chats appear here once you pair them.</p>}
         </div>
@@ -792,7 +811,8 @@ function Main() {
           ) : (
             <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} message={jump?.tab === 'chat' ? jump : undefined} prefill={prefill} chat={chat} bots={botList} onTurn={chats.reload}
               incognito={incognito && chat.chat_id === LOCAL} setIncognito={setIncognito} openBot={openBot} openSettings={openSettings} top={top}
-              botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} asks={asksHere} onDecided={inbox.reload} openLibrary={openLibrary} />
+              botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} asks={asksHere} onDecided={inbox.reload} openLibrary={openLibrary}
+              group={chat.channel === 'group' ? membersOf(chat.chat_id) ?? [] : undefined} />
           )}
         </div>
 
@@ -863,6 +883,7 @@ function Main() {
           return <Menu key="chat" at={menu} name={chatName(c)} onClose={() => setMenu(null)} items={[
             ['chat', 'Open chat', () => { setMenu(null); openChatHere(c.chat_id) }],
             ['memory', 'Memory', () => { setMenu(null); openChat(c.chat_id, 'memory') }],
+            ...(c.channel === 'group' ? [['users', 'Change group…', () => { setMenu(null); setGroupEdit({ chatId: c.chat_id }) }] as [string, string, () => void]] : []),
             ['pin', pinned ? 'Unpin' : 'Pin to the top', () => { setMenu(null); pin('chats', c.chat_id) }],
           ]} />
         })()
@@ -884,6 +905,13 @@ function Main() {
           ]} />
         })())}
       {palette && <Palette items={paletteItems} ctx={paletteCtx} onClose={() => setPalette(false)} />}
+      {groupEdit && (() => {
+        const g = groupEdit.chatId !== undefined ? list.find(c => c.chat_id === groupEdit.chatId) : undefined
+        const done = () => { chats.reload(); groups.reload() }
+        return <GroupDialog key={groupEdit.chatId ?? 'new'} bots={botList} chatId={g?.chat_id} name={g ? groupOf(g.chat_id)?.name : undefined} members={g ? membersOf(g.chat_id) : undefined} onClose={() => setGroupEdit(null)}
+          onSaved={id => { setGroupEdit(null); done(); openChatHere(id) }}
+          onDeleted={() => { setGroupEdit(null); done(); setPins(p => ({ ...p, chats: p.chats.filter(x => x !== g?.chat_id) })); openChatHere(LOCAL) }} />
+      })()}
       {importing && <BotImport text={importing.text} duplicateOf={importing.duplicateOf} onClose={() => setImporting(null)} onAdded={id => { setImporting(null); bots.reload(); statuses.reload(); openBot(id) }} />}
     </div>
     </Paused.Provider>

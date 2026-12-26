@@ -788,7 +788,13 @@ pub(crate) fn says_yes(said: &str) -> bool {
 
 /// Whether a chat can be the decisions chat: paired, private, yours (not a guest's), and in a messaging app.
 pub(crate) fn decisions_ok(db: &Db, chat: i64) -> bool {
-    chat != crate::host::LOCAL_CHAT && chat != crate::INCOGNITO_CHAT && db.is_paired(chat).unwrap_or(false) && db.chat_private(chat) && !db.chat_guest(chat)
+    chat != crate::host::LOCAL_CHAT && chat != crate::INCOGNITO_CHAT && !crate::host::is_group_chat(chat) && db.is_paired(chat).unwrap_or(false) && db.chat_private(chat) && !db.chat_guest(chat)
+}
+
+/// A chat of the person's alone: the app's own chat or one of its group chats (only you and your bots), or your own
+/// private chat in a messaging app. Not a guest's, a messaging group's, incognito or a chat API token's.
+pub(crate) fn persons_own(db: &Db, chat: i64) -> bool {
+    chat == crate::host::LOCAL_CHAT || db.is_group(chat) || decisions_ok(db, chat)
 }
 
 /// A private messaging chat can only list tasks explicitly added through this command
@@ -2543,6 +2549,14 @@ impl Core {
             if go == crate::db::BudgetGo::Soon {
                 continue;
             }
+            // A group chat's report waits while its bots answer there, and holds it meanwhile (no round starts during it).
+            let _hold = match crate::host::is_group_chat(d.chat_id) {
+                true => match crate::group::Hold::take(&self.db, d.chat_id)? {
+                    Some(h) => Some(h),
+                    None => continue,
+                },
+                false => None,
+            };
             // Marked first: told at most once (a crash mid-report leaves the helper's answer in the run log).
             self.db.delegation_status(d.id, "told")?;
             let from = self.db.bot(d.to_bot).map(|b| b.name).unwrap_or_else(|_| "Another bot".into());
