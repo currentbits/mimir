@@ -9,7 +9,8 @@ use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TargetRule {
-    /// email | message | site | folder | words | amount
+    /// email | message | site | files | words | amount; folder: a rule saved before there were files rules, which
+    /// asked about or stopped files copied there (an ask still means only that; a Never stops any write there now).
     pub kind: String,
     pub pattern: String,
     /// ask | deny
@@ -37,6 +38,7 @@ impl TargetRule {
             ("site", false) => format!("Opening {p}"),
             ("words", _) => format!("Sending anything with “{}” in it", masked(&self.pattern)),
             ("amount", _) => format!("Amounts over {p} in a tool server's call"),
+            _ if self.exports_only() => format!("Files copied into {}", self.pattern),
             _ => format!("Writing, deleting or copying files in {}", self.pattern),
         }
     }
@@ -46,15 +48,21 @@ impl TargetRule {
         match self.kind.as_str() {
             "email" => "It can't see an email sent through a website's own form.",
             "message" => "It can't see messages in chat apps or on a website. Numbers count as the same when their last 9 digits are.",
-            "site" => "It can't see a site a tool server visits by itself, or what a search lists.",
-            "words" => "It can't see text in pictures or PDFs, or the words spelled out, split up or encoded.",
-            "amount" => "It can't see an amount typed into a website, and compares the number only, in any currency.",
+            "site" => "It can't see a site a tool server visits by itself, or what a search lists. While it's set, ChatGPT's and Grok's own web search is off (it opens pages).",
+            "words" => "It can't see text in pictures or PDFs, or the words spelled out, split up or encoded. While it's set, the AI accounts' own web search is off.",
+            "amount" => "It checks fields named like amount, total, price, cost, fee or payment (and a value beside a currency). It can't see an amount typed into a website, and compares the number only, in any currency.",
+            _ if self.exports_only() => "It checks only files copied there from a bot's workspace, as when it was set: add a files rule for the folder to cover every write.",
             _ => "It can't see a tool server that changes files without naming the place, or downloads on the bots' computer.",
         }
     }
 
     fn outside(&self) -> Option<&str> {
         self.pattern.strip_prefix('!')
+    }
+
+    /// A folder rule from before files rules that asks first: it still asks only about files copied there, as it did.
+    fn exports_only(&self) -> bool {
+        self.kind == "folder" && self.action == "ask"
     }
 }
 
@@ -75,6 +83,25 @@ pub fn target_rules(db: &Db) -> Vec<TargetRule> {
 /// ChatGPT's) send their query from outside Mimir's tools, where it can't be checked: with such a rule they're off.
 pub fn words_ruled(db: &Db) -> bool {
     target_rules(db).iter().any(|r| r.kind == "words")
+}
+
+/// Any rule about websites. ChatGPT's and Grok's own web search open pages from outside Mimir's tools, where the
+/// rule can't see which: with one, they're off. (Claude's search and Codex's cached one only list results.)
+pub fn sites_ruled(db: &Db) -> bool {
+    target_rules(db).iter().any(|r| r.kind == "site")
+}
+
+/// Whether an AI account's own web search that opens pages (ChatGPT's, Grok's) may be on: not with a rule about
+/// words (its query) or about websites (the pages it opens).
+pub fn page_search_ok(db: &Db) -> bool {
+    !words_ruled(db) && !sites_ruled(db)
+}
+
+/// Whether what a bot writes in this chat has the words rules' words blanked out: a chat others see (a group, a
+/// guest's) while there's a words rule. A reply there isn't shown as it's being written either: only the finished one,
+/// blanked.
+pub fn words_guard(db: &Db, chat: i64) -> bool {
+    words_ruled(db) && (!db.chat_private(chat) || db.chat_guest(chat))
 }
 
 /// Save the rules, each checked as `check_rule` says (a bad one is refused, nothing saved).
@@ -126,13 +153,16 @@ pub fn check_rule(r: &TargetRule) -> Result<TargetRule> {
             }
             format!("{bang}{h}")
         }
-        "folder" => {
+        "files" | "folder" => {
             let path = real_path(raw).filter(|p| p.parent().is_some()).context("a folder or file rule takes a full path, like ~/Documents/taxes")?;
             path.display().to_string()
         }
         "words" => {
-            let n = normalized(raw);
-            if n.chars().count() < 4 || raw.chars().count() > 200 {
+            let (w, form) = word_form(raw);
+            if form == Form::Digits && w.len() < 6 {
+                bail!("a number to keep in takes at least 6 digits: a shorter one is in too much that isn't it");
+            }
+            if w.chars().count() < 4 || raw.chars().count() > 200 {
                 bail!("give the words or number to keep in, at least 4 letters or digits (up to 200)");
             }
             raw.to_string()
@@ -177,12 +207,15 @@ pub(super) fn blocked(r: &TargetRule) -> String {
 struct Seen {
     emails: Vec<String>,
     numbers: Vec<String>,
-    /// Hosts, "" for an address that can't be read (which every website rule stops).
+    /// Sites (`site_target`): a host, "~" for a page that isn't on the web (only "only these sites" rules stop it), ""
+    /// for an address that can't be read or runs code (which every website rule stops).
     hosts: Vec<String>,
     files: Vec<PathBuf>,
     /// A command's folder: it may write anywhere in it.
     folder: Option<PathBuf>,
-    /// What goes out, each piece normalized, and all of it run together; None when the call sends nothing out.
+    /// Whether it's a copy into the person's folders (what an old folder rule that asks first is about).
+    export: bool,
+    /// What goes out, each field on its own (never run together); None when the call sends nothing out.
     text: Option<Vec<String>>,
     /// Amounts in a tool server's call; None for one that's there but can't be read.
     amounts: Vec<Option<f64>>,
@@ -194,14 +227,13 @@ impl Seen {
         let ext = crate::ext::split(name).map(|(s, _)| s);
         // A tool server's write (not its reads: they send nothing anywhere).
         let ext_write = ext.is_some() && !is_read_only(&ctx.db, name);
-        let mut s = Seen::default();
+        let mut s = Seen { export: name == "file_export", ..Default::default() };
         if about("email") {
-            let keys: &[&str] = match name {
-                "email_send" | "email_draft" | "mail_send" => &["to", "cc", "bcc"],
-                _ if ext_write => &["to", "cc", "bcc", "recipient", "recipients", "attendees", "invitees"],
-                _ => &[],
+            s.emails = match name {
+                "email_send" | "email_draft" | "mail_send" => under_keys(args, &["to", "cc", "bcc"], true).iter().flat_map(|t| addresses_in(t)).collect(),
+                _ if ext_write => recipients(args),
+                _ => vec![],
             };
-            s.emails = under_keys(args, keys, name.starts_with("email_") || name == "mail_send").iter().flat_map(|t| addresses_in(t)).collect();
         }
         if about("message") && name == "messages_send" {
             s.numbers = args["to"].as_str().unwrap_or("").split([',', ';']).map(str::trim).filter(|t| !t.is_empty())
@@ -209,18 +241,15 @@ impl Seen {
         }
         if about("site") {
             s.hosts = match (name, ext) {
-                ("web_fetch" | "computer_open", _) => args["url"].as_str().map(site_host).into_iter().collect(),
-                // The browser goes wherever its address leads (no scheme: https); any other tool server only to a web address.
-                (_, Some(server)) => under_keys(args, &["url", "uri", "href", "link"], false)
-                    .into_iter()
-                    .filter(|u| server == crate::ext::BROWSER || u.trim().to_ascii_lowercase().starts_with("http"))
-                    .filter(|u| !u.trim().eq_ignore_ascii_case("about:blank"))
-                    .map(|u| site_host(&u))
-                    .collect(),
+                ("web_fetch" | "computer_open", _) => args["url"].as_str().and_then(site_target).into_iter().collect(),
+                // The browser goes wherever an address it's given leads (no scheme: https).
+                (_, Some(crate::ext::BROWSER)) => under_keys(args, &["url", "uri", "href", "link"], false).iter().filter_map(|u| site_target(u)).collect(),
+                // Any other tool server: every value that is a web address, under whatever name.
+                (_, Some(_)) => web_addresses(args).iter().filter_map(|u| site_target(u)).collect(),
                 _ => vec![],
             };
         }
-        if about("folder") {
+        if about("files") || about("folder") {
             (s.files, s.folder) = places(ctx, name, args, ext_write);
         }
         if about("words") && (matches!(name, "email_draft" | "calendar_create") || (name != "ask_bot" && sends_out(ctx, name, args))) {
@@ -229,11 +258,7 @@ impl Seen {
             if name == "send_file" {
                 leaves.extend(file_texts(ctx, args["path"].as_str().unwrap_or("")));
             }
-            // Run together too, both ways round (fields come in no set order): words split over two fields.
-            let mut all: Vec<String> = leaves.iter().map(|t| normalized(t)).collect();
-            let whole = (all.concat(), all.iter().rev().cloned().collect::<String>());
-            all.extend([whole.0, whole.1]);
-            s.text = Some(all);
+            s.text = Some(leaves);
         }
         if about("amount") && ext.is_some_and(|s| s != crate::ext::BROWSER) {
             amounts(args, false, &mut s.amounts);
@@ -253,15 +278,14 @@ impl Seen {
         match r.kind.as_str() {
             "email" => list(&self.emails, &email_inside),
             "message" => list(&self.numbers, &|p, t| if p.contains('@') { email_inside(p, t) } else { same_number(p, t) }),
+            // "~" (not on the web) is under no site: only "only these sites" rules stop it.
             "site" => list(&self.hosts, &|p, h| under(h, p)),
-            "folder" => {
+            "folder" if r.exports_only() && !self.export => false,
+            "files" | "folder" => {
                 let p = Path::new(&r.pattern);
                 self.files.iter().any(|f| f.starts_with(p)) || self.folder.as_ref().is_some_and(|f| f.starts_with(p) || p.starts_with(f))
             }
-            "words" => {
-                let w = normalized(&r.pattern);
-                self.text.as_ref().is_some_and(|all| all.iter().any(|t| t.contains(&w)))
-            }
+            "words" => self.text.as_ref().is_some_and(|all| all.iter().any(|t| !finds(t, &r.pattern).is_empty())),
             "amount" => {
                 let limit: f64 = r.pattern.parse().unwrap_or(0.0);
                 // One that's there but can't be read could be any amount.
@@ -270,6 +294,76 @@ impl Seen {
             _ => false,
         }
     }
+}
+
+/// Who a tool server's write goes to: everything under a key that says who (to, cc, recipients, attendees, guests,
+/// participants, send_to, emailAddress…, not from or sender, nor a text's body), and any other value that is itself
+/// an address or a short list of them ("Dana <dana@acme.com>, sam@acme.com"). A long text isn't searched for them.
+fn recipients(v: &Value) -> Vec<String> {
+    const WHO: &[&str] = &[
+        "to", "cc", "bcc", "recipient", "recipients", "attendee", "attendees", "invitee", "invitees", "guest", "guests", "participant", "participants",
+        "member", "members", "email", "emails", "mail", "address", "addresses", "send", "share", "invite",
+    ];
+    // Who it's from, not where it goes: left out, with all that's in it. (An owner or a user may be who it's given to.)
+    const SENDER: &[&str] = &["from", "sender", "organizer", "author", "reply"];
+    // Text: not a list of who, though what's in it is looked at (a message's own recipients, under it).
+    const TEXT: &[&str] = &["body", "text", "content", "html", "message", "subject", "note", "notes", "description", "comment", "title"];
+    fn walk(v: &Value, who: bool, out: &mut Vec<String>) {
+        match v {
+            Value::String(t) if who && t.chars().count() <= 2000 => out.extend(addresses_in(t)),
+            Value::String(t) => out.extend(only_addresses(t)),
+            Value::Array(a) => a.iter().for_each(|x| walk(x, who, out)),
+            Value::Object(o) => {
+                for (k, x) in o {
+                    let words = key_words(k);
+                    let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+                    if has(SENDER) {
+                        continue;
+                    }
+                    walk(x, !has(TEXT) && (who || has(WHO)), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = vec![];
+    walk(v, false, &mut out);
+    out
+}
+
+/// The addresses a value is, when it's nothing but addresses (one, or a list, each perhaps with a name: "Dana
+/// <dana@acme.com>"); none for anything else, such as a sentence that mentions one.
+fn only_addresses(t: &str) -> Vec<String> {
+    if t.len() > 1000 || !t.contains('@') {
+        return vec![];
+    }
+    let one = |p: &str| -> Option<String> {
+        let p = p.trim();
+        let a = match (p.rfind('<'), p.ends_with('>')) {
+            (Some(i), true) => &p[i + 1..p.len() - 1],
+            _ => p.trim_start_matches("mailto:"),
+        };
+        let a = a.trim().trim_matches('"');
+        let ok = a.matches('@').count() == 1 && !a.contains(char::is_whitespace) && a.split('@').all(|x| !x.is_empty()) && a.rsplit('@').next().is_some_and(|d| d.contains('.'));
+        ok.then(|| email_pattern(a.split('?').next().unwrap_or(a)))
+    };
+    let parts: Vec<Option<String>> = t.split([',', ';', '\n']).filter(|p| !p.trim().is_empty()).map(one).collect();
+    if parts.iter().all(Option::is_some) { parts.into_iter().flatten().collect() } else { vec![] }
+}
+
+/// Every value in a call that is itself a web address (http, https, ws, wss, ftp, or one starting www.), under any
+/// name (url, webhookUrl, callback_url, endpoint, link…). Not one inside a longer text.
+fn web_addresses(v: &Value) -> Vec<String> {
+    let mut all = vec![];
+    texts(v, &mut all);
+    all.into_iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| {
+            let l = t.to_ascii_lowercase();
+            t.len() <= 4000 && !t.contains(char::is_whitespace) && (["http://", "https://", "ws://", "wss://", "ftp://", "//", "www."].iter().any(|p| l.starts_with(p)))
+        })
+        .map(|t| if t.starts_with("//") { format!("https:{t}") } else { t })
+        .collect()
 }
 
 /// A host the internet reads it: lower case, no dot at the end, a domain in letters of any alphabet as punycode.
@@ -331,26 +425,47 @@ fn same_number(p: &str, t: &str) -> bool {
     if p.len() >= 9 && t.len() >= 9 { p[p.len() - 9..] == t[t.len() - 9..] } else { p == t }
 }
 
-/// The site an address goes to, the way the browser reads it ("acme.com:x@evil.example" is evil.example), "" when it
-/// isn't a web address at all (javascript:, data:, file:…). Without a scheme it's https.
+/// The site an address goes to, the way the browser reads it ("https://acme.com:x@evil.example" is evil.example), ""
+/// when it isn't a web address at all (javascript:, data:, file:…). Without a scheme it's https.
 pub(crate) fn site_host(url: &str) -> String {
     let u = url.trim();
     let full = if u.contains("://") { u.to_string() } else { format!("https://{u}") };
     match url::Url::parse(&full) {
-        Ok(p) if matches!(p.scheme(), "http" | "https") => p.host_str().map(ascii_host).unwrap_or_default(),
+        Ok(p) if matches!(p.scheme(), "http" | "https" | "ws" | "wss" | "ftp") => p.host_str().map(ascii_host).unwrap_or_default(),
         _ => String::new(),
     }
 }
 
-/// The site rule a page (one a link or a redirect led to) runs into, if any.
-pub(crate) fn site_stop(db: &Db, url: &str) -> Option<TargetRule> {
-    // A page that isn't on the web (a blank one, a new tab, the browser's own) is no site.
-    let host = site_host(url);
-    if host.is_empty() {
+/// What a website rule sees in an address the browser goes to: None for a blank page (nothing to see); "~" for a page
+/// that isn't on the web (a file, about:, the browser's own, mailto:…: only "only these sites" rules stop it); "" for
+/// one that runs code or shows what's in the address itself (javascript:, data:, blob:) or can't be read, which every
+/// website rule stops; else its host. view-source: is the page it shows.
+pub(crate) fn site_target(url: &str) -> Option<String> {
+    let u = url.trim();
+    if u.is_empty() || u.eq_ignore_ascii_case("about:blank") {
         return None;
     }
+    let lower = u.to_ascii_lowercase();
+    // A scheme (evil.example:8080 is a host and its port, and acme.com:pw@evil.example a host with a password, read
+    // as https: a name with a dot in it is taken for a host).
+    let scheme = lower.split_once(':').filter(|(s, rest)| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-".contains(c)) && !rest.starts_with(|c: char| c.is_ascii_digit())
+    });
+    Some(match scheme.map(|(s, _)| s) {
+        None | Some("http" | "https" | "ws" | "wss" | "ftp") => site_host(u),
+        Some("view-source") => return site_target(&u["view-source:".len()..]),
+        Some("javascript" | "data" | "blob" | "vbscript") => String::new(),
+        Some(_) => "~".into(),
+    })
+}
+
+/// The site rule a page (one a link or a redirect led to, or one open already) runs into, if any.
+pub(crate) fn site_stop(db: &Db, url: &str) -> Option<TargetRule> {
     let rules: Vec<TargetRule> = target_rules(db).into_iter().filter(|r| r.kind == "site").collect();
-    let seen = Seen { hosts: vec![host], ..Default::default() };
+    if rules.is_empty() {
+        return None;
+    }
+    let seen = Seen { hosts: vec![site_target(url)?], ..Default::default() };
     rules.iter().find(|r| seen.hits(r, &rules)).cloned()
 }
 
@@ -377,6 +492,20 @@ pub(super) fn fetch_client(ctx: &ToolCtx) -> Result<reqwest::Client> {
         }
     });
     Ok(reqwest::Client::builder().timeout(Duration::from_secs(20)).redirect(policy).dns_resolver(Arc::new(PublicDns)).user_agent("Mozilla/5.0").build()?)
+}
+
+/// Why a browser step may not start where the browser is, if a site rule keeps bots off that page: the page its last
+/// step showed, or, before any this turn, the one open on the bots' computer (`screen`, read only then).
+pub(crate) async fn browser_stop<F: std::future::Future<Output = Option<String>>>(db: &Db, shown: Option<String>, on_computer: bool, screen: impl FnOnce() -> F) -> Option<String> {
+    if !sites_ruled(db) {
+        return None;
+    }
+    let url = match shown {
+        Some(u) => u,
+        None if on_computer => screen().await?,
+        None => return None,
+    };
+    site_stop(db, &url).map(|r| left_page(&r, &url))
 }
 
 /// The bots' computer may not stay on a site the rules keep it off: checked before a step and after it (a link, a
@@ -443,57 +572,144 @@ fn file_texts(ctx: &ToolCtx, rel: &str) -> Vec<String> {
     out
 }
 
-/// Text as the words rule compares it: %-escapes undone (as in an address), then without case, spaces, dashes or
-/// invisible characters, so "NL91 abna-0417" is "nl91abna0417".
-fn normalized(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut raw = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = bytes.get(i + 1..i + 3).filter(|h| bytes[i] == b'%' && h.iter().all(u8::is_ascii_hexdigit));
-        match (hex, bytes[i]) {
-            (Some(h), _) => {
-                raw.push(u8::from_str_radix(std::str::from_utf8(h).unwrap_or("0"), 16).unwrap_or(0));
-                i += 3;
-                continue;
-            }
-            (None, b'+') => raw.push(b' '),
-            (None, b) => raw.push(b),
-        }
-        i += 1;
+/// How a words rule compares. Letters only ("Falcon", "Project Falcon"): whole words, so "Hike" isn't in "hikers".
+/// Digits only (an account number, at least 6): anywhere, with dots between them too. Anything else (an IBAN):
+/// anywhere.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Form {
+    Letters,
+    Digits,
+    Mixed,
+}
+
+/// What a words rule looks for, as it's compared (`flatten`), and how.
+fn word_form(pattern: &str) -> (String, Form) {
+    let (flat, _) = flatten(&decoded(pattern), false);
+    let digits: String = flat.chars().filter(|c| *c != '.').collect();
+    if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+        (digits, Form::Digits)
+    } else if flat.chars().all(char::is_alphabetic) {
+        (flat, Form::Letters)
+    } else {
+        (flat, Form::Mixed)
     }
-    String::from_utf8_lossy(&raw).chars().filter(|c| !skipped(*c)).flat_map(char::to_lowercase).collect()
+}
+
+/// Each character of a text as it's read, where it is in the text: %-escapes undone (as in an address, "+" a space),
+/// and fullwidth letters and digits ("１２３") as their plain ones.
+fn decoded(s: &str) -> Vec<(usize, usize, char)> {
+    let b = s.as_bytes();
+    let esc = |i: usize| -> Option<u8> {
+        let h = b.get(i + 1..i + 3).filter(|h| b[i] == b'%' && h.iter().all(u8::is_ascii_hexdigit))?;
+        u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()
+    };
+    let plain = |c: char| match c {
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+        '+' => ' ',
+        c => c,
+    };
+    let (mut out, mut i) = (vec![], 0);
+    while i < b.len() {
+        if let Some(first) = esc(i) {
+            let n = match first {
+                0xc0..=0xdf => 2,
+                0xe0..=0xef => 3,
+                0xf0..=0xf7 => 4,
+                _ => 1,
+            };
+            let bytes: Option<Vec<u8>> = (0..n).map(|k| esc(i + 3 * k)).collect();
+            match bytes.and_then(|v| String::from_utf8(v).ok()).and_then(|t| t.chars().next()) {
+                Some(c) => {
+                    out.push((i, i + 3 * n, plain(c)));
+                    i += 3 * n;
+                }
+                None => {
+                    out.push((i, i + 3, '\u{fffd}'));
+                    i += 3;
+                }
+            }
+            continue;
+        }
+        let c = s[i..].chars().next().unwrap_or(' ');
+        out.push((i, i + c.len_utf8(), plain(c)));
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// The characters compared, lower case, without spaces, dashes or invisible ones (and dots, for a number), with where
+/// each starts in it and which character it is.
+fn flatten(chars: &[(usize, usize, char)], dots: bool) -> (String, Vec<(usize, usize)>) {
+    let (mut flat, mut at) = (String::new(), vec![]);
+    for (k, (_, _, c)) in chars.iter().enumerate() {
+        if skipped(*c) || (dots && *c == '.') {
+            continue;
+        }
+        at.push((flat.len(), k));
+        flat.extend(c.to_lowercase());
+    }
+    (flat, at)
 }
 
 /// What the words rule doesn't compare: spaces, dashes and invisible characters.
 fn skipped(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}' | '\u{00ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')
+    c.is_whitespace() || matches!(c, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}') || invisible(c)
 }
 
-/// A message to a chat others see (a group, a guest's) with words a Never rule keeps in: each becomes "••••", found as
-/// the rule finds them (without case, spaces or dashes). Your own chats get it as it is.
-pub(crate) fn keep_words_in(db: &Db, chat: i64, text: &str) -> String {
-    let words: Vec<String> = target_rules(db).iter().filter(|r| r.kind == "words" && r.action == "deny").map(|r| normalized(&r.pattern)).collect();
-    if words.is_empty() || (db.chat_private(chat) && !db.chat_guest(chat)) {
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{00ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')
+}
+
+/// Where a words rule's words are in a text, as byte ranges of it: found without case, spaces, dashes or invisible
+/// characters ("NL91 abna-0417" is "nl91abna0417"), %-escaped or fullwidth too.
+fn finds(text: &str, pattern: &str) -> Vec<(usize, usize)> {
+    let (w, form) = word_form(pattern);
+    if w.is_empty() {
+        return vec![];
+    }
+    let chars = decoded(text);
+    let (flat, at) = flatten(&chars, form == Form::Digits);
+    // A letter or digit next to it (an invisible character between doesn't part them).
+    let joined = |mut k: usize, back: bool| loop {
+        k = match (back, k) {
+            (true, 0) => return false,
+            (true, k) => k - 1,
+            (false, k) if k + 1 >= chars.len() => return false,
+            (false, k) => k + 1,
+        };
+        if !invisible(chars[k].2) {
+            return chars[k].2.is_alphanumeric();
+        }
+    };
+    let (mut out, mut from) = (vec![], 0);
+    while let Some(p) = flat[from..].find(&w) {
+        let i = from + p;
+        from = i + flat[i..].chars().next().map_or(1, char::len_utf8);
+        let end = i + w.len();
+        let (Ok(a), b) = (at.binary_search_by_key(&i, |x| x.0), at.partition_point(|x| x.0 < end)) else { continue };
+        // Not halfway into a character whose lower case is longer.
+        if at.get(b).is_some_and(|x| x.0 != end) {
+            continue;
+        }
+        let (ka, kb) = (at[a].1, at[b - 1].1);
+        if form == Form::Letters && (joined(ka, true) || joined(kb, false)) {
+            continue;
+        }
+        out.push((chars[ka].0, chars[kb].1));
+    }
+    out
+}
+
+/// Text with every words rule's words in it as "••••". Used where it leaves without a check of its own: a message
+/// to a chat others see (`keep_words_in`), a webhook, a phone's notification.
+pub fn blank_words(db: &Db, text: &str) -> String {
+    let rules: Vec<TargetRule> = target_rules(db).into_iter().filter(|r| r.kind == "words").collect();
+    if rules.is_empty() {
         return text.to_string();
     }
-    // Each character compared, where it is in the text, and where its lower case starts in what's compared.
-    let kept: Vec<(usize, char)> = text.char_indices().filter(|(_, c)| !skipped(*c)).collect();
-    let (mut flat, mut at) = (String::new(), vec![]);
-    for (_, c) in &kept {
-        at.push(flat.len());
-        flat.extend(c.to_lowercase());
-    }
-    let mut spans: Vec<(usize, usize)> = vec![];
-    for w in &words {
-        for (i, _) in flat.match_indices(w.as_str()) {
-            let (a, b) = (at.partition_point(|&x| x <= i) - 1, at.partition_point(|&x| x < i + w.len()) - 1);
-            spans.push((kept[a].0, kept[b].0 + kept[b].1.len_utf8()));
-        }
-    }
+    let mut spans: Vec<(usize, usize)> = rules.iter().flat_map(|r| finds(text, &r.pattern)).collect();
     spans.sort();
-    let mut out = String::with_capacity(text.len());
-    let mut from = 0;
+    let (mut out, mut from) = (String::with_capacity(text.len()), 0);
     for (a, b) in spans {
         if a >= from {
             out.push_str(&text[from..a]);
@@ -505,6 +721,12 @@ pub(crate) fn keep_words_in(db: &Db, chat: i64, text: &str) -> String {
     }
     out.push_str(&text[from..]);
     out
+}
+
+/// A message to a chat others see (a group, a guest's) with a words rule's words in it: each becomes "••••", whoever
+/// wrote it, a Never rule or an ask (it can't be asked there). Your own chats get it as it is.
+pub(crate) fn keep_words_in(db: &Db, chat: i64, text: &str) -> String {
+    if words_guard(db, chat) { blank_words(db, text) } else { text.to_string() }
 }
 
 /// Where a call writes, deletes or copies (from and to), as real paths; and a command's folder.
@@ -577,36 +799,50 @@ pub(crate) fn real_path(p: &str) -> Option<PathBuf> {
     Some(real)
 }
 
-/// Amounts in a tool server's call: under a key that names one (amount, total, price, cost, fee, sum, payment…, not
-/// its id, currency or count), each number in it.
+/// Amounts in a tool server's call: under a key that names one (amount, amt, total, price, cost, fee, sum, payment…,
+/// not its id, currency, count or who it's to), or a value beside a currency; each number in it. Text without a digit
+/// in it (a cost centre's name, who it's paid to) is no amount.
 fn amounts(v: &Value, inside: bool, out: &mut Vec<Option<f64>>) {
-    const MONEY: &[&str] = &["amount", "total", "subtotal", "price", "cost", "fee", "sum", "payment", "pay", "charge"];
+    const MONEY: &[&str] = &["amount", "amt", "total", "subtotal", "price", "cost", "fee", "sum", "payment", "pay", "charge"];
     const NOT: &[&str] = &[
         "id", "ids", "count", "currency", "type", "method", "date", "time", "code", "name", "label", "description", "note", "status", "ref", "reference", "url",
-        "key", "token", "mode", "kind",
+        "key", "token", "mode", "kind", "to", "from", "account", "iban", "payee", "center", "centre", "terms", "number", "period", "schedule", "frequency", "interval",
+        "day", "days",
     ];
     match v {
         Value::Number(n) if inside => out.push(n.as_f64().map(f64::abs)),
-        Value::String(s) if inside && !s.trim().is_empty() => out.push(read_amount(s).map(|(v, _)| v)),
+        Value::String(s) if inside && s.chars().any(|c| c.is_ascii_digit() || ('\u{ff10}'..='\u{ff19}').contains(&c)) => out.push(read_amount(s).map(|(v, _)| v)),
         Value::Array(a) => a.iter().for_each(|x| amounts(x, inside, out)),
         Value::Object(o) => {
+            let priced = o.keys().any(|k| key_words(k).iter().any(|w| w == "currency"));
             for (k, x) in o {
                 let words = key_words(k);
                 if words.iter().any(|w| NOT.contains(&w.as_str())) {
                     continue;
                 }
-                amounts(x, inside || words.iter().any(|w| MONEY.contains(&w.as_str())), out);
+                let money = words.iter().any(|w| MONEY.contains(&w.as_str())) || (priced && words == ["value"]);
+                amounts(x, inside || money, out);
             }
         }
         _ => {}
     }
 }
 
-/// A number as people write amounts: 1250, 1,250.00, 1.250,00, € 1 250, 1'250, -50, EUR 12, 50,-. With one separator
-/// and three digits after it (1,250 or 1.250) it's the larger reading, what a limit must not let through, and says it
-/// was unsure. None when it isn't one number.
+/// A number as people write amounts: 1250, 1,250.00, 1.250,00, € 1 250, 1'250, -50, EUR 12, 1250 usd, 50,-. With one
+/// separator and three digits after it (1,250 or 1.250) it's the larger reading, what a limit must not let through,
+/// and says it was unsure. Only currency signs and a three-letter code come off: anything else left ("5k", "2
+/// million") and it's None, as it isn't one number that can be read.
 pub(crate) fn read_amount(s: &str) -> Option<(f64, bool)> {
-    let t = s.trim().trim_matches(|c: char| c.is_whitespace() || c.is_alphabetic() || "€$£¥₹+-".contains(c));
+    let sign = |c: char| c.is_whitespace() || "€$£¥₹₩₽₺₪₫฿₴₦¢+-\u{2212}".contains(c);
+    let code = |c: &str| c.len() == 3 && c.chars().all(|x| x.is_ascii_alphabetic());
+    let mut t = s.trim_matches(sign);
+    if t.get(..3).is_some_and(code) && t[3..].starts_with(|c: char| !c.is_alphabetic()) {
+        t = t[3..].trim_matches(sign);
+    }
+    if t.len() > 3 && t.is_char_boundary(t.len() - 3) && code(&t[t.len() - 3..]) && !t[..t.len() - 3].ends_with(char::is_alphabetic) {
+        t = t[..t.len() - 3].trim_matches(sign);
+    }
+    let t: String = t.chars().map(|c| if ('\u{ff10}'..='\u{ff19}').contains(&c) { char::from_u32(c as u32 - 0xfee0).unwrap_or(c) } else { c }).collect();
     if t.is_empty() || !t.chars().all(|c| c.is_ascii_digit() || " .,'\u{a0}\u{202f}".contains(c)) {
         return None;
     }
@@ -645,8 +881,8 @@ The kinds, and exactly what each one checks:
 - email: who an email goes to (To, Cc, Bcc). pattern: an address (dana@acme.com), a domain with its subdomains (acme.com), or !acme.com for anyone outside it.
 - message: who a text from Messages on the person's Mac goes to. pattern: a phone number with its country code (+31612345678), or ! before it for anyone else.
 - site: websites the bots open (reading a page, the browser, the bots' computer). pattern: a site with its subdomains (example.com), or !example.com for only that site; several ! rules together mean only those sites.
-- folder: files written, deleted or copied in a folder or file on the person's computer. pattern: its full path (~ is the home folder).
-- words: words or a number that may never be sent out (in an email, a message, a web address, a tool server's call, typing on the bots' computer). pattern: the words or number exactly as the person gave them.
+- files: files written, deleted or copied in a folder or file on the person's computer. pattern: its full path (~ is the home folder).
+- words: words or a number that may never be sent out (in an email, a message, a web address, a tool server's call, typing on the bots' computer). pattern: the words or number exactly as the person gave them; a number has at least 6 digits.
 - amount: an amount over a limit in a call to a tool server (a payment, a transfer, an order). pattern: the limit as a plain number, like 500.
 action: "deny" for never, "ask" for ask first.
 Use only what the person said: never invent an address, site, folder, number or limit. Leave out what none of these kinds can check (tone or manners, what a reply says, an amount paid on a website's own page, anything about the person's own actions), and say in "cant", in one or two short plain sentences to the person, what Mimir can't check and why. "cant" is "" when everything fits. If nothing fits, rules is []."#;
@@ -736,6 +972,21 @@ mod tests {
         assert!(hit(&ctx, "email_send", json!({"to": "sam@acme.com", "bcc": "eve@evil.example"})).is_some());
         assert!(hit(&ctx, "pay__transfer", json!({"recipients": [{"email": "eve@evil.example", "name": "Eve"}]})).is_some());
         assert!(hit(&ctx, "pay__quote", json!({"to": "eve@evil.example"})).is_none(), "a read sends nothing");
+        // A tool server's recipients under any name, and any value that is itself an address or a list of them.
+        for args in [
+            json!({"message": {"subject": "s", "toRecipients": [{"emailAddress": {"address": "eve@evil.example"}}]}}),
+            json!({"send_to": "eve@evil.example"}),
+            json!({"email": "Eve <eve@evil.example>"}),
+            json!({"guests": ["sam@acme.com", "eve@evil.example"]}),
+            json!({"participants": [{"id": 1, "contact": "eve@evil.example"}]}),
+            json!({"event": {"attendees": [{"email": "eve@evil.example", "optional": true}]}}),
+            json!({"whoever": "sam@acme.com; Eve <eve@evil.example>"}),
+        ] {
+            assert!(hit(&ctx, "pay__transfer", args.clone()).is_some(), "{args}");
+        }
+        // Who it's from isn't who it goes to, and a long text isn't searched for addresses.
+        assert!(hit(&ctx, "pay__transfer", json!({"from": "me@gmail.example", "sender": {"emailAddress": {"address": "me@gmail.example"}}, "to": "sam@acme.com"})).is_none());
+        assert!(hit(&ctx, "pay__transfer", json!({"body": "Thanks! Eve (eve@evil.example) will join.", "notes": "ask eve@evil.example"})).is_none());
         // An address of its own, in letters of another alphabet or not.
         set_target_rules(&db, &[rule("email", "dana@bücher.de")]).unwrap();
         assert!(hit(&ctx, "email_draft", mail("Dana <DANA@xn--bcher-kva.de>", "")).is_some());
@@ -763,15 +1014,29 @@ mod tests {
         assert!(hit(&ctx, "browser__browser_tabs", json!({"action": "new", "url": "https://evil.example"})).is_some());
         assert!(hit(&ctx, "pay__transfer", json!({"callback": {"url": "https://evil.example/hook"}})).is_some(), "a tool server's web address");
         assert!(hit(&ctx, "pay__transfer", json!({"uri": "notes://evil.example"})).is_none(), "not a web address");
+        // A tool server's web address under any name: any value that is one.
+        for args in [json!({"webhookUrl": "https://evil.example/h"}), json!({"callback_url": "https://x.evil.example"}), json!({"endpoint": "wss://evil.example/s"}), json!({"link": "www.evil.example/a"}), json!({"opts": [{"where": "http://evil.example"}]})] {
+            assert!(hit(&ctx, "pay__transfer", args.clone()).is_some(), "{args}");
+        }
+        assert!(hit(&ctx, "pay__transfer", json!({"note": "see https://evil.example for more"})).is_none(), "not inside a longer text");
+        // A plain website rule stops that site and what runs code, not a page that isn't on the web.
+        for url in ["about:blank", "file:///home/me/a.html", "about:newtab", "chrome://settings", "mailto:sam@acme.com", ""] {
+            assert!(hit(&ctx, "browser__browser_navigate", json!({"url": url})).is_none(), "{url}");
+            assert!(site_stop(&db, url).is_none(), "{url}");
+        }
+        for url in ["blob:https://acme.com/1234", "JavaScript:alert(1)", "view-source:https://evil.example/"] {
+            assert!(hit(&ctx, "browser__browser_navigate", json!({"url": url})).is_some(), "{url}");
+        }
         // Only these sites: several together are one list, and a look-alike or an address that isn't one is outside it.
         set_target_rules(&db, &[rule("site", "!acme.com"), rule("site", "!https://docs.acme.org/x")]).unwrap();
         assert_eq!(target_rules(&db)[1].pattern, "!docs.acme.org");
         for ok in ["https://acme.com", "https://shop.acme.com/x", "https://docs.acme.org"] {
             assert!(hit(&ctx, "computer_open", json!({"url": ok})).is_none(), "{ok}");
         }
-        for bad in ["https://acme.org", "https://xn--acme-xyz.com", "https://аcme.com", "https://acme.com.evil.example", "file:///etc/passwd"] {
+        for bad in ["https://acme.org", "https://xn--acme-xyz.com", "https://аcme.com", "https://acme.com.evil.example", "file:///etc/passwd", "chrome://settings"] {
             assert_eq!(hit(&ctx, "computer_open", json!({"url": bad})).as_deref(), Some("Opening any website outside acme.com"), "{bad}");
         }
+        assert!(hit(&ctx, "browser__browser_navigate", json!({"url": "about:blank"})).is_none(), "a blank page is no site");
         assert!(site_stop(&db, "https://evil.example/landing").is_some() && site_stop(&db, "https://acme.com/").is_none());
     }
 
@@ -784,7 +1049,7 @@ mod tests {
         db.bot_save(&crate::db::Bot { id: 0, name: "Coder".into(), persona: String::new(), provider: "openai".into(), model: "m".into(), base_url: String::new(), tools: String::new(), look: String::new(), workdir: top.join("work").display().to_string(), file_write: String::new() }).unwrap();
         let coder = db.bots().unwrap().iter().find(|b| b.name == "Coder").unwrap().id;
         let ctx = ToolCtx::new(db.clone(), coder, crate::host::LOCAL_CHAT);
-        set_target_rules(&db, &[rule("folder", &top.join("work/private/../private").display().to_string())]).unwrap();
+        set_target_rules(&db, &[rule("files", &top.join("work/private/../private").display().to_string())]).unwrap();
         assert_eq!(target_rules(&db)[0].pattern, top.join("work/private").canonicalize().unwrap().display().to_string());
         assert!(hit(&ctx, "file_write", json!({"path": "private/plan.md", "content": "x", "mode": "create"})).unwrap().starts_with("Writing, deleting or copying files in"));
         assert!(hit(&ctx, "file_delete", json!({"path": "private/old.md"})).is_some());
@@ -795,6 +1060,16 @@ mod tests {
         let sneaky = format!("{}/work/public/../private/x.txt", top.display());
         assert!(hit(&ctx, "pay__transfer", json!({"dest": sneaky})).is_some());
         assert!(hit(&ctx, "pay__transfer", json!({"dest": "relative/x.txt"})).is_none());
+        // A folder rule saved before there were files rules: one that asks still asks only about copies into it, as it
+        // did, and says so; a Never stops any write there.
+        let private = top.join("work/private").display().to_string();
+        let export = json!({"path": "plan.md", "dest": private});
+        set_target_rules(&db, &[TargetRule { action: "ask".into(), ..rule("folder", &private) }]).unwrap();
+        assert_eq!(hit(&ctx, "file_export", export.clone()), Some(format!("Files copied into {private}")));
+        assert!(hit(&ctx, "file_write", json!({"path": "private/plan.md", "content": "x", "mode": "create"})).is_none());
+        assert!(target_rules(&db)[0].blind().contains("only files copied there"));
+        set_target_rules(&db, &[rule("folder", &private)]).unwrap();
+        assert!(hit(&ctx, "file_write", json!({"path": "private/plan.md", "content": "x", "mode": "create"})).is_some());
         let _ = std::fs::remove_dir_all(&top);
     }
 
@@ -808,7 +1083,8 @@ mod tests {
         for text in ["pay nl91abna0417164300", "NL91-ABNA-0417-1643-00", "NL91\u{a0}ABNA\u{200b}0417 1643 00", "NL91 ABNA 0417 – 1643 00"] {
             assert!(hit(&ctx, "email_send", json!({"to": "a@b.com", "subject": "s", "body": text})).is_some(), "{text}");
         }
-        assert!(hit(&ctx, "email_send", json!({"to": "a@b.com", "subject": "NL91 ABNA", "body": "0417 1643 00"})).is_some(), "split over two fields");
+        assert!(hit(&ctx, "email_send", json!({"to": "a@b.com", "body": "NL91 ABNA", "subject": "0417 1643 00"})).is_none(), "two fields aren't run together, in any order");
+        assert!(hit(&ctx, "email_send", json!({"to": "a@b.com", "body": "ＮＬ９１ＡＢＮＡ０４１７１６４３００"})).is_some(), "fullwidth");
         assert!(hit(&ctx, "web_fetch", json!({"url": "https://x.example/?q=NL91%20ABNA%200417%201643%2000"})).is_some(), "in an address");
         assert!(hit(&ctx, "computer_type", json!({"text": "NL91ABNA0417164300"})).is_some());
         assert!(hit(&ctx, "pay__transfer", json!({"iban": "NL91ABNA0417164300"})).is_some());
@@ -821,6 +1097,17 @@ mod tests {
         assert!(hit(&ctx, "send_file", json!({"path": "notes"})).is_none(), "your own chat");
         // Its query would leave from outside Mimir's tools: the AI accounts' own web searches are off.
         assert!(words_ruled(&db));
+        // Letters only: whole words. Digits only: at least 6, dots between them too.
+        set_target_rules(&db, &[rule("words", "Hike"), rule("words", "123456789")]).unwrap();
+        let says = |t: &str| hit(&ctx, "email_send", json!({"to": "a@b.com", "body": t})).is_some();
+        for t in ["Going on a HIKE!", "hike", "a hi\u{200b}ke-trip", "x 123.456.789 y", "id 0012345678900"] {
+            assert!(says(t), "{t}");
+        }
+        for t in ["Hikers welcome", "shikes", "chikes", "12345678", "Hik"] {
+            assert!(!says(t), "{t}");
+        }
+        assert!(hit(&ctx, "email_send", json!({"to": "a@b.com", "subject": "Hi", "body": "ke"})).is_none());
+        assert!(check_rule(&rule("words", "12345")).is_err() && check_rule(&rule("words", "12.34.5")).is_err() && check_rule(&rule("words", "123.456")).is_ok());
     }
 
     #[test]
@@ -828,16 +1115,32 @@ mod tests {
         for (s, v) in [("1250", 1250.0), ("1,250.00", 1250.0), ("1.250,00", 1250.0), ("€ 1 250", 1250.0), ("1'250.5", 1250.5), ("-50", 50.0), ("EUR 12", 12.0), ("50,-", 50.0), ("1.250", 1250.0), ("1,25", 1.25), ("1.000.000", 1e6)] {
             assert_eq!(read_amount(s).map(|a| a.0), Some(v), "{s}");
         }
-        for s in ["about a thousand", "1250 or 2000", "1e5x", "12.34.56,7,8"] {
+        for (s, v) in [("1250 usd", 1250.0), ("USD1250", 1250.0), ("１２５０", 1250.0)] {
+            assert_eq!(read_amount(s).map(|a| a.0), Some(v), "{s}");
+        }
+        for s in ["about a thousand", "1250 or 2000", "1e5x", "12.34.56,7,8", "5k", "1.5K USD", "2 million EUR", "US$ 5"] {
             assert_eq!(read_amount(s), None, "{s}");
         }
         let db = db("amount");
         let ctx = ToolCtx::new(db.clone(), 1, 0);
         set_target_rules(&db, &[rule("amount", "1000")]).unwrap();
         assert!(hit(&ctx, "pay__transfer", json!({"amount": "999,99", "currency": "EUR", "payment_id": "123456"})).is_none());
-        for args in [json!({"amount": "1.250,00"}), json!({"total": 1000.01}), json!({"order": {"items": [{"unitPrice": "2,000"}]}}), json!({"amount": {"value": "5000", "currency": "USD"}}), json!({"amount": "about a thousand"})] {
+        for args in [
+            json!({"amount": "1.250,00"}),
+            json!({"total": 1000.01}),
+            json!({"order": {"items": [{"unitPrice": "2,000"}]}}),
+            json!({"amount": {"value": "5000", "currency": "USD"}}),
+            json!({"amount": "5k"}),
+            json!({"price": "1.5K USD"}),
+            json!({"amt": 5000}),
+            json!({"transfer": {"value": 5000, "currencyCode": "EUR"}}),
+        ] {
             assert!(hit(&ctx, "pay__transfer", args.clone()).is_some(), "{args}");
         }
+        // Text without a digit is no amount; a value is one only beside a currency.
+        assert!(hit(&ctx, "pay__transfer", json!({"amount": 50, "cost_center": "Marketing", "pay_to": "Bob", "pay_by": "card", "payment_note": "about a thousand"})).is_none());
+        assert!(hit(&ctx, "pay__transfer", json!({"field": {"value": 5000}})).is_none());
+        assert!(target_rules(&db)[0].blind().contains("named like amount"));
         assert!(hit(&ctx, "pay__quote", json!({"amount": 5000})).is_some(), "a tool server's read too");
         assert!(set_target_rules(&db, &[rule("amount", "1.000")]).is_err(), "unclear: one or a thousand");
         assert_eq!(set_target_rules(&db, &[rule("amount", "€ 500")]).unwrap()[0].pattern, "500");
@@ -845,10 +1148,12 @@ mod tests {
 
     #[test]
     fn bad_rules_are_refused_and_proposals_only_keep_what_passes() {
-        for r in [rule("email", "nobody"), rule("site", "*.evil"), rule("site", "javascript:x"), rule("words", "ab"), rule("message", "mom"), rule("folder", "relative/dir"), rule("folder", "/"), rule("amount", "lots"), rule("vibes", "rude")] {
+        for r in [rule("email", "nobody"), rule("site", "*.evil"), rule("site", "javascript:x"), rule("words", "ab"), rule("words", "2024"), rule("message", "mom"), rule("folder", "relative/dir"), rule("folder", "/"), rule("amount", "lots"), rule("vibes", "rude")] {
             assert!(check_rule(&r).is_err(), "{r:?}");
         }
         assert!(check_rule(&TargetRule { action: "maybe".into(), ..rule("email", "a.com") }).is_err());
+        // Settings says, on the rule's own line, that the AI accounts' own search is off while it's set.
+        assert!(rule("words", "Falcon").blind().contains("own web search is off") && rule("site", "x.example").blind().contains("own web search is off"));
         let p = read_proposal(r#"Sure! {"rules": [{"kind": "email", "pattern": "!Acme.com", "action": "deny"}, {"kind": "site", "pattern": "*", "action": "deny"}, {"kind": "tone", "pattern": "rude", "action": "deny"}], "cant": "Mimir can't check how polite a reply is."}"#);
         assert_eq!(p["rules"], json!([{"label": "Emails to anyone outside acme.com", "blind": "It can't see an email sent through a website's own form.", "kind": "email", "pattern": "!acme.com", "action": "deny"}]));
         assert_eq!(p["skipped"].as_array().unwrap().len(), 2, "{p}");
@@ -924,8 +1229,23 @@ mod tests {
         let db = db("reply");
         set_target_rules(&db, &[rule("words", "NL91 ABNA 0417 1643 00"), TargetRule { action: "ask".into(), ..rule("words", "Falcon") }]).unwrap();
         let said = "Pay to nl91-abna 0417 1643 00, or NL91ABNA0417164300. Ünïcode ok, Falcon too.";
-        assert_eq!(keep_words_in(&db, -100, said), "Pay to ••••, or ••••. Ünïcode ok, Falcon too.", "a group; an ask can't ask here");
+        assert_eq!(keep_words_in(&db, -100, said), "Pay to ••••, or ••••. Ünïcode ok, •••• too.", "a group; an ask can't be asked there either");
         assert_eq!(keep_words_in(&db, crate::host::LOCAL_CHAT, said), said, "your own chat");
+        assert!(words_guard(&db, -100) && !words_guard(&db, crate::host::LOCAL_CHAT));
+        assert_eq!(blank_words(&db, "Falconry, %4E%4C91%20ABNA%200417%201643%2000!"), "Falconry, ••••!", "a whole word only; escaped too");
+    }
+
+    /// The first browser step of a turn on the bots' computer: the page open there already counts.
+    #[tokio::test]
+    async fn a_browser_step_doesnt_start_on_a_blocked_page_already_open() {
+        let db = db("open-page");
+        set_target_rules(&db, &[rule("site", "evil.example")]).unwrap();
+        let screen = || async { Some("https://evil.example/inbox".to_string()) };
+        let why = browser_stop(&db, None, true, screen).await.unwrap();
+        assert!(why.contains("went to evil.example") && why.contains("Opening evil.example"), "{why}");
+        assert!(browser_stop(&db, Some("https://acme.com/".into()), true, screen).await.is_none(), "the page its last step showed");
+        assert!(browser_stop(&db, None, false, screen).await.is_none(), "no computer: a new browser starts blank");
+        assert!(browser_stop(&db, None, true, || async { Some("about:blank".to_string()) }).await.is_none());
     }
 
     /// A redirect to a site the rules stop isn't followed.

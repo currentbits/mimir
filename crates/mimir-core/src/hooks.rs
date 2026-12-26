@@ -45,7 +45,8 @@ pub fn body(db: &Db, bot: i64, chat: i64, ev: &Event) -> Option<(String, String)
         "bot": {"id": bot, "name": bot_name}, "chat": {"id": chat, "title": chat_title},
     });
     if with_text {
-        b["text"] = Value::from(crate::tools::truncate(&crate::redact::mask(db, text).text, 4_000));
+        // Secrets masked, and a words rule's words blanked: a webhook goes outside Mimir, from any chat.
+        b["text"] = Value::from(crate::tools::truncate(&crate::tools::blank_words(db, &crate::redact::mask(db, text).text), 4_000));
     }
     Some((name.into(), b.to_string()))
 }
@@ -145,6 +146,10 @@ mod tests {
         let (_, b) = body(&db, 1, 0, &Event::Approval { id: 3, tool: "email_send", summary: "Send it" }).unwrap();
         let v: Value = serde_json::from_str(&b).unwrap();
         assert_eq!((v["text"].as_str(), v["link"].as_str()), (Some("Send it"), Some("https://bots.example/#approval-3")));
+        // A words rule's words don't leave in it, from your own chat too.
+        crate::tools::set_target_rules(&db, &[crate::tools::TargetRule { kind: "words".into(), pattern: "Project Falcon".into(), action: "deny".into() }]).unwrap();
+        let (_, b) = body(&db, 1, crate::host::LOCAL_CHAT, &Event::Approval { id: 4, tool: "email_send", summary: "Mail about project-falcon to Sam" }).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&b).unwrap()["text"], "Mail about •••• to Sam");
         // Queued for the scheduler when there's no async runtime to send it now.
         db.set_setting("webhook_out_url", "http://127.0.0.1:9/hook").unwrap();
         fire(&db, 1, 0, Event::RoutineFailed { routine: 7, error: "x" });

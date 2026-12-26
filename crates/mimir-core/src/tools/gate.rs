@@ -1607,8 +1607,8 @@ pub fn preview(db: &Db, bot: i64, tool: &str, destination: Option<&str>, outside
         if email && destination.is_none() && target_rules(db).iter().any(|r| r.kind == "email") {
             why.push("Enter the recipients to check your email rules.".into());
         }
-        if matches!(tool, "file_export" | "file_write" | "file_delete" | "shell_run") && target_rules(db).iter().any(|r| r.kind == "folder") {
-            why.push("Your folder rules can still ask or block depending on which files it changes.".into());
+        if matches!(tool, "file_export" | "file_write" | "file_delete" | "shell_run") && target_rules(db).iter().any(|r| matches!(r.kind.as_str(), "files" | "folder")) {
+            why.push("Your rules about files can still ask or block depending on which files it changes.".into());
         }
         // The same call after outside content, from the same evaluator.
         if decision == "allow" && !outside {

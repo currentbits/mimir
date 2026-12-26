@@ -467,11 +467,11 @@ fn grok_cmd(home: &std::path::Path) -> tokio::process::Command {
 /// grok drops the whole list for one it doesn't (x_search included, as of 1.0.52) and offers every tool.
 const GROK_TOOLS: [&str; 3] = ["web_search", "search_tool", "use_tool"];
 
-/// The tools grok gets: without its web search when a rule about words that may never be sent out is set (its query
-/// leaves from outside Mimir's tools, where that can't be checked).
+/// The tools grok gets: without its web search when a rule about words that may never be sent out or about websites
+/// is set (its query leaves, and it opens pages, from outside Mimir's tools, where that can't be checked).
 fn grok_tools(db: &crate::db::Db) -> Vec<&'static str> {
-    let words = crate::tools::words_ruled(db);
-    GROK_TOOLS.into_iter().filter(|t| !(words && *t == "web_search")).collect()
+    let search = crate::tools::page_search_ok(db);
+    GROK_TOOLS.into_iter().filter(|t| search || *t != "web_search").collect()
 }
 
 /// The grok config: our MCP server, and grok's own extras pinned off, since every bot and incognito share this home:
@@ -1631,6 +1631,10 @@ mod tests {
         assert!(super::grok_tools(&db).contains(&"web_search"));
         crate::tools::set_target_rules(&db, &[crate::tools::TargetRule { kind: "words".into(), pattern: "Project Falcon".into(), action: "deny".into() }]).unwrap();
         assert_eq!(super::grok_tools(&db), ["search_tool", "use_tool"]);
+        // A website rule too: the pages it opens can't be checked (ChatGPT's search goes by the same check).
+        crate::tools::set_target_rules(&db, &[crate::tools::TargetRule { kind: "site".into(), pattern: "evil.example".into(), action: "deny".into() }]).unwrap();
+        assert_eq!(super::grok_tools(&db), ["search_tool", "use_tool"]);
+        assert!(!crate::tools::page_search_ok(&db) && !crate::tools::words_ruled(&db));
     }
 
     #[test]

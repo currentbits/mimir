@@ -1360,7 +1360,7 @@ pub async fn call(ctx: &ToolCtx, full: &str, args: &Value) -> Result<String> {
     // another address is how to leave it), nor the one a link or a redirect took it to.
     let stop = |url: &Option<String>| url.as_deref().and_then(|u| crate::tools::site_stop(&ctx.db, u).map(|r| crate::tools::left_page(&r, u)));
     let was = ctx.page_url.lock().unwrap().clone();
-    if server == BROWSER && tool != "browser_navigate" && let Some(why) = stop(&was) {
+    if server == BROWSER && tool != "browser_navigate" && let Some(why) = crate::tools::browser_stop(&ctx.db, was, crate::computer::usable(&ctx.db), crate::computer::screen_url).await {
         let _ = client.request("tools/call", json!({"name": "browser_navigate", "arguments": {"url": "about:blank"}})).await;
         *ctx.page_url.lock().unwrap() = None;
         bail!("{why}");

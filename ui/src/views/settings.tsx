@@ -1412,13 +1412,14 @@ export const TOOL_LABEL: Record<string, string> = {
 /** "browser__browser_click" → "Click" (grouped under Browser) */
 export const toolLabel = (t: string) => TOOL_LABEL[t] ?? (t.includes('__') ? t.split('__')[1].replace(/^browser_/, '').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()) : t)
 
-type TargetRule = { kind: 'email' | 'message' | 'site' | 'folder' | 'words' | 'amount'; pattern: string; action: 'ask' | 'deny'; label?: string; blind?: string }
+// 'folder': a rule saved before 'files' rules (an ask there still covers only files copied into it, and says so).
+type TargetRule = { kind: 'email' | 'message' | 'site' | 'files' | 'folder' | 'words' | 'amount'; pattern: string; action: 'ask' | 'deny'; label?: string; blind?: string }
 type Proposal = { rules: TargetRule[]; skipped: string[]; cant: string | null }
 
 const RULE_KINDS: { id: TargetRule['kind']; label: string; hint: string }[] = [
   { id: 'email', label: 'Emails to', hint: '!acme.com' },
   { id: 'site', label: 'Opening', hint: 'example.com' },
-  { id: 'folder', label: 'Files in', hint: '~/Documents/taxes' },
+  { id: 'files', label: 'Files in', hint: '~/Documents/taxes' },
   { id: 'words', label: 'Sending the words', hint: 'NL91 ABNA 0417 1643 00' },
   { id: 'amount', label: 'Amounts over', hint: '500' },
   { id: 'message', label: 'Messages to', hint: '+31 6 1234 5678' },
