@@ -98,6 +98,7 @@ pub mod usage_stats;
 pub mod vault;
 pub mod watch;
 pub mod caldav;
+pub mod chart;
 pub mod comment;
 pub mod calendar;
 pub mod calendar_cloud;
@@ -1392,7 +1393,7 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
         && re_asks(&asked.content, t)
     {
         // Weaker than a correction: no blame, no case; the tidy-up weighs it next to the rest.
-        let said = format!("They asked: {} → You said: {} → They asked again: {t}", tools::truncate(&asked.content, 160), tools::truncate(&last.content, 200));
+        let said = format!("They asked: {} → You said: {} → They asked again: {t}", tools::truncate(&asked.content, 160), tools::truncate(&chart::for_bot(&last.content), 200));
         ctx.db.signal_add(ctx.bot_id, ctx.chat_id, "re-asked", &said)?;
     }
     if let (Some(t), Some(run)) = (own, ctx.run_id) {
@@ -1754,6 +1755,10 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
         } else {
             reply.text = format!("{body}\n\n_This matched \"{rule}\", but {} already came through today._", db::URGENT_PER_DAY);
         }
+    }
+    // Charts it drew go under its words, before the receipts: the app draws them, a chat app gets pictures (chart.rs).
+    if let Some(run) = ctx.run_id {
+        reply.text.push_str(&chart::blocks(&ctx.db, run));
     }
     // What the reply says, against what the run did: receipts, sources and notes under it (the asking bot checks a
     // handed-over task's reply as its own; a rehearsal did nothing by design).

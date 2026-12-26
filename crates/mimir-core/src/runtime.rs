@@ -125,19 +125,29 @@ impl Chan {
         }
     }
 
+    /// One file to the chat: a photo where it's a picture, else a document.
+    async fn upload(&self, ext: &str, name: &str, bytes: Vec<u8>) -> Result<()> {
+        match self {
+            Chan::Telegram(c) => c.upload(ext, name, bytes).await,
+            Chan::Slack(c) => c.upload(ext, name, bytes).await,
+            Chan::Discord(c) => c.upload(ext, name, bytes).await,
+            Chan::Signal(c) => c.upload(ext, name, bytes).await,
+            Chan::WhatsApp(c) => c.upload(ext, name, bytes).await,
+            Chan::IMessage(c) => c.upload(ext, name, bytes).await,
+        }
+    }
+
+    /// Whether it can be sent a picture (iMessage can't yet: a chart there is its one line of text).
+    fn pictures(&self) -> bool {
+        !matches!(self, Chan::IMessage(_))
+    }
+
     /// The files a reply named (`[[file:…]]` lines), uploaded after its text; one that fails is said in the chat.
     async fn attach(&self, ext: &str, db: &Db, chat: i64, files: &[String]) {
         for f in files {
             let Some((path, name)) = crate::files::sent_path(&db.dir(), chat, f) else { continue };
             let r = match std::fs::read(&path) {
-                Ok(bytes) => match self {
-                    Chan::Telegram(c) => c.upload(ext, &name, bytes).await,
-                    Chan::Slack(c) => c.upload(ext, &name, bytes).await,
-                    Chan::Discord(c) => c.upload(ext, &name, bytes).await,
-                    Chan::Signal(c) => c.upload(ext, &name, bytes).await,
-                    Chan::WhatsApp(c) => c.upload(ext, &name, bytes).await,
-                    Chan::IMessage(c) => c.upload(ext, &name, bytes).await,
-                },
+                Ok(bytes) => self.upload(ext, &name, bytes).await,
                 Err(e) => Err(e.into()),
             };
             if let Err(e) = r {
@@ -1285,7 +1295,7 @@ impl Core {
                 let from = branch_point(&self.db, self.bot, conv, text);
                 // Telegram with topics on: the branch is a new topic, and this one carries on. Elsewhere it's this
                 // conversation, afresh. ponytail: Slack and Discord threads aren't conversations of their own yet.
-                let name = from.as_ref().map_or_else(|| tr("Branch").to_string(), |(_, said)| format!("↳ {}", crate::tools::truncate(said.lines().next().unwrap_or(""), 60)));
+                let name = from.as_ref().map_or_else(|| tr("Branch").to_string(), |(_, said)| format!("↳ {}", crate::tools::truncate(crate::chart::plain(said).lines().next().unwrap_or(""), 60)));
                 let topic = match chan {
                     Chan::Telegram(tg) if self.topics() && chat > 0 => tg.new_topic(&chat.to_string(), &name).await.inspect_err(|e| eprintln!("telegram topic: {e:#}")).ok(),
                     _ => None,
@@ -1757,7 +1767,7 @@ impl Core {
             let outside = self.db.recent_outside(self.bot, r.chat_id, 1).unwrap_or(true);
             // Without the "anything here you didn't need?" line a new routine's first results end with.
             let said = said.split("\n\n_Anything here you didn't need").next().unwrap_or(said);
-            TapFor::Routine { id: r.id, prompt: crate::tools::truncate(&r.prompt, 140), said: crate::tools::truncate(said.trim(), 240), outside }
+            TapFor::Routine { id: r.id, prompt: crate::tools::truncate(&r.prompt, 140), said: crate::tools::truncate(crate::chart::for_bot(said).trim(), 240), outside }
         };
         tap_rows(&self.db, self.bot, r.chat_id, what)
     }
@@ -1907,7 +1917,7 @@ impl Core {
                 let when = routines.iter().find(|r| Some(r.id) == *rid).map(|r| crate::tools::truncate(&r.prompt, 60)).unwrap_or_else(|| tr("A routine").into());
                 let (text, sent) = crate::files::split_sent(text);
                 files.extend(sent);
-                msg.push_str(&format!("\n**{when}**\n{}\n", crate::tools::truncate(text.trim(), 700)));
+                msg.push_str(&format!("\n**{when}**\n{}\n", crate::tools::truncate(crate::chart::words(&text).trim(), 700)));
             }
             if quiet > 0 {
                 let ran = if quiet == 1 { tr("1 quiet check ran; nothing needed you.").into() } else { trf("{n} quiet checks ran; nothing needed you.", &[("n", &quiet.to_string())]) };
@@ -2074,11 +2084,21 @@ impl Core {
     /// rather than sending the text twice), or marked to try again.
     async fn send_out(&self, chan: &Chan, o: &crate::db::Outgoing) {
         let rows: Vec<Row> = serde_json::from_str(&o.rows).unwrap_or_default();
+        // A chart goes as a picture after the text, a line of its numbers in its place (drawn again on a retry, so no
+        // file is kept for it).
+        let (text, charts) = crate::chart::for_chat(&o.text, chan.pictures());
         let mut sent = o.sent;
-        let how = match chan.post(&o.ext, o.draft.as_deref(), &o.text, &rows, &mut sent).await {
+        let how = match chan.post(&o.ext, o.draft.as_deref(), &text, &rows, &mut sent).await {
             Ok(()) => {
                 if let Err(e) = self.db.outbox_sent(o.id) {
                     eprintln!("outbox: {e:#}");
+                }
+                for (i, png) in charts.into_iter().enumerate() {
+                    let name = if i == 0 { "chart.png".to_string() } else { format!("chart-{}.png", i + 1) };
+                    // The numbers already went as text: a picture that doesn't go is only logged.
+                    if let Err(e) = chan.upload(&o.ext, &name, png).await {
+                        eprintln!("{} chart upload to {} failed: {e:#}", chan.kind(), o.ext);
+                    }
                 }
                 let files: Vec<String> = serde_json::from_str(&o.files).unwrap_or_default();
                 chan.attach(&o.ext, &self.db, o.chat_id, &files).await;

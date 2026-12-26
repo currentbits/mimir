@@ -581,6 +581,12 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             crate::files::delete(&ctx.db, ws(ctx)?, p)?;
             format!("deleted {p}")
         }
+        "chart" => {
+            let run = ctx.run_id.context("a chart goes with a reply; there's none to put it in")?;
+            let chart = crate::chart::Chart::from_args(args)?;
+            crate::chart::keep(&ctx.db, run, &chart)?;
+            format!("It goes under your reply ({}). Don't repeat its numbers as a table.", chart.summary())
+        }
         "send_file" => {
             let run = ctx.run_id.context("files go with a reply; there's none to send this with")?;
             let (name, bytes) = if args["screenshot"].as_bool() == Some(true) {
@@ -1127,7 +1133,7 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             if own {
                 return Ok(format!("{}{files}", own_chat_answer(&ctx.db, target, &reply)?));
             }
-            format!("{} replied (its answer is also kept in its own chat):\n{}{files}", target.name, truncate(&reply, 6000))
+            format!("{} replied (its answer is also kept in its own chat):\n{}{files}", target.name, truncate(&crate::chart::for_bot(&reply), 6000))
         }
         _ => bail!("unknown tool {name}"),
     })
@@ -1178,7 +1184,7 @@ pub(crate) fn own_chat_answer(db: &Db, target: &crate::db::Bot, reply: &str) -> 
     Ok(format!(
         "{} did it in its own chat, where its whole answer is kept: {link}\nTell the person in one line, with that link; don't repeat its answer. It starts:\n{}",
         target.name,
-        truncate(reply, 600)
+        truncate(&crate::chart::for_bot(reply), 600)
     ))
 }
 

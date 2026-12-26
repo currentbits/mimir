@@ -4,6 +4,7 @@ import { copyText, inDesktop, invoke, shortcut } from '../api'
 import { moodOf, type Mood } from '../face'
 import { ago, ahead, dayLabel, fullTime, IDLE, pigment, schedule, time } from '../format'
 import { Markdown, SentFile, splitSent } from '../markdown'
+import { chartPlain } from '../chart.core'
 import { speak, stopSpeaking, useCanSpeak, useSpeaking } from '../speak'
 import { PinnedCards } from './cards'
 import { ToolCard, type ToolCardData } from './toolcard'
@@ -265,7 +266,8 @@ const HANDED = /^\[Task from (.+?), another of the user's bots[^\]]*\]\s*([\s\S]
 
 function CopyButton({ text }: { text: string }) {
   const [done, setDone] = useState(false)
-  const copy = () => copyText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1400) }, e => tell(`Couldn't copy: ${e}`))
+  // A chart copies as its title over its numbers' table, not its chart line.
+  const copy = () => copyText(chartPlain(text)).then(() => { setDone(true); setTimeout(() => setDone(false), 1400) }, e => tell(`Couldn't copy: ${e}`))
   return (
     <button type="button" className={'msg-copy' + (done ? ' done' : '')} onClick={copy} aria-label={done ? 'Copied' : 'Copy reply'} title={done ? 'Copied' : 'Copy'}>
       <Icon name={done ? 'check' : 'copy'} size={13} />
@@ -810,7 +812,7 @@ export function ChatView({ chat, message, prefill, bots, onTurn, incognito = fal
     const close = (run: () => unknown) => () => { closeMenu(from); void run() }
     const done = saved[m.id]
     return [
-      ['copy', 'Copy', close(() => copyText(text).then(() => note('Copied.'), e => tell(`Couldn't copy: ${e}`)))],
+      ['copy', 'Copy', close(() => copyText(chartPlain(text)).then(() => note('Copied.'), e => tell(`Couldn't copy: ${e}`)))],
       ...(m.role === 'assistant' && canSpeak ? [[speaking === readId(m) ? 'stop' : 'speaker', speaking === readId(m) ? 'Stop reading aloud' : 'Read aloud', close(() => speak(readId(m), text))] as MenuItem] : []),
       ...(done ? [['check', 'Open task', close(() => openTask(done.id))] as MenuItem]
         : task ? [['plus', 'Save as task', close(() => saveDraft(task).then(t => { setSaved(s => ({ ...s, [m.id]: t })); note('Saved as a task.') }, e => tell(`Couldn't save it as a task: ${e}`)))] as MenuItem] : []),

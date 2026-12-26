@@ -588,12 +588,12 @@ async fn notifier(app: AppHandle) {
         for pair in msgs.windows(2) {
             let (ask, reply) = (&pair[0], &pair[1]);
             if reply.ts > since && reply.role == "assistant" && ask.content.starts_with("[Scheduled") {
-                notify(name(reply.bot_id), mimir_core::tools::truncate(&reply.content, 180));
+                notify(name(reply.bot_id), mimir_core::tools::truncate(&mimir_core::chart::words(&reply.content), 180));
             }
         }
         // The daily digest arrives on its own (no scheduled prompt before it).
         for m in msgs.iter().filter(|m| m.ts > since && m.role == "assistant" && m.content.starts_with("☀️")) {
-            notify(format!("{}: your digest", name(m.bot_id)), mimir_core::tools::truncate(&m.content.replace("**", ""), 180));
+            notify(format!("{}: your digest", name(m.bot_id)), mimir_core::tools::truncate(&mimir_core::chart::words(&m.content).replace("**", ""), 180));
         }
         since = msgs.last().map_or(since, |m| m.ts.max(since));
     }

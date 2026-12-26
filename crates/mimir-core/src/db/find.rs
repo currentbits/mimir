@@ -255,7 +255,7 @@ impl Db {
         let mut v: Vec<(f64, Hit)> = rows
             .into_iter()
             .filter_map(|(id, chat, bot, role, content, ts, bm25)| {
-                let said = if role == "user" { runs::plain_text(&content) } else { crate::files::split_sent(&content).0 };
+                let said = if role == "user" { runs::plain_text(&content) } else { crate::chart::plain(&crate::files::split_sent(&content).0) };
                 if !w.matches(&said) {
                     return None;
                 }

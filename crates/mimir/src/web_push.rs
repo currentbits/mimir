@@ -492,7 +492,7 @@ impl Push {
                     return Note { title: "Mimir".into(), body: "Something finished.".into(), tag, open, act: None };
                 }
                 let place = if run.routine { self.routine_place(run.routine_id, run.chat_id) } else { self.chat_place(run.chat_id) };
-                Note { title: self.named(run.bot_id, place), body: clip(db, &run.reply, 110), tag, open, act: None }
+                Note { title: self.named(run.bot_id, place), body: clip(db, &mimir_core::chart::words(&run.reply), 110), tag, open, act: None }
             }
             What::Approval(_) => unreachable!("approvals have their own note"),
         }

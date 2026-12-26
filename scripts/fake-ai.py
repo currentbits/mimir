@@ -13,6 +13,7 @@ replies "DONE <tool>: <the tool's result>":
     FORGET <n> → memory_forget(n)    CHOOSE → ask_choice    FILE → file_write    LIST FILES → file_list    DELETE ROUTINE <n> → routine_delete(n)
     SEND FILE → send_file(notes/trip.md)    CARD → card_write(Shopping: oat milk, eggs)    FETCH → web_fetch(https://blocked.example/page)
     SHOW CARD → demo__show(Cape Town), the interactive card of scripts/fake-mcp-app.py
+    CHART → chart(Spending per month: groceries and eating out in €, with a gap)
 
 A comment on part of a file or card (the app's "Ask for a change") looks at the person's words under the quoted part:
 SHORTER changes just that part (file_write mode part, or card_write part), keeping its first line with " (shorter)";
@@ -58,6 +59,8 @@ SCRIPT = [
     ("CHOOSE", "ask_choice", lambda m: {"question": "Which day?", "options": ["Thursday", "Friday"]}),
     ("LIST FILES", "file_list", lambda m: {}),
     ("SEND FILE", "send_file", lambda m: {"path": "notes/trip.md"}),
+    ("CHART", "chart", lambda m: {"title": "Spending per month", "kind": "line", "unit": "€", "labels": ["Jan", "Feb", "Mar", "Apr", "May"],
+                                  "series": [{"name": "Groceries", "values": [320, 295.5, 340, None, 310]}, {"name": "Eating out", "values": [80, 120, 60, 95, 140]}]}),
     ("SHOW CARD", "demo__show", lambda m: {"city": "Cape Town"}),
     ("CARD", "card_write", lambda m: {"title": "Shopping", "body": "- [ ] oat milk\n- [ ] eggs"}),
     ("FILE", "file_write", lambda m: {"path": "notes/trip.md", "content": "- passport\n", "mode": "create"}),
