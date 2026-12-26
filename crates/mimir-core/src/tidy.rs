@@ -833,7 +833,7 @@ pub async fn run(db: &Db, provider: &Provider, bot: i64, chat: i64) -> Result<us
         .map(|m| {
             let outside = m.content.contains("<document name=") || (m.role == "assistant" && m.run_id.is_some_and(|r| db.run_tainted(r).unwrap_or(true)));
             saw_outside |= outside;
-            format!("{}{}: {}", m.role, if outside { " [outside content: not the person's words]" } else { "" }, truncate(&m.content, 500))
+            format!("{}{}: {}", m.role, if outside { " [outside content: not the person's words]" } else { "" }, truncate(&crate::chart::for_bot(&m.content), 500))
         })
         .collect();
     let failed: Vec<String> = db.failed_tool_calls(chat, since)?.into_iter().map(|c| format!("{} [{}]: {}", c.summary, c.decision, truncate(&c.result, 150))).collect();

@@ -88,6 +88,11 @@ const cardBoxes = (pg = p) => pg.evaluate(() => {
   await fresh.getByLabel('Filter rows').fill('')
   await fresh.locator('.cmp-chip').click()
   check('shortlist follows the item through filtering', await rows.count() === 1 && (await rows.first().innerText()).includes('Ultra'))
+  // Prices in one unit can be seen as a chart, every row of them; the table stays the default and comes back.
+  await fresh.getByRole('button', { name: 'Chart', exact: true }).click()
+  check('a table of prices can be seen as a chart', await fresh.locator('.chart .chart-bars path').count() === 6 && await fresh.locator('.chart-plot').isVisible())
+  await fresh.getByRole('button', { name: 'Table', exact: true }).click()
+  check('and back as the table', await fresh.locator('.cmp-scroll').isVisible())
   check('rehearsing leaves accounts and chats alone', !writes.length && await fresh.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await fresh.close()
 }
@@ -287,11 +292,129 @@ check('Search replies', await until(async () => (await main()).includes('SEARCH-
 await bot('Ada').click(); await p.waitForTimeout(800)
 check("Ada's thread is back, without Search's", (await main()).includes('OK: hello Ada') && !(await main()).includes('SEARCH-ANSWER: the title tag is fine (asked: check the title)'))
 
+// A chart tool's numbers: drawn in the reply, a point read with the keyboard, the numbers a tap away as a table.
+await say('draw a CHART of my spending')
+const chartMsg = p.locator('.msg-bot').filter({ hasText: 'Spending per month' }).last()
+check('a chart shows in the reply', await until(() => chartMsg.locator('.chart-plot svg').isVisible()))
+check('a line and a shape per series, named in a legend', await chartMsg.locator('.chart-stroke').count() === 2 && (await chartMsg.locator('.chart-legend').innerText()).includes('Eating out'))
+await chartMsg.locator('.chart-plot').focus()
+await p.keyboard.press('End')
+check('the keyboard reads a point aloud and on screen', await until(async () => (await chartMsg.locator('.chart-tip').innerText()).includes('May')
+  && (await chartMsg.locator('[role=status]').allTextContents()).join(' ').includes('Eating out €140')))
+await p.keyboard.press('Escape')
+await chartMsg.getByRole('button', { name: 'Table', exact: true }).click()
+check('its numbers are a table a tap away', await chartMsg.locator('.cmp-scroll tbody tr').count() === 5 && (await chartMsg.locator('.cmp-scroll tbody tr').first().innerText()).includes('€320'))
+await chartMsg.getByRole('button', { name: 'Chart', exact: true }).click()
+{
+  // On a 320 px phone: the chart fits its bubble, and Copy and CSV stay together beside the switch.
+  const pctx = await b.newContext({ viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true })
+  const ph = await pctx.newPage()
+  ph.on('pageerror', e => errs.push('phone chart: ' + e.message))
+  await ph.addInitScript(() => { localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1') })
+  await ph.goto(`${SERVER}/#bot-1`)
+  const m = ph.locator('.msg-bot').filter({ hasText: 'Spending per month' }).last()
+  await until(() => m.locator('.chart-plot svg').isVisible())
+  await m.scrollIntoViewIfNeeded()
+  const acts = await m.locator('.cmp-act').evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().top)))
+  check('on a 320 px phone the chart fits, Copy and CSV on one line', acts.length === 2 && acts[0] === acts[1]
+    && await m.locator('.cmp').evaluate(e => e.scrollWidth <= e.clientWidth + 1 && e.getBoundingClientRect().right <= innerWidth)
+    && await ph.evaluate(() => document.documentElement.scrollWidth <= innerWidth), JSON.stringify(acts))
+  await pctx.close()
+}
+{
+  // What a chart is drawn from, as pure functions (Node runs the TypeScript as it is).
+  const c = await import('../ui/src/chart.core.ts')
+  const table = (...rows) => c.fromTable(rows.map(r => r.split('|').map(x => x.trim())))
+  const vals = t => JSON.stringify(t?.series.map(s => s.values))
+  check('€1.250 beside €980,00 is 1250: the column says which mark is decimal', vals(table('Maand|Uitgaven', 'Jan|€1.250', 'Feb|€980,00', 'Mar|€1.100')) === '[[1250,980,1100]]'
+    && vals(table('Month|Spent', 'Jan|1.25', 'Feb|1.250', 'Mar|1.10')) === '[[1.25,1.25,1.1]]')
+  check('whole amounts beside them settle it too, and a comma after a dollar sign groups thousands', vals(table('Item|Price', 'A|$1,299', 'B|$980', 'C|$1,100')) === '[[1299,980,1100]]'
+    && vals(table('Item|Price', 'A|$1,299', 'B|$1,450', 'C|$1,100')) === '[[1299,1450,1100]]' && vals(table('Maand|Uitgaven', 'Jan|€1.250', 'Feb|€980', 'Mar|€45')) === '[[1250,980,45]]'
+    && table('Pack|Weight', 'A|2', 'B|1.250', 'C|3') === null)
+  check('and with nothing to settle it, no chart', table('Maand|Uitgaven', 'Jan|€1.250', 'Feb|€1.100', 'Mar|€1.300') === null)
+  const k = await import('../ui/src/comparison.core.ts')
+  check('sorting reads the column the same way', k.sortRows([['€1.250'], ['€980,00'], ['€1.100']], { col: 0, dir: 'asc' }, ['number'], [k.decimalOf(['€1.250', '€980,00', '€1.100'])]).join() === '1,2,0')
+  check('a last row of totals stays out of the chart', vals(table('Cat|Amount', 'Rent|$900', 'Food|$300', 'Fun|$100', '**Total**|$1300')) === '[[900,300,100]]'
+    && table('Cat|Amount', 'Rent|$900', 'Food|$300', 'Gemiddelde|$600') === null)
+  check('phone numbers, order IDs, years, postcodes and versions are no chart', [
+    ['Name|Phone number', 'a|06 1234 5678', 'b|06 2345 6789', 'c|06 3456 7890'], ['Name|Order ID', 'a|1001', 'b|1002', 'c|1003'],
+    ['Firm|Year founded', 'a|1990', 'b|2001', 'c|2010'], ['Huis|Postcode', 'a|1234', 'b|2345', 'c|3456'], ['App|Versie', 'a|1.2.3', 'b|1.3.0', 'c|2.0.1'],
+    ['Agent|Badge', 'a|007', 'b|012', 'c|003'], ['App|Build', 'a|1.2.3', 'b|1.3.0', 'c|2.0.1'],
+  ].every(rows => table(...rows) === null) && vals(table('Name|Cost per year', 'a|5', 'b|6', 'c|7')) === '[[5,6,7]]')
+  const uneven = table('Date|Price', '2026-01-01|5', '2026-01-02|6', '2026-03-01|7')
+  check('dates with gaps sit where they fall in time', uneven?.kind === 'line' && uneven.at?.length === 3
+    && JSON.stringify(c.timeline(['2026-01-01', '2026-01-02', '2026-01-31'])) === '[20454,20455,20484]' && c.timeline(['Mon', 'Tue']) === null)
+  const tiny = { kind: 'line', title: '', unit: '€', labels: ['a', 'b', 'c'], series: [{ name: 'x', values: [100.001, 100.002, 100.003] }] }
+  check('numbers close together keep the decimals that tell them apart', c.describe(tiny).includes('From €100.001 to €100.003')
+    && c.tick(1000000, 2.5, 1000010, 'km') === '1,000,000.0 km' && c.tick(25000, 5000, 25000, '$') === '$25K')
+  check('a chart copies as its title over its table', c.chartPlain('Here.\n\n[[chart:bar:€]] Spending\n| | x |') === 'Here.\n\n📊 Spending\n| | x |')
+}
+
 // "@Search …" from Ada's own chat: your message stays on screen while Search answers, then Search's chat opens
 await say('@Search SLOW about meta tags'); await p.waitForTimeout(700)
 check('your @mention message stays while the reply is written', (await main()).includes('SLOW about meta tags'))
 check("Search's own chat opens with the answer", await until(async () => (await main()).includes('SEARCH-ANSWER: the title tag is fine (asked: SLOW about meta tags)')
   && (await p.locator('.composer textarea').getAttribute('placeholder'))?.includes('Search')))
+
+// A group chat (#341): made from the sidebar with two bots; a named bot answers, several named answer in that order, one
+// brings the other in (a quiet line says so), and deleting it asks first and says what goes.
+await p.getByRole('button', { name: 'New group chat' }).click()
+const groupBox = byTest('group-dialog')
+check('New group chat asks for two to five bots', await groupBox.isVisible() && await groupBox.getByRole('button', { name: 'Start group chat' }).isDisabled())
+await groupBox.getByRole('button', { name: 'Cancel' }).focus()
+await p.keyboard.press('Tab')
+check('Tab stays in the group dialog', await groupBox.getByLabel('Name (optional)').evaluate(e => e === document.activeElement))
+await p.keyboard.press('Escape')
+check('Escape closes it, focus back on the button that opened it', await until(async () => !await groupBox.count() && await p.getByRole('button', { name: 'New group chat' }).evaluate(b => b === document.activeElement), 3000))
+await p.keyboard.press('Enter')
+await groupBox.getByLabel('Name (optional)').fill('Trip team')
+await groupBox.getByRole('checkbox', { name: 'Ada' }).check(); await groupBox.getByRole('checkbox', { name: 'Search' }).check()
+await groupBox.getByRole('button', { name: 'Start group chat' }).click()
+const groupPill = byTest('group-pill')
+check('the group opens with its name and bots', await until(() => groupPill.isVisible(), 5000) && (await groupPill.innerText()).includes('Trip team')
+  && await p.locator('.rail-item', { hasText: 'Trip team' }).isVisible())
+const answers = p.getByLabel('Who answers')
+check('the composer says who answers: the first bot, and why', (await answers.locator('option:checked').innerText()) === 'Ada'
+  && (await p.locator('.composer textarea').getAttribute('placeholder')) === 'Ada answers (first in the group)')
+// The @ list by keyboard: the arrow keys move along it (a screen reader hears which), Enter fills the name in.
+await p.locator('.composer textarea').fill('@')
+await p.locator('.composer textarea').press('ArrowDown')
+const atSearch = p.getByRole('listbox', { name: 'Message which bot?' }).getByRole('option', { name: 'Search' })
+check('arrow keys choose in the @ list, announced', await p.locator('.composer textarea').getAttribute('aria-activedescendant') === await atSearch.getAttribute('id')
+  && await atSearch.getAttribute('aria-selected') === 'true')
+await p.locator('.composer textarea').press('Enter')
+check('and Enter fills it in, without sending', (await p.locator('.composer textarea').inputValue()) === '@Search ' && !(await p.locator('.thread .msg-user').count()))
+await p.locator('.composer textarea').fill('@Se')
+check('typing @ offers the bots by name', await until(() => p.getByRole('listbox', { name: 'Message which bot?' }).getByText('Search').isVisible(), 2000))
+await p.locator('.composer textarea').press('Tab')
+check('Tab fills the name in, and the picker follows it', (await p.locator('.composer textarea').inputValue()) === '@Search ' && await until(async () => (await answers.locator('option:checked').innerText()) === 'Search' && await answers.isDisabled(), 2000))
+await p.locator('.composer textarea').fill('@Search and @Ada about the hotels')
+check('two named answer in that order, and it says so', await until(() => byTest('group-order').isVisible(), 2000) && (await byTest('group-order').innerText()).startsWith('Search, then Ada'))
+await p.locator('.composer textarea').press('Enter')
+const groupBots = () => p.locator('.thread .msg-bot').allInnerTexts()
+check('both answer, one after the other, each under its own name', await until(async () => { const t = await groupBots(); return t.length === 2 && t[0].includes('SEARCH-ANSWER') && t[1].includes('OK:') }, 20000)
+  && (await p.locator('.thread .msg-user').count()) === 1, (await groupBots()).join(' | '))
+await say('Ada, BRING Search to check the hotel site')
+check('a bot brings another in: a quiet line says so, and that bot answers next', await until(() => p.locator('.thread .msg-trigger', { hasText: 'Ada asked Search to join' }).isVisible(), 20000)
+  && await until(async () => (await groupBots()).length === 4 && (await groupBots())[3].includes('SEARCH-ANSWER'), 20000))
+check('the composer is back to the last bot that spoke', await until(async () => (await answers.locator('option:checked').innerText()) === 'Search' && await answers.isEnabled(), 5000))
+// A reply that fails mid-round ends it and names that bot (it isn't taken for your Stop); its fix opens that bot, and
+// Try again isn't offered once your message is saved (it would be saved twice).
+const searchBot = (await api('bots')).find(x => x.name === 'Search')
+await api('save_bot', { bot: { ...searchBot, base_url: 'http://127.0.0.1:9/v1' } })
+await say('@Ada and @Search, one more thing')
+const sendFailed = p.locator('.send-failed')
+check('a reply that fails ends the round and says which bot it was', await until(async () => (await sendFailed.count()) > 0 && (await sendFailed.locator('b').innerText()).startsWith('Search: '), 30000)
+  && await sendFailed.getByRole('button', { name: 'Check the AI account' }).isVisible() && !(await sendFailed.getByRole('button', { name: 'Try again' }).count())
+  && (await groupBots()).length === 5, (await sendFailed.allInnerTexts()).join(' | '))
+await api('save_bot', { bot: searchBot })
+await groupPill.click()
+await groupBox.getByRole('button', { name: 'Delete' }).click()
+const sure = p.getByRole('alertdialog')
+check('Delete asks first and says what goes', (await sure.innerText()).includes('Delete Trip team?') && (await sure.innerText()).includes('Your bots stay'))
+await sure.getByRole('button', { name: 'Delete group' }).click()
+check('deleting it leaves the bots and opens the built-in chat', await until(async () => !(await p.locator('.rail-item', { hasText: 'Trip team' }).count()), 5000)
+  && (await api('bots')).some(x => x.name === 'Search') && !(await api('groups')).length)
 
 // Leaving mid-reply and coming back: the reply still shows as it's written, and arrives
 await bot('Ada').click(); await p.waitForTimeout(500)
@@ -624,7 +747,7 @@ await bot('Ada').click()
   await p.keyboard.press('Escape'); await bot('Ada').click()
   await tab('Memory').click()
   await p.getByTestId('memory-files-library').click()
-  check("Memory's files open the Library for that chat", await until(async () => (await lib.innerText().catch(() => '')).includes('Only from')) && await row('OK hello Ada.md').isVisible())
+  check("Memory's files open the Library for that chat", await until(async () => (await lib.innerText().catch(() => '')).includes('Only from') && await row('OK hello Ada.md').isVisible()))
   await p.keyboard.press('Escape')
   await bot('Ada').click()
 }
@@ -900,6 +1023,80 @@ check('the toggle shows housekeeping', await until(() => tidyRow.first().isVisib
 await chores.click()
 await leavePage()
 
+// A routine nobody reads (#301): 35 daily results in the app, none opened while you wrote each day (an hour after). Its card
+// says how many were read; Needs you asks Keep / Pause / Move to digest; a result on screen in the chat, while you're
+// there and the chat isn't covered, is a read (one taller than the chat too), and the question goes by itself.
+const unread = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Headlines nobody opens', cron: `0 ${(new Date().getHours() + 3) % 24} * * *` })
+const days = 'WITH RECURSIVE d(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM d WHERE n < 35)'
+sql(`${days} INSERT INTO runs (chat_id, bot_id, trigger, routine_id, provider, status, started_at, ended_at, reply, delivered, read_at)
+  SELECT 0, 1, 'routine', ${unread.id}, 'fake', 'ok', unixepoch() - n * 86400, unixepoch() - n * 86400, 'Headlines', 'in the app', 0 FROM d;
+  ${days} INSERT INTO runs (chat_id, bot_id, trigger, provider, status, started_at) SELECT 0, 1, 'message', 'fake-sign', 'ok', unixepoch() - n * 86400 + 3600 FROM d;`)
+const unreadIn = async () => ((await api('inbox')).unread ?? []).some(u => u.routine_id === unread.id)
+await p.locator('.inbox-item').click()
+const unreadCard = byTest(`unread-${unread.id}`)
+check('Needs you asks about a routine nobody reads', await until(() => unreadCard.isVisible()) && (await unreadCard.innerText()).includes('None of its last 35 results were opened'))
+check('the card says it once, without a line repeated on every card', !(await unreadCard.innerText()).includes('Nothing changes until you choose'))
+check('with Keep, Pause and Move to digest', await unreadCard.getByRole('button', { name: 'Keep “Headlines nobody opens”' }).isVisible()
+  && await unreadCard.getByRole('button', { name: 'Pause “Headlines nobody opens”' }).isVisible()
+  && await unreadCard.getByRole('button', { name: 'Move “Headlines nobody opens” to the daily digest' }).isVisible())
+await unreadCard.getByRole('button', { name: /^Keep/ }).click()
+check('Keep puts the question away', await until(async () => !await unreadCard.isVisible() && !await unreadIn()))
+const unreadSaid = byTest('unread-said')
+check('after the last card, what was done stays on screen and in a live region, with focus on it', await until(async () => (await unreadSaid.innerText().catch(() => '')).includes('Kept.'))
+  && await p.locator('p.sr-only[role="status"]', { hasText: 'Kept.' }).count() === 1
+  && await unreadSaid.getByRole('button', { name: 'OK' }).evaluate(b => b === document.activeElement))
+await unreadSaid.getByRole('button', { name: 'OK' }).click()
+check('OK leaves focus in the page', await until(() => p.locator('.inbox h1').evaluate(e => e === document.activeElement), 3000))
+sql(`DELETE FROM settings WHERE key = 'unread_keep:${unread.id}'`)
+await bot('Ada').click(); await tab('Routines').click()
+const readLine = p.locator(`.routine[data-routine="${unread.id}"] [data-testid="routine-read"]`)
+check('the routine says how many of its results were read', await until(async () => (await readLine.innerText().catch(() => '')) === 'Read 0 of the last 10'))
+// Under Needs you the chat is inert and hidden: a result that comes there isn't read, until the chat is back.
+await tab('Chat').click()
+await p.locator('.inbox-item').click()
+await p.locator('.chat-host.covered').waitFor({ state: 'attached' })
+const [newest, second, third] = sql(`SELECT id FROM runs WHERE routine_id = ${unread.id} ORDER BY started_at DESC LIMIT 3`).split('\n')
+const readAt = id => Number(sql(`SELECT read_at FROM runs WHERE id = ${id}`))
+const result = (id, text) => sql(`INSERT INTO messages(chat_id, bot_id, role, content, ts, run_id) VALUES (0, 1, 'assistant', '${text}', unixepoch(), ${id})`)
+result(newest, 'Headlines for today')
+await p.mouse.move(200, 200); await p.mouse.move(220, 210)
+await until(async () => await p.locator(`[data-read-run="${newest}"]`).count() > 0, 8000)
+await p.waitForTimeout(1500)
+check('a result under another page is not read', await p.locator(`.chat-host.covered [data-read-run="${newest}"]`).count() === 1 && readAt(newest) === 0)
+await bot('Ada').click()
+await p.bringToFront()
+check('a result on screen counts as read once the chat is back, and the question goes by itself', await until(async () => !await unreadIn(), 20000) && readAt(newest) > 0)
+// Nobody there (no pointer, key or touch for over two minutes): on screen isn't read, until a sign comes.
+await p.evaluate(() => { const real = Date.now; window.realNow = real; Date.now = () => real() + 180_000 })
+result(second, 'Headlines, an hour later')
+check('a result that comes while nobody is there waits', await until(() => p.locator(`[data-read-run="${second}"]`).isVisible(), 10000)
+  && (await p.waitForTimeout(1500), readAt(second) === 0))
+await p.mouse.move(240, 220)
+check('a sign of the person while it is on screen reads it', await until(() => readAt(second) > 0, 8000))
+await p.evaluate(() => { Date.now = window.realNow; delete window.realNow })
+// A result taller than the chat can't be 60% in view: filling most of the chat counts.
+result(third, Array.from({ length: 400 }, (_, i) => `Line ${i + 1} of the long headlines`).join('\n\n'))
+await p.mouse.move(260, 230)
+await until(() => p.locator(`[data-read-run="${third}"]`).isVisible(), 10000)
+await p.locator(`[data-read-run="${third}"]`).evaluate(el => el.scrollIntoView({ block: 'center' }))
+check('a result taller than the chat counts once it fills most of it', await until(() => readAt(third) > 0, 8000))
+sql(`DELETE FROM messages WHERE run_id IN (${newest}, ${second}, ${third}); DELETE FROM runs WHERE routine_id = ${unread.id} OR provider = 'fake-sign'`)
+await api('delete_routine', { chat_id: 0, id: unread.id })
+// Opened from Today straight into Activity: that's reading it too.
+const weekly = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Weekly prices nobody opens', cron: `0 9 * * ${(new Date().getDay() + 3) % 7}` })
+const weeklyRun = sql(`INSERT INTO runs (chat_id, bot_id, trigger, routine_id, provider, status, started_at, ended_at, reply, delivered, read_at)
+  VALUES (0, 1, 'routine', ${weekly.id}, 'fake', 'ok', unixepoch() - 5, unixepoch() - 4, 'Weekly prices are in', 'in the app', 0) RETURNING id`)
+await p.keyboard.press('Control+6')
+const weeklyItem = p.locator(`[data-testid="today-recent-item"][data-run="${weeklyRun}"]`)
+await until(() => weeklyItem.isVisible(), 10000)
+await weeklyItem.click()
+const weeklyOpen = await until(() => p.locator(`.runrow[data-run="${weeklyRun}"][aria-expanded=true]`).isVisible())
+check('a result opened from Today straight into Activity counts as read', weeklyOpen && await until(() => readAt(weeklyRun) > 0, 8000),
+  `open ${weeklyOpen}, read_at ${readAt(weeklyRun)}, run ${weeklyRun}, rows ${await p.locator('.runrow').evaluateAll(els => els.slice(0, 4).map(e => e.dataset.run + ':' + e.getAttribute('aria-expanded')).join(' '))}`)
+await leavePage()
+sql(`DELETE FROM runs WHERE routine_id = ${weekly.id}`)
+await api('delete_routine', { chat_id: 0, id: weekly.id })
+
 // The permission preview checks every recipient without sending and updates when a rule is removed.
 execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, `INSERT INTO settings(key,value) VALUES ('email_accounts','[{"user":"test@example.com","host":"127.0.0.1","port":9,"oauth":"gone"}]')`])
 await api('target_rules', { rules: [{ kind: 'email', pattern: '!acme.com', action: 'deny' }] })
@@ -1069,6 +1266,60 @@ check('a personal cap updates the forecast', await forecastRow.getAttribute('dat
 await byTest(`routine-budget-clear-${review.id}`).click()
 await byTest(`routine-budget-clear-${review.id}`).waitFor({ state: 'hidden' })
 check('removing the budget restores the default', (await api('forecast')).routines.find(r => r.id === review.id)?.own_cap === null)
+// Monthly budgets (#300): This month in the forecast, a bot's budget set and taken off in place (in tokens: the fake AI
+// reports no prices, so money isn't offered); then in Needs you an alert dismissed and a reached budget's Wait until the 1st.
+const month = byTest('forecast-this-month')
+check('the forecast shows this month', await month.isVisible() && (await month.innerText()).includes('spent so far'))
+const botBudget = byTest('month-budget-bot:1')
+await botBudget.fill('5000')
+await botBudget.press('Enter')
+await byTest('month-budget-clear-bot:1').waitFor()
+check('Enter keeps focus in the budget it saved', await until(() => botBudget.evaluate(e => e === document.activeElement && e.value === '5000'), 3000))
+check('a bot’s monthly budget is saved, in thousands of tokens', (await api('forecast')).month.bots.find(b => b.key === 'bot:1')?.budget?.amount === 5_000_000)
+check('no money budget where no account reports a price', await byTest('month-budget-unit-bot:1').count() === 0)
+await byTest('month-budget-clear-bot:1').click()
+await byTest('month-budget-clear-bot:1').waitFor({ state: 'hidden' })
+check('taking it off leaves no budget', (await api('forecast')).month.bots.find(b => b.key === 'bot:1')?.budget === null)
+// 80% of a budget, already told at 75% (the scheduler's own check finds nothing new), and a reached one's hold.
+const spentNow = (await api('forecast')).month.bots.find(b => b.key === 'bot:1').tokens
+const today = new Date(), monthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`, monthEnd = Math.floor(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1).getTime() / 1000)
+const big = Math.max(1, Math.ceil(spentNow / 0.8))
+await api('forecast', { budget: { scope: 'bot:1', unit: 'tokens', amount: big } })
+sql(`UPDATE settings SET value='{"month":"${monthKey}","amount":${big},"level":75,"open":true}' WHERE key='budget_alert:bot:1';
+  INSERT OR REPLACE INTO settings(key, value) VALUES ('hold:budget:all', '{"until":${monthEnd},"why":"all your bots together reached the monthly budget","waive":"budget_waived:all"}');
+  INSERT OR REPLACE INTO settings(key, value) VALUES ('budget_waived:bot:1', '${monthKey}-${String(today.getDate()).padStart(2, '0')}')`)
+await p.locator('.inbox-item').click()
+const alert = byTest('budget-alert-bot:1'), held = byTest('budget-hold-all')
+check('Needs you says a budget passed 75%', await until(() => alert.isVisible()) && (await alert.innerText()).includes('% of its monthly budget'))
+check('at 75% a budget is news, not a problem: not under Stopped working', await p.locator('#inbox-tier-later [data-testid="budget-alert-bot:1"]').isVisible()
+  && await p.locator('#inbox-tier-problems [data-testid="budget-alert-bot:1"]').count() === 0 && await p.locator('#inbox-tier-problems [data-testid="budget-hold-all"]').isVisible())
+await alert.getByRole('button', { name: /^Dismiss/ }).click()
+check('a dismissed budget alert goes', await until(async () => !(await alert.count())))
+check('a reached budget asks: go on, or wait for the 1st', await held.isVisible() && await held.getByRole('button', { name: 'Go on this month' }).isVisible())
+// In a narrow column the buttons go under the text, not beside it.
+const wide = p.viewportSize()
+await p.setViewportSize({ width: 768, height: 900 })
+check('a narrow Needs you puts the buttons under the text', await until(async () => {
+  const [text, ctl, card] = await Promise.all([held.locator('.inbox-main').boundingBox(), held.locator('.row-ctl').boundingBox(), held.boundingBox()])
+  return text.width > 200 && ctl.y >= text.y + text.height && ctl.x + ctl.width <= card.x + card.width
+}, 3000))
+await p.setViewportSize(wide)
+await held.getByRole('button', { name: 'Wait until the 1st' }).press('Enter')
+check('Wait until the 1st keeps the hold, out of Needs you', await until(async () => !(await held.count())) && sql("SELECT count(*) FROM settings WHERE key='hold:budget:all'") === '1')
+check('focus goes on to a heading, not lost', await until(() => p.evaluate(() => document.activeElement.matches('.inbox h1, .inbox-tier-head h2')), 3000))
+// This month says a budget's state in words, not only by colour; the plan's words still find the plan and Limits.
+await p.getByRole('button', { name: 'Settings', exact: true }).click()
+await settingsSearch.fill('Usage forecast')
+check('a budget let go on says so in words', await until(async () => (await byTest('month-state-bot:1').innerText().catch(() => '')).includes('Going on this month')))
+const groupShown = name => p.locator('section.group-wrap', { has: p.locator('.group-head', { hasText: name }) }).first().isVisible()
+for (const q of ['quota', 'five hour', 'weekly', 'limit']) {
+  await settingsSearch.fill(q)
+  check(`searching settings for “${q}” finds AI keys (the plan's windows) and Limits`, await until(async () => await groupShown('AI keys') && await groupShown('Limits')))
+}
+await api('forecast', { budget: { scope: 'bot:1', amount: null } })
+sql("DELETE FROM settings WHERE key IN ('hold:budget:all', 'budget_wait:all'); DELETE FROM digest_items WHERE routine_id IS NULL")
+check('budgets leave nothing behind', sql("SELECT count(*) FROM settings WHERE key LIKE '%budget%'") === '0')
+await p.getByRole('button', { name: 'Settings', exact: true }).click()
 // Letting bots add events is a choice at Google's sign-in only, off unless ticked, and says what Google's screen will ask.
 await settingsSearch.fill('Read your calendar')
 const calService = p.getByRole('tablist', { name: 'Calendar service' })
@@ -1090,6 +1341,28 @@ const preview = p.locator('.preview-out')
 check('preview catches the second recipient', await until(async () => (await preview.textContent({ timeout: 500 }).catch(() => ''))?.includes('outside acme.com') && await p.locator('.preview-deny').count() === 1))
 await p.locator('.row').filter({ hasText: 'Emails to anyone outside acme.com' }).getByRole('button', { name: 'Remove', exact: true }).click()
 check('removing a rule refreshes the same preview', await until(async () => await p.locator('.preview-ask').count() === 1))
+// Never or ask first in your own words (#319): what they became, before anything is kept; then kept, the preview knows.
+const neverWords = p.getByLabel('A rule in your own words')
+await neverWords.fill('never email anyone outside acme.com, and never be rude')
+await neverWords.press('Enter')
+const proposal = byTest('never-proposal')
+check('your words come back as the exact check, with what Mimir cannot check', await until(async () => (await proposal.innerText().catch(() => '')).includes('Emails to anyone outside acme.com: never'))
+  && (await proposal.innerText()).includes('polite') && (await api('target_rules')).length === 0)
+await proposal.getByRole('button', { name: 'Keep this rule' }).click()
+const keptRule = p.locator('.row').filter({ hasText: 'Emails to anyone outside acme.com: never' })
+check('kept, it is listed with what it cannot see, and the preview blocks again', await until(() => keptRule.isVisible()) && (await keptRule.innerText()).includes("can't see")
+  && await until(async () => await p.locator('.preview-deny').count() === 1) && await neverWords.inputValue() === '')
+await keptRule.getByRole('button', { name: 'Remove', exact: true }).click()
+// The form without AI is one click away.
+await p.getByText('Or choose the check yourself').click()
+await p.getByLabel('Rule about').selectOption('site')
+await p.getByLabel('Who, where or what').fill('https://www.Blocked.example/x')
+await p.locator('.never-pick').getByRole('button', { name: 'Add', exact: true }).click()
+const siteRule = p.locator('.row').filter({ hasText: 'Opening blocked.example: never' })
+check('the form keeps working, written the way it is checked, saying the AI accounts\' own search is off', await until(() => siteRule.isVisible())
+  && (await siteRule.innerText()).includes('own web search is off'))
+await siteRule.getByRole('button', { name: 'Remove', exact: true }).click()
+check('and the rules are gone again', await until(async () => (await api('target_rules')).length === 0))
 execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, "DELETE FROM settings WHERE key='email_accounts'"])
 await leavePage()
 await api('delete_routine', { chat_id: 0, id: review.id })
@@ -1289,6 +1562,8 @@ check('both cancellations are recorded', await until(async () => sql(`SELECT cou
   check('⌘K: "run …" runs it as Run now does', await until(async () => Number(sql(`SELECT count(*) FROM runs WHERE routine_id=${zRoutine.id}`)) > runsBefore, 15000))
   await p.waitForTimeout(1500)
   if (await p.locator('.ask-box').count()) await p.locator('.ask-box').getByRole('button').first().click()
+  await open('quota')
+  check('⌘K: the plan’s words find AI keys and Limits', await until(async () => { const t = await p.locator('.palette [role=group][aria-label="Settings"]').innerText().catch(() => ''); return t.includes('AI keys') && t.includes('Limits') }, 3000))
   await open('zqxv nothing')
   check('⌘K: says when nothing is found', await until(() => p.getByText('Nothing found for “zqxv nothing”.').isVisible(), 4000))
   await box.press('Escape')

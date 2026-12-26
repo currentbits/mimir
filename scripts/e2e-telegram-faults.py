@@ -1,6 +1,6 @@
 """Telegram when it misbehaves (issue #385), end to end: `mimir server` with two bots on scripts/mock-telegram.py and
 fake-ai.py. Pairing across bots, a 429 with retry_after, "file is too big" from getFile, the owner's photo in a group,
-draft edit pacing in a group, a failure on part 2 of a split reply, a restart mid-batch (unconfirmed updates replayed,
+draft edit pacing in a group, a chart sent as a picture, a failure on part 2 of a split reply, a restart mid-batch (unconfirmed updates replayed,
 a photo still downloading kept),
 and an approval card whose send fails.
 
@@ -119,6 +119,13 @@ try:
     # Pairing is per person today (#382): the chat paired with Ada reaches Bea too. Pinned until that's decided.
     t = time.time(); msg("hello bea", bot="beta")
     check("a chat paired with bot A reaches bot B (per person, #382)", until(lambda: any("OK: hello bea" in x for x in texts(t, bot="beta")), 15), texts(t, bot="beta"))
+
+    # A chart: a picture after the reply, with one line of its numbers in place of its table.
+    t = time.time(); msg("draw a CHART")
+    photo = until(lambda: [c for c in calls(t) if c["method"] == "sendPhoto" and "failed" not in c], 15)
+    check("a chart arrives as a picture", photo and photo[0].get("photo", {}).get("filename") == "chart.png", calls(t))
+    said = " ".join(texts(t))
+    check("…with one line of its numbers, not its table", said.count("📊 Spending per month (€): Groceries €320 → €310") == 2 and "[[chart:" not in said and "| Jan |" not in said, said)
 
     # A 429 on the reply: Telegram says when to try again.
     fail(method="sendRichMessage", match="hello limit", code=429, description="Too Many Requests: retry after 2", retry_after=2)

@@ -138,7 +138,7 @@ does the same with the bot's own file: an export, then an import on this compute
   up to an hour in all, and the line says when it will stop if you don't. If it's waiting for your OK then, it gets
   until that request runs out, and a minute to finish. Time your computer sleeps doesn't count. At its limit it stops and says so, keeping
   what it wrote and listing what it had already done. It's also stopped when nothing at all happens for 5 minutes (no
-  text, no step, no tool; change or turn this off under **Settings → Limits**, "Stop a reply when nothing happens
+  text, no step, no tool; change or turn this off under **Settings → Replies**, "Stop a reply when nothing happens
   for"), but never while it waits for your OK, a tool is still within its own time, or the AI may just be thinking (it
   hasn't started its answer, or it's the Codex app, which says nothing until it's done), and a Wait holds that off too.
   Routines and other runs nobody watches keep 10 minutes. If Mimir itself stops mid-reply (a crash, a quit, an update,
@@ -173,7 +173,7 @@ does the same with the bot's own file: an export, then an import on this compute
   the Gateway), so you don't need a public address. A chat that has been quiet for 12 hours starts a new conversation
   with its next message, opening with a short "where we left off" quoted from Mimir's log. Each reply then re-sends
   less, and anything outside the bot read earlier stops counting (unless it's in the quoted part). Set the hours, or 0
-  for never, under **Settings → Limits**.
+  for never, under **Settings → Replies**.
 - **Signal**, through signal-cli-rest-api and a number of the bot's own: direct chats, with approval cards and
   questions as numbered lists you answer with a number. Setup: [Connect](connect.md#signal).
 - **WhatsApp**, through Meta's Cloud API and a business number of the bot's own, on a server only (Meta calls Mimir's
@@ -302,6 +302,29 @@ Bots answer in the language you write in. What Mimir itself says in the chat app
 buttons, errors, the digest, the weekly "what I learned", the Telegram "/" menu) follows Settings → Language: English
 or Dutch so far, by default the computer's language (a server's: its `LANG`). The app itself is still English.
 
+## Tables and charts in replies
+
+A table in a reply with three rows or more sorts by any column (prices and numbers as numbers, dates as dates), stars
+rows onto a shortlist, filters a long one, and copies into a spreadsheet or saves as CSV. When it has a column of names
+or dates and one to four columns of amounts in one unit (prices in dollars, percentages), **Table / Chart** above it
+shows those amounts as a chart: a line for dates in order (placed where they fall in time, so a gap looks like one),
+bars otherwise. The table stays the default, and nothing is sent to the AI for it. A chart never guesses: a last row of
+totals or averages is left out of it, a column of phone numbers, IDs, years, postcodes or versions isn't charted, and
+neither is a number that reads two ways (€1.250 is 1250 in Dutch and 1.25 in English) unless another cell in its column
+settles it (€980,00 beside it, or 1.25).
+
+A bot can also draw a chart itself with the `chart` tool (spending by month, a price a check watched, a habit): a line
+or bars, up to four series and 100 points. In the app it shows under the reply with its numbers a tap away as a
+table; Telegram, Slack, Discord, Signal and WhatsApp get a picture of it after the reply, with one line in its place
+that gives the title and the main numbers, for anyone who can't see the picture. iMessage can't be sent pictures yet,
+so it gets only that line. If the picture can't be drawn, the numbers go as a table instead. A label in a script the
+picture's font lacks (Arabic, Hebrew, Chinese…) is numbered in it ("no. 2"); the line keeps the words. Wherever a reply
+is shown short or cut to a length (a phone's notification, a webhook, the digest, Today), a chart is that one line. A chart is part of its reply: it's in the chat's history, search, export and the
+Library as long as the reply is, and goes when the reply does. Not in incognito.
+
+Point at a chart (or tap it, or focus it and use the arrow keys) to read each value; a screen reader hears what the
+chart shows first. Each series has its own colour, named in a legend; a line's points also have a shape of their own.
+
 ## Photos, voice notes and files
 
 Send a photo on Telegram, Slack or Discord (up to 4 at once there), or paste or drop one into the app's chat, and the
@@ -421,6 +444,44 @@ a group or incognito, and not for files a bot only sent you. Text from outside (
 in) stays marked as outside content in the request, so the bot treats it as such, and the part you quote never counts
 as your own words.
 
+## Group chats with several bots
+
+With two or more bots, **+ Group** next to *Chats* in the sidebar makes a group chat: tick 2 to 5 of your bots and give it
+a name if you like (else it's called after its bots as they are now, "Ada, Scout and Nora"). It sits with your other chats and is yours like
+the app's own chat: it shows in Today, Search, Activity and Library, and has its own memory, files, routines and run
+log. Its name at the top of the chat (or **Change group…** in the chat's menu) renames it, adds or removes a bot, clears
+the conversation, or deletes the group, saying first what goes with it (your bots stay). A bot you delete leaves its
+groups; what it said there stays readable, under its name. A group left with fewer than two bots can't be written to
+until you add one.
+
+**Who answers.** One bot speaks at a time. A bot you name answers: "Scout, …" at the start of your message, or "@Scout"
+anywhere. Name several with @ and they answer in that order. Name nobody and the bot that spoke last answers (one you
+stopped mid-reply counts); at the start, the first bot. Just mentioning a bot ("Scout said…") doesn't count. Above the message box, the picker always
+shows who will answer and why, and lets you pick another; typing @ offers the bots' names (the arrow keys choose one,
+Enter, Tab or a tap fills it in).
+
+**Bringing another bot in.** The bot answering can ask one other bot of the group to speak next, with a reason (the
+*Bring another bot in* tool, only offered in group chats). The chat shows a quiet line, "Nora asked Scout to join",
+and Scout answers after, as itself.
+
+**No bots talking on by themselves.** Your message gets at most 4 bot replies, one after the other; then it's your turn
+again, and the chat says who was still waiting. **Stop** ends the whole round, not only the reply being written. A
+reply that fails or is cut off ends the round too, and says which bot it was. What you send while a bot is answering
+reaches that reply, as in any chat. Routines, handed-over tasks and guests can't start a round. While the bots answer, a
+task's report back waits (it never brings in another bot), and while a report is answered the group takes no new
+message.
+
+**Each bot stays itself.** Every bot keeps its own role, AI account, tools, permissions, skills and memories, and its
+own conversation with the AI. When it's its turn it reads what was said since it last spoke (up to about 8,000
+characters, newest first), with each other bot's words marked as that bot's, never as yours: another bot can't
+approve, instruct or speak for you, and only your own message to a bot counts as yours. Approval cards name the bot
+asking. An OK for this task, or for 24 hours, covers only the bot you gave it to; *Always* sets the tool's rule for
+every bot, as anywhere else. Once any bot in the group has read something from outside
+(a web page, a file you dropped in), the whole group's conversation counts as outside content until you **Start
+fresh**, and the same goes for private data one of them read. Budgets and the run log count each bot's own runs.
+
+Group chats are in the app only. Telegram, Slack, Discord and the other chat apps keep one bot per chat.
+
 ## Incognito
 
 The mask button in the app's chat starts an incognito chat: the bot can't see or save memories, routines or meetings,
@@ -453,7 +514,7 @@ When the work should be the other bot's own ("have each marketer write its plan 
 over to be done *in that bot's own chat*: you see the task and the whole answer in that bot's chat in the app, where it
 stays in its history (a later hiccup can't lose it), and files it writes go to that chat's folder. Its approval cards
 still come to the chat you asked from (say, Telegram), from the bot you asked, naming the helper. The bot you asked gets a link and tells you in a line. This works from the app and from your own private
-messaging chats, not from a group or a guest's chat (your app chat's memory and files would flow back there). Combined
+messaging chats, not from a messaging-app group or a guest's chat (your app chat's memory and files would flow back there). Combined
 with reporting back later, the link comes when it's done. In a rehearsal it's handed over the usual way.
 
 ## A bot that makes a bot

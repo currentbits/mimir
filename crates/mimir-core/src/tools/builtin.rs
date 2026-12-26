@@ -581,6 +581,12 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             crate::files::delete(&ctx.db, ws(ctx)?, p)?;
             format!("deleted {p}")
         }
+        "chart" => {
+            let run = ctx.run_id.context("a chart goes with a reply; there's none to put it in")?;
+            let chart = crate::chart::Chart::from_args(args)?;
+            crate::chart::keep(&ctx.db, run, &chart)?;
+            format!("It goes under your reply ({}). Don't repeat its numbers as a table.", chart.summary())
+        }
         "send_file" => {
             let run = ctx.run_id.context("files go with a reply; there's none to send this with")?;
             let (name, bytes) = if args["screenshot"].as_bool() == Some(true) {
@@ -735,6 +741,32 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             ctx.db.set_setting(&choice_key(ctx.bot_id, ctx.chat_id), &json!({"question": question, "options": options}).to_string())?;
             "Shown under your reply as buttons. End your reply now; their answer comes as their next message.".into()
         }
+        // A group chat's round: who answers after this reply (the host's round picks it up, within its limit).
+        "bring_in" => {
+            let run = ctx.run_id.context("bring_in works in a reply to the person")?;
+            let want = s(args, "bot")?.trim().trim_start_matches('@').to_lowercase();
+            let present = ctx.db.group_present(ctx.chat_id)?;
+            // Its whole name, or its first name when no other bot here has that one ("Ledger" for "Ledger Lindqvist").
+            let first = |n: &str| n.split_whitespace().next().unwrap_or("").to_lowercase();
+            let by_first: Vec<_> = present.iter().filter(|(_, n)| first(n) == want).collect();
+            let found = present.iter().find(|(_, n)| n.to_lowercase() == want).or(if by_first.len() == 1 { Some(by_first[0]) } else { None });
+            let Some((id, name)) = found else {
+                bail!("there's no bot called {} in this group; in it: {}", s(args, "bot")?.trim(), present.iter().map(|m| m.1.as_str()).collect::<Vec<_>>().join(", "));
+            };
+            if *id == ctx.bot_id {
+                bail!("that's you; just answer");
+            }
+            let key = crate::group::next_key(run);
+            if ctx.db.setting(&key)?.is_some() {
+                bail!("you've already asked a bot to answer next; one per reply");
+            }
+            let reason = truncate(&s(args, "reason")?.split_whitespace().collect::<Vec<_>>().join(" "), 200);
+            ctx.db.set_setting(&key, &json!({"bot": id, "reason": reason}).to_string())?;
+            format!(
+                "{name} answers after you, unless this message has had its {} replies. End your reply now, without answering for {name}.",
+                crate::group::ROUND_REPLIES
+            )
+        }
         "progress_set" => {
             let steps: Vec<Value> = args["steps"]
                 .as_array()
@@ -801,15 +833,27 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             ctx.taint();
             "The person did it and gave the computer back. Take a screenshot to see where things are now, then carry on.".into()
         }
-        "computer_signin" => computer_signin(ctx).await?,
+        // Never on a site the person's rules keep bots off: not before a step (opening another address is how to leave
+        // one), nor after it (a link, a redirect).
+        "computer_signin" => {
+            computer_page(ctx).await?;
+            let out = computer_signin(ctx).await?;
+            computer_page(ctx).await?;
+            out
+        }
         n if n.starts_with("computer_") => {
             hold_computer(ctx).await?;
             // What's on the screen is outside content, like a web page.
             ctx.taint();
+            if n != "computer_open" {
+                computer_page(ctx).await?;
+            }
             let (home, bot) = (ctx.db.dir(), ctx.bot_id);
             let (n, args) = (n.to_string(), args.clone());
             // xdotool, scrot and the screenshot encoding block: off the async runtime.
-            tokio::task::spawn_blocking(move || computer_action(&home, bot, &n, &args)).await??
+            let out = tokio::task::spawn_blocking(move || computer_action(&home, bot, &n, &args)).await??;
+            computer_page(ctx).await?;
+            out
         }
         "skill_save" => {
             let (title, description, body) = (s(args, "title")?, s(args, "description")?, s(args, "body")?);
@@ -1036,7 +1080,8 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
                 bail!("refusing to fetch local/private addresses");
             }
             ctx.taint();
-            let body = super::capped_text(ctx.http.get(url).send().await?.error_for_status()?, super::PAGE_MAX).await?;
+            // With website rules, a redirect to a site they stop isn't followed.
+            let body = super::capped_text(fetch_client(ctx)?.get(url).send().await?.error_for_status()?, super::PAGE_MAX).await?;
             truncate(&strip_html(&body), 15_000)
         }
         "bot_create" => {
@@ -1057,10 +1102,14 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             if ctx.db.paused(target.id, crate::db::now())?.is_some() {
                 bail!("{} is paused by the user; do the task yourself or say it has to wait", target.name);
             }
+            // Work that runs on its own doesn't start a helper at its monthly budget (it waits until the 1st).
+            if ctx.unattended && !ctx.rehearsing() && ctx.db.budget_reached(target.id, crate::db::now())? {
+                bail!("{} reached its monthly budget; do the task yourself or say it has to wait", target.name);
+            }
             // Its own chat is the person's app chat: what it reads and writes there may only flow back to another chat of
             // theirs alone. A rehearsal posts nothing, so it runs the usual way.
             let own = args["in_own_chat"].as_bool() == Some(true) && !ctx.rehearsing();
-            if own && ctx.chat_id != crate::host::LOCAL_CHAT && !crate::runtime::decisions_ok(&ctx.db, ctx.chat_id) {
+            if own && !crate::runtime::persons_own(&ctx.db, ctx.chat_id) {
                 bail!("in_own_chat only works from the person's own private chat; hand it over without it");
             }
             // Files from this workspace go into the helper's (as new files: never over one of the person's), and the task
@@ -1114,7 +1163,7 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             if own {
                 return Ok(format!("{}{files}", own_chat_answer(&ctx.db, target, &reply)?));
             }
-            format!("{} replied (its answer is also kept in its own chat):\n{}{files}", target.name, truncate(&reply, 6000))
+            format!("{} replied (its answer is also kept in its own chat):\n{}{files}", target.name, truncate(&crate::chart::for_bot(&reply), 6000))
         }
         _ => bail!("unknown tool {name}"),
     })
@@ -1165,7 +1214,7 @@ pub(crate) fn own_chat_answer(db: &Db, target: &crate::db::Bot, reply: &str) -> 
     Ok(format!(
         "{} did it in its own chat, where its whole answer is kept: {link}\nTell the person in one line, with that link; don't repeat its answer. It starts:\n{}",
         target.name,
-        truncate(reply, 600)
+        truncate(&crate::chart::for_bot(reply), 600)
     ))
 }
 

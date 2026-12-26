@@ -1,11 +1,94 @@
-import { useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useState, type RefObject } from 'react'
+import { invoke } from '../api'
 import { fullTime, schedule, tok } from '../format'
-import { Icon } from '../ui'
-import type { Delivery, Routine, Run } from '../types'
+import { Avatar, Icon, tell } from '../ui'
+import { Bots } from '../shared'
+import type { Delivery, Routine, Run, UnreadRoutine } from '../types'
 import './routine-advice.css'
 
-/** A routine's last 30 days and its last runs, newest first (as `routine_stats` gives it). */
-export type RoutineStats = { id: number; runs: number; tokens: number; cost_usd: number | null; failed: number; missed: number; unchanged?: number; ignored?: string[]; last: { status: Run['status']; at: number; tokens: number }[] }
+/** A routine's last 30 days and its last runs, newest first (as `routine_stats` gives it). `read`: of its last results
+ *  whose reading Mimir can tell, how many were opened or answered, and where they went ([read, of, seen]; null when
+ *  unknown). `asked`: Needs you is asking whether to keep it, because nobody reads it, or it was kept. */
+export type RoutineStats = { id: number; runs: number; tokens: number; cost_usd: number | null; failed: number; missed: number; unchanged?: number; ignored?: string[]; last: { status: Run['status']; at: number; tokens: number }[]; read?: [number, number, UnreadRoutine['seen']] | null; asked?: boolean }
+
+/** What Mimir can know, by where a routine's results went: the app sees one opened; a chat app shows only a reply,
+ *  reaction or tap (whether you read it there, Mimir can't see). */
+const UNSEEN: Record<UnreadRoutine['seen'], (n: number) => string> = {
+  app: n => `None of its last ${n} results were opened.`,
+  chat: n => `No reply, reaction or tap on its last ${n} results. Mimir can’t see whether you read them there.`,
+  mixed: n => `None of its last ${n} results were opened or answered. In a chat app, Mimir can’t see whether you read them.`,
+}
+/** "Read 2 of the last 10", in the same terms. */
+export const READ_WORD: Record<UnreadRoutine['seen'], string> = { app: 'Read', chat: 'Answered', mixed: 'Opened or answered' }
+export const READ_TITLE: Record<UnreadRoutine['seen'], string> = {
+  app: 'Opened in Mimir. Only results Mimir can tell about count.',
+  chat: 'Replied to, reacted to or tapped in the chat app (and on WhatsApp, read receipts). Whether you read the rest there, Mimir can’t see.',
+  mixed: 'Opened in Mimir, or replied to, reacted to or tapped in the chat app. Only results Mimir can tell about count.',
+}
+
+/** You opened a routine's result (it was on screen, or you opened its Activity entry). It stays on this computer, for
+ *  "Read 2 of the last 10" and for asking about routines nobody reads; nothing goes to the bot. Marking one twice
+ *  changes nothing. */
+export function markRead(chatId: number, runId: number) {
+  return invoke('run_read', { chatId, runId })
+}
+
+/** The last sign of someone at this window: a pointer, a key, a touch, the wheel, or the window coming to the front.
+ *  (Not a scroll event: the chat scrolls itself when a message comes.) Nothing at load: a page left open overnight, or
+ *  reloaded by itself, isn't someone there. */
+let sign = 0
+/** Someone is here and looking: the window is in front and focused, and they gave a sign in the last 2 minutes. */
+const present = () => document.visibilityState === 'visible' && document.hasFocus() && Date.now() - sign < 120_000
+const SIGNS = ['pointerdown', 'pointermove', 'keydown', 'touchstart', 'wheel', 'focus'] as const
+/** Thresholds fine enough to see a result taller than the chat fill most of it. */
+const STEPS = Array.from({ length: 101 }, (_, i) => i / 100)
+
+/**
+ * Routine results ([data-read-run] under `root`) count as opened once most of one is in view, or one taller than the
+ * chat fills most of it, while someone is here (`present`): loaded in a background tab, scrolled past while you're
+ * elsewhere, left on screen overnight, or under another page (inert or hidden) isn't reading. Ones on screen when a
+ * sign comes, or when the chat is uncovered, count then. `again` changes when new messages may have appeared.
+ */
+export function useReadMarks(chatId: number, root: RefObject<HTMLElement | null>, again: unknown) {
+  const [seen] = useState(() => new Set<HTMLElement>())
+  // Each result on screen is said once (its run, as that message showed it: ids of deleted runs come back).
+  const [said] = useState(() => new WeakMap<HTMLElement, number>())
+  useEffect(() => {
+    const box = root.current
+    if (!box || typeof IntersectionObserver === 'undefined') return
+    const shown = (el: HTMLElement) => el.isConnected && !el.closest('[inert]') && (el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? el.offsetParent !== null)
+    const mark = (el: HTMLElement) => {
+      const run = Number(el.dataset.readRun)
+      if (!run || said.get(el) === run || !shown(el)) return
+      said.set(el, run)
+      markRead(chatId, run).catch(() => said.delete(el))
+    }
+    const io = new IntersectionObserver(entries => {
+      for (const e of entries) {
+        const el = e.target as HTMLElement
+        const most = e.intersectionRatio >= 0.6 || !!e.rootBounds && e.intersectionRect.height >= 0.6 * e.rootBounds.height
+        if (e.isIntersecting && most) { seen.add(el); if (present()) mark(el) } else seen.delete(el)
+      }
+    }, { root: box, threshold: STEPS })
+    for (const el of box.querySelectorAll<HTMLElement>('[data-read-run]')) io.observe(el)
+    const back = () => { if (present()) for (const el of seen) mark(el) }
+    // A sign while results are on screen; at most once a second for a moving pointer.
+    const onSign = (e: Event) => {
+      if (e.type === 'focus' && e.target !== window) return // the window coming to the front, not Mimir moving focus
+      const was = sign; sign = Date.now(); if (sign - was > 1000) back()
+    }
+    for (const e of SIGNS) window.addEventListener(e, onSign, { passive: true, capture: true })
+    document.addEventListener('visibilitychange', back)
+    // Uncovered (another page closed over the chat): what's on screen counts then.
+    const up = new MutationObserver(back)
+    for (let el = box.parentElement; el; el = el.parentElement) up.observe(el, { attributes: true, attributeFilter: ['inert', 'class', 'hidden', 'style'] })
+    return () => {
+      io.disconnect(); up.disconnect(); seen.clear()
+      for (const e of SIGNS) window.removeEventListener(e, onSign, { capture: true })
+      document.removeEventListener('visibilitychange', back)
+    }
+  }, [chatId, root, again, seen, said])
+}
 
 /** The fields a suggestion would change, in a routine's own names. Nothing here is applied until it is reviewed and saved. */
 export type RoutinePatch = { cron?: string; delivery?: Delivery; quiet?: boolean; watch?: string; only_when?: string }
@@ -133,7 +216,8 @@ export function adviseRoutines(routines: Routine[], stats: RoutineStats[], runs:
           accept: { kind: 'edit', label: 'Review as a card', patch: { delivery: 'card' } }, rehearse: true })
         continue
       }
-      if (perWeek >= 7 && !r.quiet) {
+      // Not while Needs you asks whether to keep it (nobody reads it): that card offers the digest already.
+      if (perWeek >= 7 && !r.quiet && !s?.asked) {
         out.push({ key: `noisy:${r.id}`, sig: String(recent[0].id), kind: 'noisy', routineId: r.id, tone: 'tip',
           title: `“${name}” messages you about ${perWeek} times a week`,
           why: [`All of its last ${recent.length} results came to you right away (${s!.runs} runs in 30 days).`,
@@ -275,5 +359,42 @@ export function RoutineAdvice({ chatId, items, routines, busy, onReview, onPause
       {open && live.length > SHOWN && <button type="button" className="linkish ra-more" aria-expanded={all} onClick={() => setAll(!all)} data-testid="routine-advice-more">
         {all ? 'Show fewer' : `Show ${live.length - SHOWN} more`}</button>}
     </section>
+  )
+}
+
+/**
+ * Needs you's question about routines nobody reads: Keep (asked again no sooner than in 60 days), Pause, or Move to
+ * digest. Each button acts on that routine once, and only while the question still stands: if one of its results was
+ * opened meanwhile, or it was changed, nothing changes and it says so.
+ */
+export function UnreadRoutines({ list, where, reload, said }: { list: UnreadRoutine[]; where: (chat: number) => string; reload: () => unknown; said: (routine: number, text: string) => void }) {
+  const botOf = useContext(Bots)
+  const [busy, setBusy] = useState<number | null>(null)
+  const answer = (u: UnreadRoutine, a: 'keep' | 'pause' | 'digest') => {
+    setBusy(u.routine_id)
+    invoke<string>('unread_answer', { routineId: u.routine_id, answer: a })
+      .then(t => said(u.routine_id, `“${clip(u.prompt, 50)}”: ${t}`), e => tell(String(e)))
+      .finally(() => { setBusy(null); reload() })
+  }
+  return (
+    <div className="group">
+      {list.map(u => {
+        const b = botOf(u.bot_id), name = `“${clip(u.prompt, 50)}”`
+        return (
+          <div key={u.routine_id} className="inbox-row" data-testid={`unread-${u.routine_id}`}>
+            <Avatar id={b.id} name={b.name} size={28} still />
+            <div className="inbox-main">
+              <div className="inbox-title selectable">{name}</div>
+              <div className="inbox-desc">{UNSEEN[u.seen](u.unread)} {b.name} in {where(u.chat_id)}.</div>
+            </div>
+            <div className="row-ctl">
+              <button className="btn btn-sm" disabled={busy === u.routine_id} title="Mimir asks again no sooner than in 60 days" aria-label={`Keep ${name}`} onClick={() => answer(u, 'keep')}>Keep</button>
+              <button className="btn btn-sm" disabled={busy === u.routine_id} aria-label={`Pause ${name}`} onClick={() => answer(u, 'pause')}><Icon name="pause" size={13} />Pause</button>
+              {u.digest && <button className="btn btn-sm" disabled={busy === u.routine_id} title="Its results come together with others once a day" aria-label={`Move ${name} to the daily digest`} onClick={() => answer(u, 'digest')}>Move to digest</button>}
+            </div>
+          </div>
+        )
+      })}
+    </div>
   )
 }

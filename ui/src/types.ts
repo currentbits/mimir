@@ -15,9 +15,18 @@ export type Bot = {
 
 /** What a rehearsal did. `run`: its own run in Activity; `input`: what a real run would have been handed that it ran on
  * (the meeting, the email, what changed on the watched page); `missing`: why it had none of something. */
-export type Rehearsed = { reply: string; would: string[]; looked: string[]; run?: number | null; input?: string[]; missing?: string[] }
+/** A routine's likely monthly cost (budget.rs): its runs a month by the schedule (none: events or once), at the average
+ *  of its last runs, or with none yet the rehearsal's. Money only when every run it goes by had a price. */
+export type Projection = { basis: 'runs' | 'rehearsal' | 'none'; runs: number; per_run: number; per_run_usd: number | null; runs_month: number | null; month_tokens: number | null; month_usd: number | null }
+
+export type Rehearsed = { reply: string; would: string[]; looked: string[]; run?: number | null; input?: string[]; missing?: string[]; cost?: Projection | null }
 
 export type Chat = { chat_id: number; title: string; memories: number; channel: string; guest?: boolean; household?: boolean; family?: boolean; private?: boolean }
+
+/** A bot in a group chat; one that left (taken out or deleted) keeps its name, for what it said there. */
+export type Member = { bot_id: number; name: string; gone: boolean }
+/** A group chat: the name you gave it ("" for none: it's called after its bots) and who is or was in it. */
+export type GroupInfo = { chat_id: number; name: string; members: Member[] }
 
 export type Kind = 'convention' | 'knowledge' | 'task'
 
@@ -66,7 +75,15 @@ export type Account = { installed: boolean; signed_in?: boolean; version?: strin
 
 export type Model = { id: string; tools: boolean | null; name?: string }
 
-export type Hold = { key: string; bot_id: number; routine_id: number | null; routine?: string | null; person?: string | null; until: number; why: string; cap: boolean }
+/** A monthly budget against this month's spending (budget.rs): money where the account reports prices, else tokens. */
+export type BudgetUse = { scope: string; unit: 'usd' | 'tokens'; amount: number; spent: number; unpriced: number; pct: number; waived: boolean; held: boolean
+  /** In money, but its bots now use accounts without prices: it counts nothing. */
+  stale: boolean
+  /** In money, and a bot in it uses Claude: list prices, not a bill on a Claude plan. */
+  list_price: boolean }
+
+/** `budget`: a monthly budget's hold (key hold:budget:…), with where that budget stands. */
+export type Hold = { key: string; bot_id: number; routine_id: number | null; routine?: string | null; person?: string | null; until: number; why: string; cap: boolean; budget?: BudgetUse | null }
 
 /** A chat's goal: one lasting objective its bot works on until it's done. */
 /** review: the bot says it's done, but the log can only show part of it (it asked, or saved something): you close it. */
@@ -78,7 +95,14 @@ export type Goal = { id: number; bot_id: number; chat_id: number; text: string; 
 export type RuleHint = { tool: string; site: string | null; times: number; bot_id: number }
 export type Inbox = { approvals: Approval[]; missed: Approval[]; failed: Run[]; holds?: Hold[]; goals?: Goal[]; suggestions: { chat_id: number; count: number }[]; unconfirmed?: { chat_id: number; count: number }[]; rule_hints?: RuleHint[]; mail?: HandedOver[]; server_update?: { current: string; latest: string; how: string } | null; damage?: string | null
   /** Routines paused since then because you were away; your next message (or Resume) starts them again. */
-  away?: number | null }
+  away?: number | null
+  /** Monthly budgets past 50, 75 or 90% this month, until dismissed; and money budgets that no longer count anything. */
+  budgets?: { budget: BudgetUse; routine: string | null }[]
+  /** Routines whose results nobody opens: keep, pause or move to the digest? */
+  unread?: UnreadRoutine[] }
+
+/** A routine nobody reads: its last `unread` results weren't opened. `digest`: Move to digest is offered. */
+export type UnreadRoutine = { routine_id: number; bot_id: number; chat_id: number; prompt: string; unread: number; digest: boolean; seen: 'app' | 'chat' | 'mixed' }
 
 /** A reply to a bot's email it handed to you instead of answering: who, what, and the bot's one line. */
 export type HandedOver = { id: number; bot_id: number; chat_id: number; account: string; from: string; subject: string; summary: string; at: number }

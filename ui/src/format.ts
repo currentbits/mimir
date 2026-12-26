@@ -1,4 +1,5 @@
 // Plain helpers: bot pigments and human-friendly time/schedule text.
+import type { Projection } from './types'
 
 // ---------------- bots: a pigment each ----------------
 
@@ -118,3 +119,28 @@ export function schedule(cron: string): string {
 
 export const tok = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n)
 export const usd = (n: number) => n < 0.01 && n > 0 ? '<$0.01' : `$${n.toFixed(2)}`
+
+/** A monthly budget's amount in its unit: $4.20 or 1.2M tokens. */
+export const amountOf = (unit: 'usd' | 'tokens', n: number) => unit === 'usd' ? usd(n) : `${tok(n)} tokens`
+
+/** What a routine may use in a month, for its card (which has its schedule already): "About 504k tokens a month at this
+ *  pace"; null before a run or rehearsal, or without a schedule. */
+export function monthText(p?: Projection | null): string | null {
+  if (!p || p.basis === 'none' || p.runs_month == null) return null
+  const month = p.month_usd != null ? usd(p.month_usd) : `${tok(p.month_tokens ?? 0).replace('.0', '')} tokens`
+  return `About ${month} a month ${p.basis === 'runs' ? 'at this pace' : 'at its rehearsal’s use'}`
+}
+
+/** "Runs 48 times a day, about $0.90 a month at the last runs' average": from real numbers only, none before a run
+ *  or rehearsal. `perRun`: also the cost of one run when it has no schedule (the routine card already says it). */
+export function costText(p?: Projection | null, perRun = true): string | null {
+  if (!p || p.basis === 'none') return null
+  const at = p.basis === 'runs' ? (p.runs === 1 ? 'at the last run’s use' : 'at the last runs’ average') : 'at this rehearsal’s use'
+  const each = p.per_run_usd != null ? usd(p.per_run_usd) : `${tok(p.per_run)} tokens`
+  if (p.runs_month == null) return perRun ? `About ${each} a run, ${at}` : null
+  const n = p.runs_month, perDay = n / 30, perWeek = n * 7 / 30
+  const times = (k: number) => { const r = Math.round(k); return r <= 1 ? 'once' : r === 2 ? 'twice' : `${r} times` }
+  const often = perDay >= 0.95 ? `${times(perDay)} a day` : perWeek >= 0.95 ? `${times(perWeek)} a week` : `${times(n)} a month`
+  const month = p.month_usd != null ? usd(p.month_usd) : `${tok(p.month_tokens ?? 0)} tokens`
+  return `Runs ${often}, about ${month} a month ${at}`
+}

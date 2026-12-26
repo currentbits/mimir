@@ -61,9 +61,10 @@ for the digest waits for that digest even though the work is finished.
 
 ## Budget for routines
 
-Open **Settings** and search for **Usage forecast**. The forecast uses recent usage and the remaining
-schedule to estimate today’s total. The monthly estimate extends the past seven complete days’ average
-over 30 days. Token estimates use the [same weighting as daily caps](routines.md#caps).
+Open **Settings** and search for **Usage forecast**. **This month** shows what was spent since the 1st and where
+the month is heading at this pace, with a [monthly budget](routines.md#monthly-budgets) for each bot and routine. The
+forecast for today uses recent usage and the remaining schedule. Token estimates use the
+[same weighting as daily caps](routines.md#caps).
 Cache reads count at a tenth of their size. A forecast is a planning estimate. A burst of activity, a
 long reply or a different model can change actual usage.
 

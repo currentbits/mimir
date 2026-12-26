@@ -41,7 +41,7 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
         (
             "meeting_search",
             "The user's meetings and calls, transcribed by Mimir. With a query: transcript lines that mention it \
-             (words, a name, a topic), with their meeting id. Without: the latest meetings. Then meeting_read for a whole \
+             (words, a name), with their meeting id. Without: the latest meetings. Then meeting_read for a whole \
              transcript. 'Me' is the user; everyone else is 'Others', or 'Speaker 1', 'Speaker 2'… (or their names) \
              once voices are told apart.",
             json!({"type":"object","properties":{"query":{"type":"string","description":"a word or phrase; omit for the latest meetings"}}}),
@@ -76,8 +76,8 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             "calendar_create",
             "Add one event straight to the user's calendar (the one they connected for this in Mimir: Google Calendar, \
              iCloud, Fastmail…). They approve it on a card first. No invitees and no repeats: only the event itself. \
-             Mimir says if it overlaps something already there, so there's no need to look at the calendar first. When \
-             this is offered, use it instead of calendar_add.",
+             Mimir says if it overlaps something, so no need to look at the calendar first. When offered, use it \
+             instead of calendar_add.",
             json!({"type":"object","properties":{
                 "title":{"type":"string"},
                 "start":{"type":"string","description":"YYYY-MM-DD HH:MM, the user's local time; or YYYY-MM-DD for all day"},
@@ -105,7 +105,7 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
         (
             "email_send",
             "Send an email as the user, once they asked you to. They approve every email on a card (who it's to, the subject \
-             and the text), so don't also ask in your reply: call this and the card asks. Short emails only (the whole thing must fit on their approval card); for anything \
+             and the text), so don't also ask in your reply: call this and the card asks. Short emails only (it must fit on the card); for anything \
              longer, or when unsure, use email_draft. With reply_to (an id from email_search) it's a reply in that thread.",
             json!({"type":"object","properties":{
                 "account":{"type":"string","description":"the mailbox (its address) it's from or in; default: the first"},
@@ -162,8 +162,8 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             "file_write",
             "Write a text file in this chat's workspace: mode create (new file), replace (the old version is kept) or \
              append. For things too long for a memory: running notes, a to-do list, a draft, research findings. Mode part \
-             only when the person selected part of this file and asked for a change: content is then the new text of that \
-             part alone, and the rest stays as it is.",
+             only when the person selected part of this file and asked for a change: content is then that part's new \
+             text alone; the rest stays.",
             json!({"type":"object","properties":{
                 "path":{"type":"string","description":"relative, like notes/trip.md"},
                 "content":{"type":"string"},
@@ -172,9 +172,9 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "file_export",
-            "Copy a workspace file, or a folder with everything in it, to a folder on the user's machine (the one Mimir \
-             runs on), like ~/.claude/skills or ~/Documents/plans: the only way to put files outside the workspace. The \
-             user approves it on a card that shows where and which files. A folder lands as a folder of its name. Never \
+            "Copy a workspace file, or a folder with everything in it, to a folder on the machine Mimir runs on \
+             (~/.claude/skills, ~/Documents/plans): the only way to put files outside the workspace. The user approves \
+             it on a card showing where and which files. A folder lands as a folder of its name. Never \
              into system folders, the home folder itself, or hidden ones like ~/.ssh; if the user set export folders, \
              only into those (the error lists them).",
             json!({"type":"object","properties":{
@@ -216,7 +216,7 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
         (
             "shell_run",
             "Run a command in your working folder (only if the user turned it on for you): build, test, convert or tidy \
-             files there. The user approves each command on a card that shows it exactly. It runs sandboxed: no network, \
+             files there. The user approves each command on a card showing it exactly. It runs sandboxed: no network, \
              nothing written outside the folder, the rest of their home folder unreadable, 60 seconds at most. Paths are \
              relative to the folder.",
             json!({"type":"object","properties":{
@@ -230,10 +230,10 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "send_file",
-            "Send a file to this chat with your reply, as the proof of work: a file from the workspace (path), or a \
+            "Send a file to this chat with your reply, as proof of work: a file from the workspace (path), or a \
              screenshot of your computer's screen as it is now (screenshot=true; after a booking or a form, say). It \
              arrives after your reply as a photo or document. Up to 5 per reply; a folder (path) goes as one zip of \
-             everything in it, so send several files that belong together that way. For a Word document, PDF or spreadsheet, \
+             everything in it, so send files that belong together that way. For a Word document, PDF or spreadsheet, \
              write the content to the workspace first (markdown: headings, lists, tables; or CSV for a spreadsheet) and \
              send it with format.",
             json!({"type":"object","properties":{
@@ -241,6 +241,19 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
                 "format":{"type":"string","enum":["docx","xlsx","pdf"],"description":"send the file made into this: docx or pdf from markdown, xlsx from CSV or the first markdown table"},
                 "screenshot":{"type":"boolean","description":"send your computer's screen instead"}
             }}),
+        ),
+        (
+            "chart",
+            // Short: the built-in tools are at their budget. The limits, gaps (null) and "no table too" come back in its
+            // errors and its result.
+            "A line (over time) or bar chart under your reply: spending, prices, habits.",
+            json!({"type":"object","properties":{
+                "title":{"type":"string"},
+                "kind":{"type":"string","enum":["line","bar"]},
+                "labels":{"type":"array","items":{"type":"string"}},
+                "series":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"values":{"type":"array","items":{"type":"number"}}}}},
+                "unit":{"type":"string"}
+            },"required":["title","kind","labels","series"]}),
         ),
         (
             "memory_forget",
@@ -274,9 +287,9 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             "goal_set",
             "Set this chat's goal: one lasting objective you keep working on across turns until it's done (\"find a plumber \
              who can come this week\", \"get the insurance refund paid\"), when the person asks you to see something through. \
-             goal in their words, done_when what has to be true for it to be done. While it's on, the follow-ups \
-             you book here and tasks you hand to other bots belong to it (routines the person asks for stay theirs): when you're waiting on something, book a \
-             follow-up (routine_create with at and followup=true) rather than letting it drop. budget: a token limit the \
+             goal in their words, done_when what has to be true for it to be done. While it's on, follow-ups \
+             you book here and tasks you hand to other bots belong to it (routines the person asks for stay theirs): waiting on something, book a \
+             follow-up (routine_create with at and followup=true) rather than let it drop. budget: a token limit the \
              person gave for it, if any. One goal per chat; the person sees it pinned and can pause or remove it.",
             json!({"type":"object","properties":{"goal":{"type":"string"},"done_when":{"type":"string"},"budget":{"type":"integer","description":"tokens; only when the person set a limit"}},"required":["goal","done_when"]}),
         ),
@@ -284,8 +297,8 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             "goal_update",
             "Update this chat's goal after working on it: progress is one line on where it stands now. status: active \
              (still going), blocked (waiting on the person: say what for in why, and ask them in your reply), or done. \
-             done only when its done condition holds and the run log shows something done about it (an email sent to the \
-             people it's about, an event added, a file or card saved): otherwise it's refused, and you say what's left. \
+             done only when its done condition holds and the run log shows something done about it (an email sent, an \
+             event added, a file or card saved): otherwise it's refused, and you say what's left. \
              When the condition is something only others can make true (the money arrived, they replied) or a result the \
              person should check, done puts it up for their review instead: its follow-ups stay on until they close it.",
             json!({"type":"object","properties":{"progress":{"type":"string"},"status":{"type":"string","enum":["active","blocked","done"]},"why":{"type":"string","description":"blocked: what you need from the person"}},"required":["progress"]}),
@@ -299,7 +312,7 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
              again. Markdown only: text, checklists (- [ ] item / - [x] item), tables and links; never HTML. Up to 6,000 \
              characters. For a tracker, keep each row's first cell (or \"- label: value\" label) the same from one version to \
              the next: the app shows what changed by it.",
-            json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"reset_ticks":{"type":"boolean","description":"only when the person asked to clear their ticks"},"part":{"type":"boolean","description":"only when the person selected part of this card and asked for a change: body is then the new text of that part alone, and the rest stays as it is"}},"required":["title","body"]}),
+            json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"reset_ticks":{"type":"boolean","description":"only when the person asked to clear their ticks"},"part":{"type":"boolean","description":"only when the person selected part of this card and asked for a change: body is then that part's new text alone; the rest stays"}},"required":["title","body"]}),
         ),
         (
             "routine_update",
@@ -326,9 +339,9 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
         (
             "ask_choice",
             "Ask the person one question with 2 to 4 short answers they can tap instead of typing (which time, which \
-             option, yes or no). The question and its buttons show under your reply, with \"Something else\" for anything \
-             else, and their tap comes back as their next message. So end your reply after this, without repeating the \
-             question or the options. It's not an OK for an action: a tool that needs one asks with its own card.",
+             option, yes or no). They show under your reply, with \"Something else\" for anything else; a tap comes \
+             back as their next message. So end your reply here, without repeating the question or options. It's not \
+             an OK for an action: a tool that needs one asks with its own card.",
             json!({"type":"object","properties":{
                 "question":{"type":"string"},
                 "options":{"type":"array","items":{"type":"string"},"minItems":2,"maxItems":4,"description":"short answers, a few words each"}
@@ -337,8 +350,8 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
         (
             "progress_set",
             "Keep a checklist for a task with several steps (research, a booking, filling in a form): the person sees it \
-             above your reply as you work. Set the steps when you start, then call again with the same list, ticking each \
-             step as it's done. Steps still open when you finish get you one more turn to do them or say what blocks \
+             above your reply as you work. Set the steps when you start, then call again with the same list, ticking \
+             steps as they're done. Steps still open when you finish get you one more turn to do them or say what blocks \
              them. Skip it for a quick answer.",
             json!({"type":"object","properties":{
                 "steps":{"type":"array","maxItems":50,"items":{"type":"object","properties":{
@@ -371,10 +384,10 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             "ask_bot",
             "Hand a task to another of the user's bots (see <team>) and get its answer back. It works with its own \
              tools and the same memory of this user. Use it when the task fits that bot's role better than yours. \
-             For a long task, set later: you get an answer straight away and can reply to the person; when the other \
-             bot is done, its result comes back to you in this chat and you tell them. Set in_own_chat when the work \
-             should be that bot's own (\"each in its own bot\", \"show it in its chat\"): it does the task in its own chat \
-             with the person, keeps its answer there and saves files in its own folder; you get a link to it. Either way \
+             For a long task, set later: you can reply to the person now; its result comes back to you in this chat \
+             when it's done, and you tell them. Set in_own_chat when the work should be that bot's own (\"each in its \
+             own bot\", \"show it in its chat\"): it works in its own chat with the person and keeps its answer there; \
+             you get a link. Either way \
              its files go to its own workspace, not yours: to give it files, list them in files (copied into its \
              workspace) instead of pasting them into the task.",
             json!({"type":"object","properties":{
@@ -386,10 +399,18 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             },"required":["bot","task"]}),
         ),
         (
+            "bring_in",
+            "In a group chat: have one other bot of the group answer after you, when the question needs it. Once per reply; then end yours.",
+            json!({"type":"object","properties":{
+                "bot":{"type":"string","description":"its name"},
+                "reason":{"type":"string","description":"why, in a few words"}
+            },"required":["bot","reason"]}),
+        ),
+        (
             "bot_create",
             "Create a new bot for a job the user asks for (an SEO bot, a research bot): a name, its role (standing \
-             instructions: what it's for and how it works), and optionally which of your tools it gets (default: the same \
-             as yours). It uses your AI account and the same memory of this user. The user approves it first. Then hand it \
+             instructions: what it's for and how it works), and optionally which of your tools it gets. It uses your AI \
+             account and the same memory of this user. The user approves it first. Then hand it \
              tasks with ask_bot; the user can chat with it in the app and connect a messaging app there.",
             json!({"type":"object","properties":{
                 "name":{"type":"string","description":"short, e.g. 'Scout', up to 40 characters"},
@@ -464,7 +485,7 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             "computer_handoff",
             "Ask the person to take over your computer for a step only they should do: a sign-in computer_signin can't \
              do, a verification code, a captcha, or paying. Never type passwords, codes or card numbers yourself, and don't try to solve a captcha. \
-             Say in reason what's needed (\"sign in to Padel Club\", \"enter the code sent to your phone\"). Mimir sends them \
+             Say in reason what's needed (\"enter the code sent to your phone\"). Mimir sends them \
              a link to the live screen and waits up to 10 minutes until they give it back; then take a screenshot and carry on.",
             json!({"type":"object","properties":{"reason":{"type":"string"}},"required":["reason"]}),
         ),

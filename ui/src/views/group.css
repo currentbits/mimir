@@ -1,0 +1,46 @@
+/* Making or changing a group chat (group.tsx): the ask dialog's look, with a list of bots to tick. */
+.group-box { width: min(460px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; }
+.group-title { display: flex; align-items: center; gap: 8px; margin: 0; font: 600 16px/1.3 var(--serif); }
+.group-pick { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; min-width: 0; }
+.group-pick legend { padding: 0; margin-bottom: 2px; }
+.group-checks { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr)); gap: 2px 12px; }
+.group-check { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 8px; margin: 0 -8px; border-radius: 8px; font-size: 13.5px; min-width: 0; cursor: pointer; }
+.group-check:hover { background: var(--hover); }
+.group-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent-fill); }
+.group-check:has(input:disabled) { opacity: 0.5; cursor: default; }
+.group-actions { flex-wrap: wrap; }
+.group-more { display: flex; gap: 4px; margin-right: auto; }
+/* In the chat: who was brought in, and the faces of a group's bots in its header. */
+.group-faces { display: inline-flex; flex: none; }
+.group-faces > * + * { margin-left: -7px; }
+.group-faces > * { border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); }
+@media (pointer: coarse) {
+  .group-check { min-height: 44px; }
+}
+/* The sidebar's way to make one, beside its Chats heading. */
+.rail-label .label-add { display: inline-flex; align-items: center; justify-content: center; gap: 3px; height: 22px; padding: 0 6px; margin: -4px -4px -4px 0; font: inherit; border: 0; border-radius: 6px; background: none; color: var(--text-3); }
+.rail-label .label-add:hover { background: var(--hover); color: var(--text); }
+@media (pointer: coarse) {
+  .rail-label .label-add { min-width: 44px; height: 44px; padding: 0 12px; margin: -14px -12px -14px 0; }
+}
+/* Under the app's own confirmations (Clear, Delete), which open on top of it. */
+.group-backdrop { z-index: 99; }
+/* The @ list's name the arrow keys are on (Enter or Tab fills it in). */
+.mention-pick button.on { box-shadow: 0 0 0 2px var(--accent-fill); }
+/* A group's header on a narrow screen: two faces and "+3" past three bots, and its name before the word "Group". */
+/* Solid underneath, so the count never shows the face it overlaps through it. */
+.group-more-faces { display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 10px; background: linear-gradient(var(--hover), var(--hover)), var(--surface); color: var(--text-2); font-size: 10.5px; font-weight: 600; }
+.group-more-faces.narrow { display: none; }
+.chat-pill:has(.group-faces) { min-width: 0; }
+@media (max-width: 420px) {
+  .chat-pill .group-tag { display: none; }
+  /* On a phone the header shows one face and how many more, the empty chat less padding (its faces stay below the header). */
+  .chat-pill .group-faces > .avatar ~ .avatar, .chat-pill .group-more-faces.wide { display: none; }
+  .chat-pill .group-more-faces.narrow { display: grid; }
+  .chat-pill:has(.group-faces) { gap: 6px; padding-right: 12px; }
+  .empty:has(> .group-faces) { padding: 20px 16px; }
+}
+/* Long names wrap or end in "…" inside the dialog, never past it. */
+.group-checks > li { min-width: 0; }
+.group-check > span:not(.avatar) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-pick .hint { overflow-wrap: anywhere; }

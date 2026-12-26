@@ -29,6 +29,8 @@ pub fn ctx_from_args(db: crate::db::Db, args: &[String]) -> Result<ToolCtx> {
     ctx.unattended = args.iter().any(|a| a == "--unattended");
     ctx.rehearsal = args.iter().any(|a| a == "--rehearsal");
     ctx.try_skill = flag("--try-skill");
+    // Only that it's a round's reply: whose words it answers, and what was said there, stay with the parent.
+    ctx.group = args.iter().any(|a| a == "--group-round").then(Default::default);
     // The flag from the parent, or the run itself: a server started again mid-run (grok resuming a session, a CLI
     // restarting its servers) must not forget that this run already read untrusted content.
     if args.iter().any(|a| a == "--tainted")

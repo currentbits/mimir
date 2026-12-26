@@ -151,7 +151,7 @@ impl Db {
              ORDER BY bm25(messages_fts) LIMIT ?4",
         )?;
         let v = st
-            .query_map(params![q, chat, exclude_run, limit as i64, range.0, range.1], |r| Ok(ChatHit { id: r.get(6)?, ts: r.get(0)?, bot_id: r.get(1)?, role: r.get(2)?, excerpt: r.get(3)?, tainted: r.get(4)?, routine: r.get(5)? }))?
+            .query_map(params![q, chat, exclude_run, limit as i64, range.0, range.1], |r| Ok(ChatHit { id: r.get(6)?, ts: r.get(0)?, bot_id: r.get(1)?, role: r.get(2)?, excerpt: crate::chart::plain(&r.get::<_, String>(3)?), tainted: r.get(4)?, routine: r.get(5)? }))?
             .collect::<Result<_, _>>()?;
         Ok(v)
     }
@@ -182,7 +182,8 @@ impl Db {
                AND (?4 IS NOT NULL OR id > coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key='fresh:' || ?1 || ':' || ?2), 0))
              ORDER BY id DESC LIMIT ?3",
         )?;
-        let mut v: Vec<(String, String)> = st.query_map(params![bot, chat, n as i64, until], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        // A chart it drew comes back as its numbers in words, not as a chart line it might write out by hand.
+        let mut v: Vec<(String, String)> = st.query_map(params![bot, chat, n as i64, until], |r| Ok((r.get(0)?, crate::chart::for_bot(&r.get::<_, String>(1)?))))?.collect::<Result<_, _>>()?;
         v.reverse();
         Ok(v)
     }
@@ -232,11 +233,11 @@ impl Db {
             )
             .optional()?;
         Ok(match last {
-            Some((role, text, trigger)) if role == "assistant" => match trigger.as_deref() {
-                None => Some(("message", text)),
-                Some("message") => None,
-                Some("delegated") => Some(("task another bot handed you", text)),
-                Some(_) => Some(("routine result", text)),
+            Some((role, text, trigger)) if role == "assistant" => match (trigger.as_deref(), crate::chart::for_bot(&text)) {
+                (None, text) => Some(("message", text)),
+                (Some("message"), _) => None,
+                (Some("delegated"), text) => Some(("task another bot handed you", text)),
+                (Some(_), text) => Some(("routine result", text)),
             },
             _ => None,
         })

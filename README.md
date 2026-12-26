@@ -86,3 +86,6 @@ TELEGRAM_BOT_TOKEN=123:abc mimir serve         # or one bot from the command lin
 
 Mimir is licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only).
 If you run a modified version as a service for others, you must share your changes under the same license.
+
+The font in charts sent to chat apps, `crates/mimir-core/fonts/MimirChartSans-Regular.ttf`, is a cut-down Liberation Sans
+under the SIL Open Font License 1.1 ([its licence](crates/mimir-core/fonts/OFL.txt)).

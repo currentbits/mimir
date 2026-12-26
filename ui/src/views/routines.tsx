@@ -1,26 +1,29 @@
 import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { inDesktop, invoke, remoteServer } from '../api'
-import { ahead, fullDay, fullTime, IDLE, schedule, tok, untilText, usd } from '../format'
+import { ahead, monthText, fullDay, fullTime, IDLE, schedule, tok, untilText, usd } from '../format'
 import { ask, Avatar, Empty, Icon, Switch } from '../ui'
 import { RulePreview } from './whynow'
 import { dueOf, SaveTask, titleOf } from './capture'
 import { Menu, Paused, pausedText } from './chat'
 import { RUN_DOT, skillSlug, useLoad, Bots, when, RehearsalResult, LOCAL } from '../shared'
-import type { Run, Delivery, Bot, Skill, Routine, Rehearsed, Chat } from '../types'
-import { adviseRoutines, RoutineAdvice, type Advice, type RoutinePatch, type RoutineStats } from './routine-advice'
+import type { Run, Delivery, Bot, Skill, Routine, Rehearsed, Chat, Projection } from '../types'
+import { adviseRoutines, READ_TITLE, READ_WORD, RoutineAdvice, type Advice, type RoutinePatch, type RoutineStats } from './routine-advice'
 import { WorkflowGallery, WorkflowSetup, type Workflow, type WorkflowDraft } from './workflows'
 import './forms.css'
 
 const RUN_WORD: Record<Run['status'], string> = { ok: 'Ran', error: 'Failed', missed: 'Missed', running: 'Running', unchanged: 'Nothing changed, so no AI run' }
 
 /** Under a routine: its last runs as dots (oldest left), and what it used in 30 days. */
-function RoutineHealth({ s, onReset }: { s?: RoutineStats; onReset?: () => void }) {
-  if (!s || (!s.last.length && !s.ignored?.length)) return null
+function RoutineHealth({ s, month, id, onReset }: { s?: RoutineStats; month: string | null; id: number; onReset?: () => void }) {
+  const cost = month && <span data-testid={`routine-cost-${id}`}>{month}</span>
+  if (!s || (!s.last.length && !s.ignored?.length)) return cost && <div className="rh">{cost}</div>
   const each = s.runs ? Math.round(s.tokens / s.runs) : 0
   return (
     <div className="rh">
       <span className="rh-dots" aria-label="Last runs">{[...s.last].reverse().map((m, i) => <span key={i} className={'dot ' + RUN_DOT[m.status]} title={`${RUN_WORD[m.status]} · ${fullTime(m.at)}${m.tokens ? ` · ${tok(m.tokens)} tokens` : ''}`} />)}</span>
       {s.runs > 0 && <span>30 days: {s.runs} {s.runs === 1 ? 'run' : 'runs'}{each ? ` · about ${tok(each)} tokens each` : ''}{s.cost_usd ? ` · ${usd(s.cost_usd)} API-equivalent` : ''}</span>}
+      {s.read && <span title={READ_TITLE[s.read[2]]} data-testid="routine-read">{READ_WORD[s.read[2]]} {s.read[0]} of the last {s.read[1]}</span>}
+      {cost}
       {!!s.unchanged && <span title="Mimir looked and nothing had changed, so the AI didn't run">{s.unchanged} unchanged, free</span>}
       {!!s.ignored?.length && <span title={`Left out because they change on every load:\n${s.ignored.join('\n')}`}>
         ignoring {s.ignored.length} {s.ignored.length === 1 ? 'line' : 'lines'} that change on every load{onReset && <> · <button type="button" className="linkish" onClick={onReset}>Reset</button></>}</span>}
@@ -417,6 +420,7 @@ function DraftBanner({ kicker, title, children, testId, onBack, back }: { kicker
 export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number; bots: Bot[]; initialRoutine?: number }) {
   const rows = useLoad(() => invoke<Routine[]>('routines', { chatId }), [chatId])
   const stats = useLoad(() => invoke<RoutineStats[]>('routine_stats', { chatId }), [chatId], 30000)
+  const costs = useLoad(() => invoke<Record<string, Projection>>('routine_costs', { chatId }), [chatId], 60000)
   const botOf = useContext(Bots)
   const pausedOf = useContext(Paused)
   const [err, setErr] = useState<string | null>(null)
@@ -580,7 +584,7 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
                     <div className="rm"><span className="rt">{when(r)}{r.followup && <span className="badge" title="The bot booked this on its own, to check back. Delete it to cancel.">Follow-up</span>}{r.for_goal && <span className="badge" title="Booked for this chat's goal: it goes when the goal is done or removed">For the goal</span>}{!!r.ends && <span className="badge" title="Its last run is the last one before this; then it’s gone">Until {untilText(r.ends)}</span>}{r.quiet && <span className="badge" title="Read-only; speaks up only when something needs your attention">Quiet</span>}{r.failing ? <span className="badge" title="Mimir paused it after it failed 10 times in a row; Resume in Needs you, or turn it back on here">Paused: kept failing</span> : (r.paused || held !== undefined) ? <span className="badge">Paused</span> : r.goal_held && <span className="badge" title="Its goal is paused or done; it runs again when the goal is resumed">Paused (goal)</span>}{r.delivery === 'digest' && <span className="badge" title="Collected into your daily digest">In digest</span>}{r.delivery === 'log' && <span className="badge" title="Not sent; see Activity">Log only</span>}{r.delivery === 'card' && <span className="badge" title="Updates a card pinned at the top of the chat; nothing is sent">On a card</span>}{r.urgent && <span className="badge" title={`Comes through right away if: ${r.urgent}`}>Urgent if…</span>}{r.quiet && r.watch && <span className="badge" title="Mimir looks first and only runs the AI when this changed">Watching {r.watch === 'mail' ? 'mail' : (() => { try { return new URL(r.watch).host } catch { return r.watch } })()}</span>}</span><span>·</span><Avatar id={b.id} name={b.name} size={18} still /><span>{b.name}</span><span className="rn-dot">·</span><span className="rn">{r.failing ? `Failed ${r.fails ?? 10} times in a row, so it won’t run until you turn it back on` : r.paused ? 'Won’t run until you turn it back on' : held !== undefined ? `${pausedText(held)} with ${b.name}; ${r.once ? 'it runs once then' : 'runs in between are skipped, not caught up'}` : r.goal_held ? 'Waits while its goal is paused' : r.once && !r.cron && r.next_fire >= IDLE ? 'Running, or waits for you in Needs you' : r.next_fire >= IDLE ? `${r.cron === 'webhook' ? 'Waits for a call' : r.cron.startsWith('github:') ? 'Waits for a GitHub event' : r.cron.startsWith('mail:') ? 'Waits for a matching email' : r.cron.startsWith('slack:') ? 'Waits for a matching Slack message' : 'No matching event on the calendar this week'}${r.once ? ', then it’s gone' : ''}` : `${r.once ? 'Runs' : 'Next run'} ${ahead(r.next_fire)}${r.once ? ', then it’s gone' : ''}`}</span></div>
                     {r.only_when && <div className="hint selectable">Only when {r.only_when}</div>}
                     {(r.cron === 'webhook' || r.cron.startsWith('github:')) && <WebhookAddress chatId={chatId} id={r.id} />}
-                    <RoutineHealth s={stats.data?.find(x => x.id === r.id)} onReset={() => invoke('reset_watch_noise', { chatId, id: r.id }).then(stats.reload, e => setErr(String(e)))} />
+                    <RoutineHealth id={r.id} month={monthText(costs.data?.[r.id])} s={stats.data?.find(x => x.id === r.id)} onReset={() => invoke('reset_watch_noise', { chatId, id: r.id }).then(stats.reload, e => setErr(String(e)))} />
                     {rehearsal?.id === r.id && (rehearsal.r ? <RehearsalResult r={rehearsal.r} onClose={() => setRehearsal(null)} /> : <p className="hint">Rehearsing… it runs for real on what a real run would get (its meeting, the latest matching email, the watched page), but anything it would send or change is only described.</p>)}
                   </div>
                   <div className="routine-actions">

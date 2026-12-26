@@ -3,11 +3,13 @@ import { LoadingRows } from '../foundation'
 import { invoke } from '../api'
 import { ago, tok, usd } from '../format'
 import { Markdown, splitSent } from '../markdown'
+import { MARK } from '../chart.core'
 import { ask, Avatar, Empty, Icon } from '../ui'
 import { when, useLoad, Bots, RUN_DOT } from '../shared'
 import type { Run, Routine } from '../types'
 import { explainRun, RunExplanation, type ToolCall } from './run-explanation'
 import { failure } from './inbox'
+import { markRead } from './routine-advice'
 
 type Totals = { runs: number; errors: number; tokens_in: number; tokens_out: number; cost_usd: number }
 
@@ -29,7 +31,7 @@ export function runKind(r: Run, routine?: Routine, botName?: (id: number) => str
 export const runTitle = (r: Run, routine?: Routine, botName?: (id: number) => string) => r.asked || runKind(r, routine, botName)
 
 /** The start of a reply as one plain line: no Markdown marks, links as their words, no tables or sent-file lines. */
-const replyLine = (text: string) => splitSent(text)[0].split('\n').filter(l => !l.trim().startsWith('|')).join('\n')
+const replyLine = (text: string) => splitSent(text)[0].split('\n').filter(l => !l.trim().startsWith('|') && !l.trim().startsWith(MARK)).join('\n')
   .replace(/```[\s\S]*?```/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
   .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '').replace(/[*_`~]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 240)
 
@@ -57,9 +59,11 @@ export function ActivityView({ chatId, initialRun }: { chatId: number; initialRu
   const found = runs.data?.some(r => r.id === initialRun)
   useEffect(() => {
     if (!initialRun || !found) return
+    // Opened straight to a routine's result (from Today, the briefing, a link or a notification): that's reading it.
+    if (runs.data?.find(r => r.id === initialRun)?.trigger === 'routine') void markRead(chatId, initialRun).catch(() => {})
     target.current?.focus({ preventScroll: true })
     target.current?.scrollIntoView({ block: 'center' })
-  }, [initialRun, found])
+  }, [initialRun, found]) // eslint-disable-line react-hooks/exhaustive-deps -- once, when it's found
   const botOf = useContext(Bots)
   const name = (id: number) => botOf(id).name
   const list = runs.data ?? []
@@ -92,7 +96,7 @@ export function ActivityView({ chatId, initialRun }: { chatId: number; initialRu
             const out = runOutcome(r)
             return (
               <div key={r.id} className="run">
-                <button ref={r.id === initialRun ? target : undefined} data-run={r.id} className="runrow" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
+                <button ref={r.id === initialRun ? target : undefined} data-run={r.id} className="runrow" onClick={() => { if (open !== r.id && r.trigger === 'routine') void markRead(chatId, r.id).catch(() => {}); setOpen(open === r.id ? null : r.id) }} aria-expanded={open === r.id}>
                   <span className={'dot ' + RUN_DOT[r.status]} />
                   <span className="run-t">
                     <b>{title}</b>

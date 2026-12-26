@@ -349,10 +349,12 @@ impl Db {
         let cut: Vec<(i64, i64, i64, i64, String, i64)> = {
             let c = self.c();
             let mut st = c.prepare(
-                "SELECT id, bot_id, chat_id, coalesce(conv, chat_id), said, started_at FROM runs r WHERE status='running' AND trigger='message'
-                   AND parent_run IS NULL AND said IS NOT NULL AND chat_id != ?1 AND NOT EXISTS(SELECT 1 FROM messages WHERE run_id = r.id)",
+                // A group chat's later replies in a round keep no message of their own (the first reply saved it).
+                "SELECT id, bot_id, chat_id, coalesce(conv, chat_id), coalesce(said, ''), started_at FROM runs r WHERE status='running' AND trigger='message'
+                   AND parent_run IS NULL AND (said IS NOT NULL OR (chat_id >= ?2 AND chat_id < ?3)) AND chat_id != ?1
+                   AND NOT EXISTS(SELECT 1 FROM messages WHERE run_id = r.id)",
             )?;
-            st.query_map([crate::INCOGNITO_CHAT], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<Result<_, _>>()?
+            st.query_map([crate::INCOGNITO_CHAT, crate::host::GROUP_CHATS, crate::host::API_CHATS], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<Result<_, _>>()?
         };
         let mut notes = vec![];
         let alive = self.setting(crate::live::ALIVE_AT)?.and_then(|v| v.parse().ok());
@@ -394,7 +396,7 @@ impl Db {
             // Saved already when it stopped, just before its reply: not twice.
             let last: Option<(String, String)> =
                 tx.query_row("SELECT role, content FROM messages WHERE bot_id=?1 AND chat_id=?2 ORDER BY id DESC LIMIT 1", [bot, conv], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-            if last.is_none_or(|(role, content)| role != "user" || content != said) {
+            if !said.is_empty() && last.is_none_or(|(role, content)| role != "user" || content != said) {
                 tx.execute("INSERT INTO messages(bot_id, chat_id, role, content, ts) VALUES (?1,?2,'user',?3,?4)", params![bot, conv, said, started])?;
             }
             // Tied to its run: the app shows what it did under the note, and offers to try again.
@@ -764,7 +766,8 @@ impl Db {
     }
 
     pub fn run_reply(&self, id: i64, text: &str) -> Result<()> {
-        self.c().execute("UPDATE runs SET reply=?2 WHERE id=?1", params![id, crate::tools::truncate(text, 4000)])?;
+        // Each chart as its one line: the run log is cut to a length, and read short (a phone, Today, the briefing).
+        self.c().execute("UPDATE runs SET reply=?2 WHERE id=?1", params![id, crate::tools::truncate(&crate::chart::words(text), 4000)])?;
         Ok(())
     }
 
@@ -778,8 +781,8 @@ impl Db {
             )?,
             Err(e) => c.execute("UPDATE runs SET status='error', ended_at=?2, error=?3 WHERE id=?1 AND status='running'", params![id, now(), e])?,
         };
-        // An approved plan only lasts for its run, and so does its hold on the computer and its files to send.
-        c.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [format!("plan:{id}"), format!("outbox:{id}")])?;
+        // An approved plan only lasts for its run, and so does its hold on the computer and its files and charts to send.
+        c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [format!("plan:{id}"), format!("outbox:{id}"), crate::chart::key(id)])?;
         c.execute("DELETE FROM settings WHERE key = 'computer_lease' AND json_extract(value, '$.who') = ?1", [format!("run:{id}")])?;
         Ok(())
     }
@@ -844,7 +847,7 @@ impl Db {
     pub fn delegation_done(&self, id: i64, reply: &str, failed: bool, tainted: bool) -> Result<()> {
         self.c().execute(
             "UPDATE delegations SET status='done', reply=?2, failed=?3, tainted = tainted OR ?4 WHERE id=?1 AND status='running'",
-            params![id, crate::tools::truncate(reply, 8000), failed, tainted],
+            params![id, crate::tools::truncate(&crate::chart::for_bot(reply), 8000), failed, tainted],
         )?;
         Ok(())
     }

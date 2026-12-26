@@ -70,7 +70,9 @@ Each device chooses what it hears about: **Approvals** (on), **Failures** (on: a
 when Mimir pauses one that keeps failing; and a reply Mimir stopped, at its time limit or because nothing
 happened), **Finished work** (off: a routine that has something to tell you, and a
 reply you asked for that took 5 minutes or more), and **Show details** (off). Without details a notification is one
-generic line, like "A routine failed"; with them, the bot, the routine or chat and the first words (secrets masked).
+generic line, like "A routine failed"; with them, the bot, the routine or chat and the first words (secrets masked,
+and [words that may never be sent out](tools-and-safety.md#approve-once-for-a-whole-job) blanked, which leaves an ask
+without its Allow button).
 Anyone who can see the lock screen can read those. Each routine can also say **Always tell me** or **Never**
 ([routines](routines.md#when-routines-speak)). A guest's, a family group's or a chat API token's ask never shows more
 than the generic line, and incognito chats send nothing. Nothing goes in quiet hours: afterwards, what finished or
@@ -192,7 +194,8 @@ away. Mimir keeps the conversation itself: only the last user message of each re
 history is ignored. `"stream": true` gets the whole
 reply as one chunk once it's done. Anything the bot needs approved waits in Needs you as usual, so set up such a bot
 with the tools it needs allowed. The token is shown once and only its hash is kept; delete it there to cut the app off,
-and deleting a bot deletes its tokens.
+and deleting a bot deletes its tokens. When the bot is at a monthly budget (see [Routines](routines.md#monthly-budgets)),
+a request gets `429` with the reason as the error message, until the 1st or until you let it go on.
 
 ## Moving from the desktop app
 

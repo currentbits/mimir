@@ -312,12 +312,14 @@ impl Tg {
                 now.retain(|_, v| *v != base);
                 menus = now;
             }
-            let updates = self.call("getUpdates", json!({"offset": offset, "timeout": 50, "allowed_updates": ["message", "callback_query", "stopped_message_generation", "guest_message"]})).await?;
+            let updates = self.call("getUpdates", json!({"offset": offset, "timeout": 50, "allowed_updates": ["message", "callback_query", "stopped_message_generation", "guest_message", "message_reaction"]})).await?;
             for u in updates.as_array().into_iter().flatten() {
                 offset = offset.max(u["update_id"].as_i64().unwrap_or(0) + 1);
                 self.offset.store(offset, std::sync::atomic::Ordering::Relaxed);
                 let r = if u["callback_query"].is_object() {
                     self.on_button(me, &core, &u["callback_query"]).await
+                } else if let Some((chat, from)) = reaction(&u["message_reaction"]) {
+                    core.reacted(me, &chat, &from)
                 } else if u["guest_message"].is_object() {
                     self.on_guest(me, &core, &u["guest_message"])
                 } else if let Some(chat) = u["stopped_message_generation"]["chat"]["id"].as_i64() {
@@ -557,6 +559,12 @@ impl Tg {
 
 /// Where a message came from: its chat, or with topics on, "chat:topic" for a message in a private chat's topic (Bot
 /// API 9.3), so each topic is its own conversation and replies go back into it.
+/// A reaction someone added to a message (not one taken away): (the chat, who). Only a sign they were there.
+fn reaction(r: &Value) -> Option<(String, String)> {
+    let added = r["new_reaction"].as_array().is_some_and(|a| !a.is_empty());
+    Some((r["chat"]["id"].as_i64()?.to_string(), r["user"]["id"].as_i64().filter(|_| added)?.to_string()))
+}
+
 fn address(m: &Value, topics: bool) -> String {
     let chat = m["chat"]["id"].as_i64().unwrap_or(0);
     match m["message_thread_id"].as_i64().filter(|_| topics && m["is_topic_message"] == true && m["chat"]["type"] == "private") {
@@ -710,5 +718,14 @@ mod tests {
         assert_eq!(crate::own_part(&t), "move this one");
         assert!(t.contains("‹b›Sam‹/b›"), "the quote can't close the tag");
         assert_eq!(crate::own_part("plain"), "plain");
+    }
+
+    #[test]
+    fn a_reaction_added_says_who_and_where() {
+        let r = |new: serde_json::Value| json!({"chat": {"id": 42, "type": "private"}, "message_id": 7, "user": {"id": 9}, "date": 1, "old_reaction": [], "new_reaction": new});
+        assert_eq!(super::reaction(&r(json!([{"type": "emoji", "emoji": "👍"}]))), Some(("42".into(), "9".into())));
+        assert_eq!(super::reaction(&r(json!([]))), None, "taken away");
+        assert_eq!(super::reaction(&json!({"chat": {"id": 42}, "actor_chat": {"id": 5}, "new_reaction": [{"type": "emoji"}]})), None, "anonymous: no person");
+        assert_eq!(super::reaction(&serde_json::Value::Null), None);
     }
 }

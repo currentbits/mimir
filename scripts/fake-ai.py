@@ -11,12 +11,17 @@ replies "DONE <tool>: <the tool's result>":
     EMAIL (email not connected) → points to Settings → Email, from its <not_connected> instructions
     ASK SEARCH → ask_bot    MAKE BOT → bot_create    ROUTINE → routine_create    REMEMBER → memory_store
     FORGET <n> → memory_forget(n)    CHOOSE → ask_choice    FILE → file_write    LIST FILES → file_list    DELETE ROUTINE <n> → routine_delete(n)
-    SEND FILE → send_file(notes/trip.md)    CARD → card_write(Shopping: oat milk, eggs)
+    SEND FILE → send_file(notes/trip.md)    CARD → card_write(Shopping: oat milk, eggs)    FETCH → web_fetch(https://blocked.example/page)
     SHOW CARD → demo__show(Cape Town), the interactive card of scripts/fake-mcp-app.py
+    CHART → chart(Spending per month: groceries and eating out in €, with a gap)
+    BRING <Name> → bring_in(<Name>) in a group chat: the first name after BRING that isn't the bot's own
 
 A comment on part of a file or card (the app's "Ask for a change") looks at the person's words under the quoted part:
 SHORTER changes just that part (file_write mode part, or card_write part), keeping its first line with " (shorter)";
 EVERYTHING rewrites the whole file or card instead, which Mimir refuses. Anything else there is answered "OK".
+
+Asked to turn a person's words into Never or ask first checks, it proposes "outside <domain>" as an email rule and
+"open <site>" or "visit <site>" as a site rule, and says it can't check rudeness.
 
 A routine asked to say URGENT when the person's rule holds, about something DELAYED, says so.
 Anything else gets "OK: <your message>". A message with SLOW in it is answered after 3 seconds (any bot), for
@@ -55,9 +60,12 @@ SCRIPT = [
     ("CHOOSE", "ask_choice", lambda m: {"question": "Which day?", "options": ["Thursday", "Friday"]}),
     ("LIST FILES", "file_list", lambda m: {}),
     ("SEND FILE", "send_file", lambda m: {"path": "notes/trip.md"}),
+    ("CHART", "chart", lambda m: {"title": "Spending per month", "kind": "line", "unit": "€", "labels": ["Jan", "Feb", "Mar", "Apr", "May"],
+                                  "series": [{"name": "Groceries", "values": [320, 295.5, 340, None, 310]}, {"name": "Eating out", "values": [80, 120, 60, 95, 140]}]}),
     ("SHOW CARD", "demo__show", lambda m: {"city": "Cape Town"}),
     ("CARD", "card_write", lambda m: {"title": "Shopping", "body": "- [ ] oat milk\n- [ ] eggs"}),
     ("FILE", "file_write", lambda m: {"path": "notes/trip.md", "content": "- passport\n", "mode": "create"}),
+    ("FETCH", "web_fetch", lambda m: {"url": "https://blocked.example/page"}),
 ]
 
 
@@ -153,6 +161,12 @@ class H(BaseHTTPRequestHandler):
         if "get to know them" in system:
             senders = re.findall(r"^- [^|]+\| ([^|]+) \|", last_user, re.M)
             return self.reply({"role": "assistant", "content": json.dumps([{"action": "add", "type": "knowledge", "title": f"Writes to you: {s.strip()}", "body": f"{s.strip()} emails you.", "reason": "Found in your email: a recent message"} for s in senders[:3]])})
+        # Never or ask first, in the person's words: checks for the words it knows, and what it can't check.
+        if "turn a person's rule for their AI bots into checks" in system:
+            rules = [{"kind": "email", "pattern": "!" + m[1], "action": "deny"} for m in re.finditer(r"outside (\S+\.[a-z]+)", last_user)]
+            rules += [{"kind": "site", "pattern": m[1], "action": "deny"} for m in re.finditer(r"(?:open|visit) (\S+\.[a-z]+)", last_user)]
+            cant = "Mimir can't check how polite a reply is: it only sees where things go and what's sent." if "rude" in last_user else ""
+            return self.reply({"role": "assistant", "content": json.dumps({"rules": rules, "cant": cant})})
         # Asked for email while it isn't connected: the bot points at the setting, as its instructions say.
         if "EMAIL" in last_user and "<not_connected>" in system and "Settings → Email" in system:
             return self.reply({"role": "assistant", "content": "Your email isn't connected yet. Connect it in Settings → Email and I'll try again."})
@@ -164,6 +178,10 @@ class H(BaseHTTPRequestHandler):
             return self.reply({"role": "assistant", "content": "URGENT\nYour flight is DELAYED by 3 hours."})
         if call := comment_call(last_user):
             return self.reply({"role": "assistant", "content": None, "tool_calls": [{"id": "call1", "type": "function", "function": {"name": call[0], "arguments": json.dumps(call[1])}}]})
+        # The latest line that says BRING: in a group chat, the person's message is one line of the conversation handed over.
+        if others := [n for n in re.findall(r"BRING (\w+)", ([l for l in last_user.splitlines() if "BRING" in l] or [""])[-1]) if n.lower() != bot.lower()]:
+            return self.reply({"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call1", "type": "function", "function": {"name": "bring_in", "arguments": json.dumps({"bot": others[0], "reason": "its turn"})}}]})
         for word, tool, args in SCRIPT:
             if word in last_user:
                 return self.reply({"role": "assistant", "content": None, "tool_calls": [

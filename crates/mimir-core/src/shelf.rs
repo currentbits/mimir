@@ -411,7 +411,7 @@ fn kept_name(text: &str) -> String {
 /// What a kept reply holds: the text you saw (no `[[file:…]]` lines, hidden characters out, secrets masked).
 fn kept_text(db: &Db, content: &str) -> String {
     let (text, _) = files::split_sent(content);
-    crate::redact::mask(db, &crate::visible(&text)).text
+    crate::redact::mask(db, &crate::chart::plain(&crate::visible(&text))).text
 }
 
 /// Keep a bot's reply as a Markdown file in the workspace that bot uses in that chat, under Kept/. Keeping the same
@@ -442,7 +442,7 @@ pub fn keep(db: &Db, chat: i64, message: i64) -> Result<Value> {
         bail!("there's no text in that reply to keep");
     }
     // The workspace that bot's file tools use in this chat (its own folder only in a chat of yours alone).
-    let mine = chat == crate::host::LOCAL_CHAT || crate::runtime::decisions_ok(db, chat);
+    let mine = crate::runtime::persons_own(db, chat);
     let ws = files::workspace(db, bot, chat, false, mine)?;
     let base = kept_name(&text);
     let taken: Vec<String> = files::list(db, ws, "").unwrap_or_default().into_iter().map(|(p, _)| p.to_lowercase()).collect();

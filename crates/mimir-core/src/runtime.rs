@@ -125,19 +125,29 @@ impl Chan {
         }
     }
 
+    /// One file to the chat: a photo where it's a picture, else a document.
+    async fn upload(&self, ext: &str, name: &str, bytes: Vec<u8>) -> Result<()> {
+        match self {
+            Chan::Telegram(c) => c.upload(ext, name, bytes).await,
+            Chan::Slack(c) => c.upload(ext, name, bytes).await,
+            Chan::Discord(c) => c.upload(ext, name, bytes).await,
+            Chan::Signal(c) => c.upload(ext, name, bytes).await,
+            Chan::WhatsApp(c) => c.upload(ext, name, bytes).await,
+            Chan::IMessage(c) => c.upload(ext, name, bytes).await,
+        }
+    }
+
+    /// Whether it can be sent a picture (iMessage can't yet: a chart there is its one line of text).
+    fn pictures(&self) -> bool {
+        !matches!(self, Chan::IMessage(_))
+    }
+
     /// The files a reply named (`[[file:…]]` lines), uploaded after its text; one that fails is said in the chat.
     async fn attach(&self, ext: &str, db: &Db, chat: i64, files: &[String]) {
         for f in files {
             let Some((path, name)) = crate::files::sent_path(&db.dir(), chat, f) else { continue };
             let r = match std::fs::read(&path) {
-                Ok(bytes) => match self {
-                    Chan::Telegram(c) => c.upload(ext, &name, bytes).await,
-                    Chan::Slack(c) => c.upload(ext, &name, bytes).await,
-                    Chan::Discord(c) => c.upload(ext, &name, bytes).await,
-                    Chan::Signal(c) => c.upload(ext, &name, bytes).await,
-                    Chan::WhatsApp(c) => c.upload(ext, &name, bytes).await,
-                    Chan::IMessage(c) => c.upload(ext, &name, bytes).await,
-                },
+                Ok(bytes) => self.upload(ext, &name, bytes).await,
                 Err(e) => Err(e.into()),
             };
             if let Err(e) = r {
@@ -162,9 +172,7 @@ impl Chan {
                 }
                 let steps = crate::tools::checklist(&crate::tools::progress(&db, bot, chat_id));
                 let text = crate::live::get(bot, chat_id).unwrap_or_default();
-                let draft = [steps, text].into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
-                // Secrets hidden, and one still arriving held back until it can be (redact.rs), before it's cut to size.
-                let draft = crate::redact::draft(&db, &draft);
+                let draft = shown_draft(&db, chat_id, &[steps, text].into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n"));
                 if draft.is_empty() {
                     continue;
                 }
@@ -411,6 +419,16 @@ pub(crate) struct Sender<'a> {
     pub dm: bool,
 }
 
+/// A reply as its draft shows it while it's written: secrets hidden, and one still arriving held back until it can be
+/// (redact.rs). Nothing in a chat others see while there's a words rule: a word could go out half-written, before it
+/// can be blanked; the typing sign stays until the finished reply, blanked, replaces it.
+fn shown_draft(db: &Db, chat: i64, draft: &str) -> String {
+    if crate::tools::words_guard(db, chat) {
+        return String::new();
+    }
+    crate::redact::draft(db, draft)
+}
+
 /// `/why`: the memories, skills and pages the last reply used, with how to fix a memory that steered it wrong.
 fn why(used: Option<crate::db::Used>) -> String {
     let Some(u) = used.filter(|u| !u.is_empty()) else {
@@ -584,8 +602,15 @@ enum TapFor {
     Choice { question: String, options: Vec<String> },
     /// A one-off's result (a reminder): Done, Snooze 1h, Tomorrow.
     Remind { prompt: String, due: i64, tainted: bool },
-    /// A routine's result: 👍, 👎, Less like this, Pause, For tomorrow…
-    Routine { id: i64, prompt: String, said: String, outside: bool },
+    /// A routine's result: 👍, 👎, Less like this, Pause, For tomorrow… `run`: the run it came from (any tap reads it).
+    Routine {
+        id: i64,
+        prompt: String,
+        said: String,
+        outside: bool,
+        #[serde(default)]
+        run: Option<i64>,
+    },
     /// A message that hit the plan's usage limit: Answer at <reset>, and Answer now with <fallback account> if set.
     Later { asked: String, reset: i64, tainted: bool, with: Option<String> },
     /// A long reply's notice: Stop, and Wait while it can still buy time. For exactly this run, never a newer reply in
@@ -770,7 +795,13 @@ pub(crate) fn says_yes(said: &str) -> bool {
 
 /// Whether a chat can be the decisions chat: paired, private, yours (not a guest's), and in a messaging app.
 pub(crate) fn decisions_ok(db: &Db, chat: i64) -> bool {
-    chat != crate::host::LOCAL_CHAT && chat != crate::INCOGNITO_CHAT && db.is_paired(chat).unwrap_or(false) && db.chat_private(chat) && !db.chat_guest(chat)
+    chat != crate::host::LOCAL_CHAT && chat != crate::INCOGNITO_CHAT && !crate::host::is_group_chat(chat) && db.is_paired(chat).unwrap_or(false) && db.chat_private(chat) && !db.chat_guest(chat)
+}
+
+/// A chat of the person's alone: the app's own chat or one of its group chats (only you and your bots), or your own
+/// private chat in a messaging app. Not a guest's, a messaging group's, incognito or a chat API token's.
+pub(crate) fn persons_own(db: &Db, chat: i64) -> bool {
+    chat == crate::host::LOCAL_CHAT || db.is_group(chat) || decisions_ok(db, chat)
 }
 
 /// A private messaging chat can only list tasks explicitly added through this command
@@ -1069,6 +1100,20 @@ impl Core {
         self.db.chat_lookup(chan.kind(), ext).ok().flatten().is_some_and(|chat| self.db.chat_owner(chat).is_ok_and(|o| !o.is_empty() && o == from))
     }
 
+    /// A reaction added in a paired chat. From the person who paired it, it's a sign they were there: what came in the
+    /// last day counts as read (db/unread.rs). It isn't a message: nothing goes to the bot.
+    pub(crate) fn reacted(&self, chan: &Chan, ext: &str, from: &str) -> Result<()> {
+        if let Some(chat) = self.db.chat_lookup(chan.kind(), ext)?.filter(|_| self.is_owner(chan, ext, from)) {
+            self.db.runs_seen(chat, self.bot, crate::db::now())?;
+        }
+        Ok(())
+    }
+
+    /// Did `from` pair any chat of this kind? A cheap check before looking anything up for their reaction.
+    pub(crate) fn pairs_any(&self, chan: &Chan, from: &str) -> bool {
+        self.db.chat_paired_by(chan.kind(), from).unwrap_or(false)
+    }
+
     /// Whether each topic in a private Telegram chat is its own conversation (opt-in: the Bot API for it still shifts).
     pub(crate) fn topics(&self) -> bool {
         self.db.setting(&format!("telegram_topics:{}", self.bot)).ok().flatten().as_deref() == Some("on")
@@ -1277,7 +1322,7 @@ impl Core {
                 let from = branch_point(&self.db, self.bot, conv, text);
                 // Telegram with topics on: the branch is a new topic, and this one carries on. Elsewhere it's this
                 // conversation, afresh. ponytail: Slack and Discord threads aren't conversations of their own yet.
-                let name = from.as_ref().map_or_else(|| tr("Branch").to_string(), |(_, said)| format!("↳ {}", crate::tools::truncate(said.lines().next().unwrap_or(""), 60)));
+                let name = from.as_ref().map_or_else(|| tr("Branch").to_string(), |(_, said)| format!("↳ {}", crate::tools::truncate(crate::chart::plain(said).lines().next().unwrap_or(""), 60)));
                 let topic = match chan {
                     Chan::Telegram(tg) if self.topics() && chat > 0 => tg.new_topic(&chat.to_string(), &name).await.inspect_err(|e| eprintln!("telegram topic: {e:#}")).ok(),
                     _ => None,
@@ -1322,6 +1367,11 @@ impl Core {
                 {
                     self.db.hold_set(&key, &h)?;
                     chan.send(ext, tr("I've used today's share for you, sorry. I'm back tomorrow, or sooner if the person who runs me allows more today.")).await;
+                    return Ok(());
+                }
+                // At this bot's monthly budget: people it's shared with wait too, and Needs you asks (budget.rs).
+                if person.is_some() && self.db.budget_reached(self.bot, crate::db::now())? {
+                    chan.send(ext, tr("I've used this month's share, sorry. I'm back on the 1st, or sooner if the person who runs me allows more.")).await;
                     return Ok(());
                 }
                 // Measured on arrival, so a long reply (say, waiting for an approval) doesn't count as being offline.
@@ -1691,7 +1741,8 @@ impl Core {
                         self.db.mirror_mark_closed(a.id)?;
                     }
                 }
-                Ok(a)
+                // What the card then says, in this chat: without a words rule's words where others see it.
+                Ok(a.map(|a| Approval { summary: crate::tools::keep_words_in(&self.db, chat, &a.summary), ..a }))
             }
             None => Ok(None),
         }
@@ -1740,7 +1791,7 @@ impl Core {
     }
 
     /// The buttons under a routine's result: a one-off's are a reminder's.
-    fn result_rows(&self, r: &crate::db::Routine, said: &str) -> Vec<Row> {
+    fn result_rows(&self, r: &crate::db::Routine, said: &str, run: Option<i64>) -> Vec<Row> {
         let what = if r.once {
             TapFor::Remind { prompt: r.prompt.clone(), due: r.next_fire, tainted: r.tainted }
         } else {
@@ -1748,7 +1799,7 @@ impl Core {
             let outside = self.db.recent_outside(self.bot, r.chat_id, 1).unwrap_or(true);
             // Without the "anything here you didn't need?" line a new routine's first results end with.
             let said = said.split("\n\n_Anything here you didn't need").next().unwrap_or(said);
-            TapFor::Routine { id: r.id, prompt: crate::tools::truncate(&r.prompt, 140), said: crate::tools::truncate(said.trim(), 240), outside }
+            TapFor::Routine { id: r.id, prompt: crate::tools::truncate(&r.prompt, 140), said: crate::tools::truncate(crate::chart::for_bot(said).trim(), 240), outside, run }
         };
         tap_rows(&self.db, self.bot, r.chat_id, what)
     }
@@ -1768,6 +1819,11 @@ impl Core {
         let tap = if ours { self.db.setting_take(&key)?.and_then(|v| serde_json::from_str::<Tap>(&v).ok()) } else { None };
         let Some(tap) = tap else { return Ok(Some(tr("Already done.").into())) };
         let now = crate::db::now();
+        // A tap is a sign the person was in this chat (db/unread.rs), and one under a routine's result reads it.
+        self.db.runs_seen(chat, self.bot, now)?;
+        if let TapFor::Routine { run: Some(run), .. } = &tap.what {
+            self.db.run_read(chat, *run, now)?;
+        }
         // A week on, the question (or the reminder, the fallback) is stale: ask again rather than act on it.
         if now - tap.at > 7 * 86_400 {
             return Ok(Some(tr("These buttons have expired. Ask me again if you still need it.").into()));
@@ -1789,7 +1845,7 @@ impl Core {
                 None => {
                     let ask = trf("✍️ Type your answer: {question}", &[("question", &question)]);
                     self.db.log(self.bot, chat, "assistant", &ask, None)?;
-                    chan.send(ext, &ask).await;
+                    chan.send(ext, &crate::tools::keep_words_in(&self.db, chat, &ask)).await;
                     tr("Type your answer.").into()
                 }
             },
@@ -1824,7 +1880,7 @@ impl Core {
                 self.clone().answer(chan.clone(), ext.to_string(), chat, conv, asked, vec![], None, person, Arc::new(provider), None);
                 trf("Answering with {account}…", &[("account", &with.unwrap_or_else(|| account_label(&kind, &model)))])
             }
-            TapFor::Routine { id, prompt, said, outside } => {
+            TapFor::Routine { id, prompt, said, outside, .. } => {
                 // Feedback is evidence for the tidy-up, which proposes changes for the person to accept; nothing is edited here.
                 let feedback = |kind: &str, reply: &str| {
                     let outside = if outside { " [outside content: not the person's words]" } else { "" };
@@ -1895,10 +1951,14 @@ impl Core {
             let mut msg = format!("{}\n", if mine.is_empty() { tr("☀️ **All quiet**") } else { tr("☀️ **Your digest**") });
             let mut files = vec![];
             for (_, _, rid, text, _) in &mine {
-                let when = routines.iter().find(|r| Some(r.id) == *rid).map(|r| crate::tools::truncate(&r.prompt, 60)).unwrap_or_else(|| tr("A routine").into());
+                let when = match rid {
+                    // Mimir's own note (a monthly budget's alert), not a routine's result.
+                    None => tr("Monthly budget").into(),
+                    Some(_) => routines.iter().find(|r| Some(r.id) == *rid).map(|r| crate::tools::truncate(&r.prompt, 60)).unwrap_or_else(|| tr("A routine").into()),
+                };
                 let (text, sent) = crate::files::split_sent(text);
                 files.extend(sent);
-                msg.push_str(&format!("\n**{when}**\n{}\n", crate::tools::truncate(text.trim(), 700)));
+                msg.push_str(&format!("\n**{when}**\n{}\n", crate::tools::truncate(crate::chart::words(&text).trim(), 700)));
             }
             if quiet > 0 {
                 let ran = if quiet == 1 { tr("1 quiet check ran; nothing needed you.").into() } else { trf("{n} quiet checks ran; nothing needed you.", &[("n", &quiet.to_string())]) };
@@ -2032,6 +2092,39 @@ impl Core {
         Ok(())
     }
 
+    /// A monthly budget passed a level (budget.rs): a line in the next digest of your decisions chat (else your latest
+    /// private chat, else the app), and from 90% said in the decisions chat now too. Needs you has it either way.
+    async fn tell_budget(&self, chans: &[Chan], c: &crate::db::Crossed) {
+        let (spent, budget) = (crate::db::budget_amount(c.unit, c.spent), crate::db::budget_amount(c.unit, c.amount));
+        let pct = (c.spent * 100.0 / c.amount).floor().min(999.0).to_string();
+        let name = match crate::db::Scope::parse(&c.scope) {
+            Some(crate::db::Scope::Bot(b)) => self.db.bot(b).map(|b| b.name).ok(),
+            // A guest's or a family chat's routine goes by its number and chat: what it says stays in that chat.
+            Some(crate::db::Scope::Routine(r)) => self.db.routine(r).ok().flatten().map(|r| match persons_own(&self.db, r.chat_id) {
+                true => crate::tools::truncate(r.prompt.lines().next().unwrap_or(""), 60),
+                false => format!("#{} · {}", r.id, chat_name(&self.db, r.chat_id)),
+            }),
+            _ => None,
+        };
+        let at = [("pct", pct.as_str()), ("spent", spent.as_str()), ("budget", budget.as_str()), ("name", name.as_deref().unwrap_or(""))];
+        let text = match (c.scope.as_str(), c.level >= 100) {
+            ("all", false) => trf("💰 Your bots together have used {pct}% of this month's budget ({spent} of {budget}).", &at),
+            ("all", true) => trf("⏸ Your bots together reached this month's budget of {budget}: what runs on its own waits until the 1st. Mimir's Needs you can let it go on or raise it.", &at),
+            (s, false) if s.starts_with("bot:") => trf("💰 {name} has used {pct}% of its monthly budget ({spent} of {budget}).", &at),
+            (s, true) if s.starts_with("bot:") => trf("⏸ {name} reached its monthly budget of {budget}: what it runs on its own waits until the 1st. Mimir's Needs you can let it go on or raise it.", &at),
+            (_, false) => trf("💰 The routine “{name}” has used {pct}% of its monthly budget ({spent} of {budget}).", &at),
+            (_, true) => trf("⏸ The routine “{name}” reached its monthly budget of {budget} and waits until the 1st. Mimir's Needs you can let it go on or raise it.", &at),
+        };
+        let text = if c.list_price { format!("{text} {}", tr("(Claude's figures are at list price: a Claude plan isn't billed per message.)")) } else { text };
+        let to = decisions_chat(&self.db).or_else(|| self.latest_private(chans).ok().flatten().map(|p| p.0)).unwrap_or(crate::host::LOCAL_CHAT);
+        if let Err(e) = self.db.digest_note(self.bot, to, &text) {
+            eprintln!("budget alert: {e:#}");
+        }
+        if c.level >= 90 {
+            self.tell_decisions(chans, None, &text).await;
+        }
+    }
+
     /// Also said in the decisions chat, unless that's where it happened (`from`) or it's quiet hours (Needs you has it).
     // ponytail: dropped in quiet hours rather than queued; queue it for the digest if that's missed
     async fn tell_decisions(&self, chans: &[Chan], from: Option<i64>, text: &str) {
@@ -2048,7 +2141,9 @@ impl Core {
         // Replies and results were masked when made (turn_run); this catches the rest (an error, a digest of older
         // results) before it's kept in the outbox or sent.
         let masked = crate::redact::mask(&self.db, text);
-        let text = masked.text.as_str();
+        // Words a Never rule keeps in don't reach a chat others see (a group, a guest's), whoever wrote them.
+        let kept = crate::tools::keep_words_in(&self.db, chat, &masked.text);
+        let text = kept.as_str();
         let (rows, files) = (serde_json::to_string(rows).unwrap_or_default(), serde_json::to_string(files).unwrap_or_default());
         let id = self.db.outbox_add(self.bot, chat, chan.kind(), ext, draft.as_deref(), text, &rows, &files, run).unwrap_or_else(|e| {
             // Not kept, but still sent now.
@@ -2063,11 +2158,21 @@ impl Core {
     /// rather than sending the text twice), or marked to try again.
     async fn send_out(&self, chan: &Chan, o: &crate::db::Outgoing) {
         let rows: Vec<Row> = serde_json::from_str(&o.rows).unwrap_or_default();
+        // A chart goes as a picture after the text, a line of its numbers in its place (drawn again on a retry, so no
+        // file is kept for it).
+        let (text, charts) = crate::chart::for_chat(&o.text, chan.pictures());
         let mut sent = o.sent;
-        let how = match chan.post(&o.ext, o.draft.as_deref(), &o.text, &rows, &mut sent).await {
+        let how = match chan.post(&o.ext, o.draft.as_deref(), &text, &rows, &mut sent).await {
             Ok(()) => {
                 if let Err(e) = self.db.outbox_sent(o.id) {
                     eprintln!("outbox: {e:#}");
+                }
+                for (i, png) in charts.into_iter().enumerate() {
+                    let name = if i == 0 { "chart.png".to_string() } else { format!("chart-{}.png", i + 1) };
+                    // The numbers already went as text: a picture that doesn't go is only logged.
+                    if let Err(e) = chan.upload(&o.ext, &name, png).await {
+                        eprintln!("{} chart upload to {} failed: {e:#}", chan.kind(), o.ext);
+                    }
                 }
                 let files: Vec<String> = serde_json::from_str(&o.files).unwrap_or_default();
                 chan.attach(&o.ext, &self.db, o.chat_id, &files).await;
@@ -2160,6 +2265,19 @@ impl Core {
                 self.say(&c, &ext, r.chat_id, None, &said, &[], &[], None).await;
             }
             return Ok(());
+        }
+        // Over a monthly budget (budget.rs): the same, until the 1st, on its own hold.
+        // Only runs still going would likely take it there: it stays due, held by nothing, and is looked at next pass.
+        match self.db.over_budget(Some(&r), r.bot_id, crate::db::now())? {
+            Some(crate::db::Over::Reached(key, h)) => {
+                self.db.hold_set(&key, &h)?;
+                if let Some((c, ext)) = Self::chan_for(chans, r.chat_id, &self.db).filter(|_| r.delivery == "now") {
+                    self.say(&c, &ext, r.chat_id, None, tr("⏸ Paused until the 1st: a monthly budget was reached. You can let it go on in Mimir's Needs you."), &[], &[], None).await;
+                }
+                return Ok(());
+            }
+            Some(crate::db::Over::Soon) => return Ok(()),
+            None => {}
         }
         // Its goal went over its own budget: the goal pauses (its routines with it), and Needs you asks.
         if let Some(g) = self.db.goal_of("routines", r.id)?
@@ -2379,11 +2497,15 @@ impl Core {
         };
         if let Some(run) = run {
             self.db.run_delivered(run, &fell_back.map_or(how.clone(), |f| format!("{how} · {f}")))?;
+            // A result sent where Mimir can tell whether it's read waits for a sign (db/unread.rs); a failure doesn't.
+            if worked && send.as_ref().map_or(how == "in the app", |(c, _)| crate::db::READ_KNOWN.contains(&c.kind())) {
+                self.db.run_await_read(run)?;
+            }
         }
         if let Some((c, ext)) = send {
             // A result gets one-tap feedback (a reminder, Done or Snooze); a failure doesn't.
             let (said, files) = crate::files::split_sent(&text);
-            let rows = if worked { self.result_rows(&r, &said) } else { vec![] };
+            let rows = if worked { self.result_rows(&r, &said, run) } else { vec![] };
             self.say(c, ext, r.chat_id, None, &said, &rows, &files, run).await;
         }
         Ok(())
@@ -2403,6 +2525,10 @@ impl Core {
             if let Some(g) = self.db.goal_of("delegations", d.id)?
                 && (!crate::db::GOAL_LIVE.contains(&g.status.as_str()) || self.db.goal_check_budget(&g)?)
             {
+                continue;
+            }
+            // And one for a helper at its monthly budget (Needs you asks).
+            if !self.db.budget_allows(None, d.to_bot, now)? {
                 continue;
             }
             self.db.delegation_status(d.id, "running")?;
@@ -2451,6 +2577,20 @@ impl Core {
             });
         }
         for d in self.db.delegations(self.bot, "done")? {
+            // Telling it is a run of this bot: at its monthly budget it's told without one, as it came; with runs still
+            // going that would likely reach it, on a later pass.
+            let go = self.db.budget_go(None, self.bot, crate::db::now())?;
+            if go == crate::db::BudgetGo::Soon {
+                continue;
+            }
+            // A group chat's report waits while its bots answer there, and holds it meanwhile (no round starts during it).
+            let _hold = match crate::host::is_group_chat(d.chat_id) {
+                true => match crate::group::Hold::take(&self.db, d.chat_id)? {
+                    Some(h) => Some(h),
+                    None => continue,
+                },
+                false => None,
+            };
             // Marked first: told at most once (a crash mid-report leaves the helper's answer in the run log).
             self.db.delegation_status(d.id, "told")?;
             let from = self.db.bot(d.to_bot).map(|b| b.name).unwrap_or_else(|_| "Another bot".into());
@@ -2458,6 +2598,16 @@ impl Core {
             let reply = if d.failed { format!("It didn't finish: {reply}") } else { reply };
             let _g = self.chat_lock(d.chat_id).lock_owned().await;
             let target = Self::chan_for(chans, d.chat_id, &self.db);
+            if go == crate::db::BudgetGo::Held {
+                let text = format!("{}\n\n{reply}", trf("{name} finished a task I handed over. I've reached this month's budget, so here is its answer as it came:", &[("name", from.as_str())]));
+                let text = crate::redact::mask(&self.db, &text).text;
+                self.db.log(self.bot, d.conv, "assistant", &text, None)?;
+                if let Some((c, ext)) = target {
+                    let (said, files) = crate::files::split_sent(&text);
+                    self.say(&c, &ext, d.chat_id, None, &said, &[], &files, None).await;
+                }
+                continue;
+            }
             let mut ctx = ToolCtx::new(self.db.clone(), self.bot, d.chat_id).with_run(d.run_id);
             ctx.conv = d.conv;
             if let Some(kept) = self.db.setting_take(&crate::tools::delegation_private_key(d.id))? {
@@ -2531,6 +2681,18 @@ impl Core {
                     eprintln!("mail tasks: {e:#}");
                 }
             }
+            // Monthly budgets' alerts at 50, 75 and 90% and their holds at 100%, looked at by the memory bot for everyone,
+            // while paused too (your own messages still spend): said in the digest and, from 90%, the decisions chat.
+            if crate::tidy::memory_bot(&self.db) == Some(self.bot) {
+                match self.db.budget_check(now) {
+                    Ok(crossed) => {
+                        for c in crossed {
+                            self.tell_budget(&chans, &c).await;
+                        }
+                    }
+                    Err(e) => eprintln!("budgets: {e:#}"),
+                }
+            }
             // The memory folder, kept in step by the memory bot (no AI involved, so while paused too).
             if crate::tidy::memory_bot(&self.db) == Some(self.bot) && crate::vault::folder(&self.db).is_some() {
                 let db = self.db.clone();
@@ -2585,8 +2747,21 @@ impl Core {
                         if own.is_some() {
                             let _ = self.db.hold_clear(&own_key, false);
                         }
-                        let why = match (&own, &hold) {
-                            (Some(h), _) | (_, Some(h)) if r.next_fire < h.until => h.why.as_str(),
+                        // A monthly budget's hold (its own, its bot's or all bots') waits until the 1st, apart from the rest.
+                        let budget = self.db.budget_held(Some(r.id), self.bot, crate::db::now()).unwrap_or_default();
+                        if budget.as_ref().is_some_and(|(_, h)| h.until > crate::db::now()) {
+                            continue;
+                        }
+                        if let Some((key, _)) = &budget {
+                            let _ = self.db.budget_hold_end(key);
+                        }
+                        // Runs still going would likely reach a budget: it waits for them, still due, without a missed run.
+                        if matches!(self.db.over_budget(Some(&r), self.bot, crate::db::now()), Ok(Some(crate::db::Over::Soon))) {
+                            continue;
+                        }
+                        let budget = budget.map(|(_, h)| h);
+                        let why = match (&own, &hold, &budget) {
+                            (Some(h), _, _) | (_, Some(h), _) | (_, _, Some(h)) if r.next_fire < h.until => h.why.as_str(),
                             _ if r.next_fire < started => crate::db::AWAY,
                             _ => crate::db::ASLEEP,
                         };
@@ -2625,8 +2800,8 @@ impl Core {
                 eprintln!("update notice: {e:#}");
             }
             crate::usage_stats::tick(&self.db).await;
-            // Sleep-time memory tidy-up, run by one bot for everyone.
-            if crate::tidy::memory_bot(&self.db) == Some(self.bot) {
+            // Sleep-time memory tidy-up, run by one bot for everyone (not past its monthly budget).
+            if crate::tidy::memory_bot(&self.db) == Some(self.bot) && self.db.budget_allows(None, self.bot, crate::db::now()).unwrap_or(true) {
                 let now = crate::db::now();
                 for chat in self.db.chats().unwrap_or_default().into_iter().filter(|c| crate::tidy::is_due(&self.db, c.chat_id, now)) {
                     // No chat lock: it reads the chat and calls the AI without a session, so replies needn't wait.
@@ -2674,6 +2849,8 @@ impl Core {
                 continue;
             }
             a.edit_link = edit_link(&self.db, &a);
+            // Its card shows it in that chat: in one others see, without a words rule's words (`keep_words_in`).
+            a.summary = crate::tools::keep_words_in(&self.db, a.chat_id, &a.summary);
             match c.card(&ext, &a).await {
                 Ok(card) => {
                     tries.cards.remove(&a.id);
@@ -2707,7 +2884,7 @@ impl Core {
                     continue;
                 }
                 a.edit_link = edit_link(&self.db, &a);
-                a.summary = format!("{}\n\n{}", a.summary, trf("From: {chat}", &[("chat", &chat_name(&self.db, a.chat_id))]));
+                a.summary = crate::tools::keep_words_in(&self.db, to, &format!("{}\n\n{}", a.summary, trf("From: {chat}", &[("chat", &chat_name(&self.db, a.chat_id))])));
                 match c.card(&ext, &a).await {
                     Ok(card) => {
                         tries.mirrors.remove(&id);
@@ -2729,7 +2906,7 @@ impl Core {
         }
         for (a, chat, card) in self.db.mirrors_to_close(self.bot).unwrap_or_default() {
             if let Some((c, ext)) = Self::chan_for(chans, chat, &self.db) {
-                c.draft_edit(&ext, &card, &verdict(&a)).await;
+                c.draft_edit(&ext, &card, &crate::tools::keep_words_in(&self.db, chat, &verdict(&a))).await;
                 let _ = self.db.mirror_mark_closed(a.id);
             }
         }
@@ -2737,7 +2914,7 @@ impl Core {
         for (a, card) in self.db.approvals_to_close(self.bot).unwrap_or_default() {
             // Channel not connected: try again on a later pass.
             if let Some((c, ext)) = Self::chan_for(chans, a.chat_id, &self.db) {
-                c.draft_edit(&ext, &card, &verdict(&a)).await;
+                c.draft_edit(&ext, &card, &crate::tools::keep_words_in(&self.db, a.chat_id, &verdict(&a))).await;
                 let _ = self.db.approval_mark_closed(a.id);
             }
         }
@@ -2904,6 +3081,22 @@ pub(crate) mod tests {
         assert_eq!(digest_due_at(&db, at(7, 8)), at(6, 23).timestamp());
     }
 
+    /// #319: a reply in a group isn't shown while it's written when there's a words rule: a word could go out half
+    /// written, before it can be blanked. Your own chat still sees it grow.
+    #[test]
+    fn no_draft_where_others_read_it_while_words_are_kept_in() {
+        let p = std::env::temp_dir().join(format!("mimir-draft-words-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let half = "The plan for Project Fal";
+        let before = crate::redact::draft(&db, half);
+        assert!(before.starts_with("The plan for"), "{before}");
+        assert_eq!(shown_draft(&db, -100, half), before, "no rule: as before");
+        crate::tools::set_target_rules(&db, &[crate::tools::TargetRule { kind: "words".into(), pattern: "Project Falcon".into(), action: "deny".into() }]).unwrap();
+        assert_eq!(shown_draft(&db, -100, half), "");
+        assert_eq!(shown_draft(&db, crate::host::LOCAL_CHAT, half), before);
+    }
+
     #[test]
     fn quiet_hours() {
         use chrono::TimeZone;
@@ -3041,6 +3234,10 @@ pub(crate) mod tests {
         assert_eq!(fresh(&db).retries, 0);
         assert!(db.runs_failed(0).unwrap().is_empty(), "healed");
         assert_eq!(db.runs(Some(0), 1).unwrap()[0].delivered.as_deref(), Some("in the app"));
+        // A result in the app waits to be read (db/unread.rs); a failure never does.
+        let read_at = |id: i64| db.c().query_row("SELECT read_at FROM runs WHERE id=?1", [id], |x| x.get::<_, Option<i64>>(0)).unwrap();
+        assert_eq!(read_at(db.runs(Some(0), 1).unwrap()[0].id), Some(0));
+        assert!(db.runs(Some(0), 50).unwrap().iter().filter(|r| r.status == "error").all(|r| read_at(r.id).is_none()));
 
         // A one-off stays, parked, until its run is over, then it's gone.
         let once = db.routine_once(1, 0, now + 60, "call mum", false).unwrap();
@@ -3587,6 +3784,59 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_routine_never_starts_a_helper_at_its_monthly_budget_and_a_hand_off_waits() {
+        use crate::db::{Budget, Scope, Unit};
+        let p = std::env::temp_dir().join(format!("mimir-later-budget-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let (base, asked) = recording_ai().await;
+        let scout = crate::db::Bot { id: 0, name: "Scout".into(), persona: String::new(), provider: "openai".into(), model: "m".into(), base_url: base.clone(), tools: String::new(), look: String::new(), workdir: String::new(), file_write: String::new() };
+        let scout = db.bot_save(&scout).unwrap();
+        let spend = |bot: i64| {
+            let run = db.run_start(bot, 0, "message", None, "test").unwrap();
+            db.run_finish(run, Ok(&crate::db::Usage { tokens_in: 50, ..Default::default() })).unwrap();
+            db.budget_set(&Scope::Bot(bot), Some(Budget { unit: Unit::Tokens, amount: 10.0 })).unwrap();
+        };
+        spend(scout);
+        // A routine's turn doesn't start a helper at its budget; the person asking can (it then waits to start).
+        let mut ctx = ToolCtx::new(db.clone(), 1, 0);
+        ctx.unattended = true;
+        let e = crate::tools::call(&ctx, "ask_bot", &serde_json::json!({"bot": "Scout", "task": "Find three padel courts"})).await.unwrap_err().to_string();
+        assert!(e.contains("Scout reached its monthly budget"), "{e}");
+        let ctx = ToolCtx::new(db.clone(), 1, 0);
+        crate::tools::call(&ctx, "ask_bot", &serde_json::json!({"bot": "Scout", "task": "Find three padel courts", "later": true})).await.unwrap();
+        let core = Arc::new(core_on(&db, &base));
+        core.delegations(&[]).await.unwrap();
+        assert_eq!(db.delegations(1, "pending").unwrap().len(), 1, "waits for Scout's budget, not lost");
+        assert!(asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_helpers_answer_comes_back_without_a_run_when_the_asker_is_at_its_monthly_budget() {
+        use crate::db::{Budget, Scope, Unit};
+        let p = std::env::temp_dir().join(format!("mimir-report-budget-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let (base, asked) = recording_ai().await;
+        let scout = crate::db::Bot { id: 0, name: "Scout".into(), persona: String::new(), provider: "openai".into(), model: "m".into(), base_url: base.clone(), tools: String::new(), look: String::new(), workdir: String::new(), file_write: String::new() };
+        let scout = db.bot_save(&scout).unwrap();
+        let run = db.run_start(1, 0, "message", None, "test").unwrap();
+        db.run_finish(run, Ok(&crate::db::Usage { tokens_in: 50, ..Default::default() })).unwrap();
+        db.budget_set(&Scope::Bot(1), Some(Budget { unit: Unit::Tokens, amount: 10.0 })).unwrap();
+        let core = Arc::new(core_on(&db, &base));
+        // The asking bot at its own budget: the helper's answer is told as it came, without a run, and only once.
+        let d = crate::db::Delegation { bot_id: 1, to_bot: scout, chat_id: 0, task: "x".into(), ..Default::default() };
+        let id = db.delegation_add(&d).unwrap();
+        db.delegation_status(id, "running").unwrap();
+        db.delegation_done(id, "Three courts near you.", false, false).unwrap();
+        core.delegations(&[]).await.unwrap();
+        assert!(asked.lock().unwrap().is_empty(), "no AI run");
+        let said = db.messages(0, 1).unwrap().pop().unwrap();
+        assert!(said.content.starts_with("Scout finished a task I handed over") && said.content.contains("Three courts near you."), "{}", said.content);
+        assert!(db.delegations(1, "done").unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_later_hand_off_keeps_the_askers_limits() {
         let p = std::env::temp_dir().join(format!("mimir-later-limits-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&p);
@@ -3815,6 +4065,84 @@ pub(crate) mod tests {
         assert!(db.over_cap(&r, 0).unwrap().is_none());
         db.set_setting("cap_routine", "3000").unwrap();
         assert!(db.over_cap(&r, 0).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_monthly_budget_pauses_a_routine_until_the_1st_or_until_let_go_on() {
+        use crate::db::{Budget, Scope, Unit};
+        let p = std::env::temp_dir().join(format!("mimir-mbudget-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let ok = core_on(&db, &fake_ai("200 OK", r#"{"choices":[{"message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#).await);
+        let r = db.routine_create(1, 0, "0 8 * * *", "brief me", false).unwrap();
+        let other = db.routine_create(1, 0, "0 9 * * *", "and this", false).unwrap();
+        let get = |id: i64| db.routines(0).unwrap().into_iter().find(|x| x.id == id).unwrap();
+        db.budget_set(&Scope::Routine(r.id), Some(Budget { unit: Unit::Tokens, amount: 5.0 })).unwrap();
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        // 5 of 5 used: the next run waits on the budget's own hold, until the 1st, still due.
+        let before = get(r.id).next_fire;
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        let key = format!("hold:budget:routine:{}", r.id);
+        let h = db.hold(&key).unwrap().expect("paused");
+        assert!(h.why.contains("this routine reached the monthly budget of 5 tokens") && h.until > crate::db::now(), "{h:?}");
+        assert_eq!((get(r.id).next_fire, db.runs(Some(0), 9).unwrap().len()), (before, 1), "no run, nothing advanced");
+        assert!(db.hold(&format!("hold:routine:{}", r.id)).unwrap().is_none(), "not a daily cap's hold");
+        // Another routine has no budget of its own and goes on.
+        ok.run_routine(&[], get(other.id), None).await.unwrap();
+        assert_eq!(db.runs(Some(0), 9).unwrap().len(), 2);
+        // "Go on this month": it runs, and doesn't pause again this month.
+        db.hold_clear(&key, true).unwrap();
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        assert!(db.hold(&key).unwrap().is_none_or(|h| h.until < crate::db::now()), "not paused again this month");
+        assert_eq!(db.runs(Some(0), 9).unwrap().len(), 4);
+    }
+
+    /// A budget's line goes to your own chat: a guest's routine is named there by its chat, not by what it says.
+    #[tokio::test]
+    async fn a_budget_line_doesnt_quote_a_guests_routine() {
+        let p = std::env::temp_dir().join(format!("mimir-mbudget-guest-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        db.pair_external("telegram", "43", "Sam").unwrap();
+        db.chat_set_owner(43, "43").unwrap();
+        db.chat_set_guest(43, true).unwrap();
+        let core = core_on(&db, "http://127.0.0.1:9");
+        let said = |chat| {
+            let r = db.routine_create(1, chat, "0 8 * * *", "remind me of the clinic", false).unwrap();
+            let c = crate::db::Crossed { scope: format!("routine:{}", r.id), level: 75, unit: crate::db::Unit::Tokens, spent: 8.0, amount: 10.0, list_price: false };
+            let (core, db) = (&core, &db);
+            async move {
+                core.tell_budget(&[], &c).await;
+                db.c().query_row("SELECT text FROM digest_items ORDER BY id DESC LIMIT 1", [], |r| r.get::<_, String>(0)).unwrap()
+            }
+        };
+        assert!(said(0).await.contains("remind me of the clinic"));
+        let guest = said(43).await;
+        assert!(guest.contains("Sam") && !guest.contains("clinic"), "{guest}");
+    }
+
+    #[tokio::test]
+    async fn runs_still_going_delay_a_routine_without_holding_it_until_the_1st() {
+        use crate::db::{Budget, Scope, Unit};
+        let p = std::env::temp_dir().join(format!("mimir-mbudget-soon-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let ok = core_on(&db, &fake_ai("200 OK", r#"{"choices":[{"message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#).await);
+        let r = db.routine_create(1, 0, "0 8 * * *", "brief me", false).unwrap();
+        let get = |id: i64| db.routines(0).unwrap().into_iter().find(|x| x.id == id).unwrap();
+        db.budget_set(&Scope::Bot(1), Some(Budget { unit: Unit::Tokens, amount: 8.0 })).unwrap();
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        // 5 used, and a reply still going would likely add 5 more: this start waits, held by nothing, still due.
+        let going = db.run_start(1, 0, "message", None, "test").unwrap();
+        let before = get(r.id).next_fire;
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        assert!(db.hold("hold:budget:bot:1").unwrap().is_none() && db.holds(0).unwrap().is_empty(), "no hold, nothing in Needs you");
+        assert_eq!((get(r.id).next_fire, db.runs(Some(0), 9).unwrap().len()), (before, 2), "no run, nothing advanced");
+        // The reply ends small: the routine runs on the next look.
+        db.run_finish(going, Ok(&crate::db::Usage { tokens_in: 1, ..Default::default() })).unwrap();
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        assert_eq!(db.runs(Some(0), 9).unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -4334,7 +4662,7 @@ pub(crate) mod tests {
         // A reminder: Snooze makes it again in an hour; the message's other buttons are then used up.
         let now = crate::db::now();
         let once = db.routine_once(1, chat, now + 60, "call mum", false).unwrap();
-        let rows = core.result_rows(&once, "Call mum!");
+        let rows = core.result_rows(&once, "Call mum!", None);
         assert_eq!(labels(&rows), ["Done|Snooze 1h|Tomorrow"]);
         assert!(core.tap(&chan, "C1", me, &rows[0][1].1).await.unwrap().unwrap().said.contains("again today"));
         let again: Vec<_> = db.routines(chat).unwrap().into_iter().filter(|r| r.once && r.id != once.id).collect();
@@ -4343,32 +4671,46 @@ pub(crate) mod tests {
         assert_eq!(next_day(now - 600, now), now - 600 + 86400, "Tomorrow: the same time tomorrow");
 
         // Someone else in the channel can't press them (and doesn't use them up); not a tap button at all: None.
-        let rows = core.result_rows(&once, "Call mum!");
+        let rows = core.result_rows(&once, "Call mum!", None);
         assert!(core.tap(&chan, "C1", Sender { id: "U2", dm: false }, &rows[0][0].1).await.is_err());
         assert_eq!(core.tap(&chan, "C1", me, &rows[0][0].1).await.unwrap().map(|t| t.said).as_deref(), Some("✅ Done"));
         assert!(core.tap(&chan, "C1", me, "ap:1:y").await.unwrap().is_none());
 
         // A routine's result: 👎 is a correction for the tidy-up to learn from (nothing is changed); Pause pauses it.
         let r = db.routine_create(1, chat, "0 8 * * *", "brief me", false).unwrap();
-        let rows = core.result_rows(&r, "Three headlines.");
+        let rows = core.result_rows(&r, "Three headlines.", None);
         assert_eq!(labels(&rows), ["👍|👎|Less like this", "Pause|For tomorrow…"]);
         core.tap(&chan, "C1", me, &rows[0][1].1).await.unwrap();
         let signals = db.signals_since(chat, 0).unwrap();
         assert!(signals.iter().any(|(k, d)| k == "correction" && d.contains(&format!("#{}", r.id)) && d.contains("Three headlines.") && d.contains("👎")), "{signals:?}");
         assert_eq!(db.routines(chat).unwrap().iter().find(|x| x.id == r.id).unwrap().prompt, "brief me");
-        let rows = core.result_rows(&r, "Three headlines.");
+        let rows = core.result_rows(&r, "Three headlines.", None);
         core.tap(&chan, "C1", me, &rows[1][0].1).await.unwrap();
         assert!(db.routines(chat).unwrap().iter().find(|x| x.id == r.id).unwrap().paused);
+
+        // A tap under a result reads it, days later too; and it's a sign the person was in the chat, which reads what
+        // came there in the last day. Someone else's tap reads nothing (#301).
+        let old = db.run_start(1, chat, "routine", Some(r.id), "x").unwrap();
+        db.c().execute("UPDATE runs SET started_at = ?2, ended_at = ?2 WHERE id = ?1", rusqlite::params![old, now - 3 * 86_400]).unwrap();
+        let fresh = db.run_start(1, chat, "routine", Some(r.id), "x").unwrap();
+        db.run_await_read(old).unwrap();
+        db.run_await_read(fresh).unwrap();
+        let read = |id: i64| db.c().query_row("SELECT read_at FROM runs WHERE id=?1", [id], |x| x.get::<_, i64>(0)).unwrap();
+        let rows = core.result_rows(&r, "x", Some(old));
+        assert!(core.tap(&chan, "C1", Sender { id: "U2", dm: false }, &rows[0][0].1).await.is_err());
+        assert!(read(old) == 0 && read(fresh) == 0, "not by someone else");
+        core.tap(&chan, "C1", me, &rows[0][0].1).await.unwrap();
+        assert!(read(old) > 0 && read(fresh) > 0);
 
         // Another chat's buttons don't work here.
         let other = db.pair_external("discord", "C2", "#c2").unwrap();
         db.chat_set_owner(other, "U1").unwrap();
-        let rows = core.result_rows(&r, "x");
+        let rows = core.result_rows(&r, "x", None);
         assert_eq!(core.tap(&chan, "C2", me, &rows[0][0].1).await.unwrap().map(|t| t.said).as_deref(), Some("Already done."));
         assert_eq!(core.tap(&chan, "C1", me, &rows[0][0].1).await.unwrap().map(|t| t.said).as_deref(), Some("👍 Noted."), "still there for its own chat");
 
         // A week-old message's buttons have expired: they don't act on a stale question.
-        let rows = core.result_rows(&r, "x");
+        let rows = core.result_rows(&r, "x", None);
         let key = format!("tap:{}", rows[0][0].1.split(':').nth(1).unwrap());
         let mut old: serde_json::Value = serde_json::from_str(&db.setting(&key).unwrap().unwrap()).unwrap();
         old["at"] = json!(now - 8 * 86_400);
@@ -4383,7 +4725,7 @@ pub(crate) mod tests {
         db.chat_set_family(chat, true).unwrap();
         let fam = Sender { id: "U2", dm: false };
         assert_eq!(core.sender_ok(chat, fam).unwrap(), Some(true), "a family member may talk here");
-        let rows = core.result_rows(&once, "Call mum!");
+        let rows = core.result_rows(&once, "Call mum!", None);
         assert!(core.tap(&chan, "C1", fam, &rows[0][0].1).await.is_err());
         assert_eq!(core.tap(&chan, "C1", me, &rows[0][0].1).await.unwrap().map(|t| t.said).as_deref(), Some("✅ Done"), "not used up");
     }

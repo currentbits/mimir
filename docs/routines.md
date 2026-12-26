@@ -154,7 +154,8 @@ notification through ntfy, or start an n8n flow. The body is a small JSON:
 `event` is `routine_finished`, `routine_failed`, `approval_waiting` or `reply_sent` (`test` from **Send a test**), and
 the `X-Mimir-Event` header says the same. `link` opens Needs you and is only there when the app has a web address (on
 `mimir server`). Message text (the result, the error, the reply, what the approval is for) is only sent as `text` when
-you turn on **Include the text**. Each body is signed like the calls Mimir takes, `X-Hub-Signature-256: sha256=<HMAC-SHA256
+you turn on **Include the text**, with secrets masked and [words that may never be sent out](tools-and-safety.md#approve-once-for-a-whole-job)
+blanked (••••), from any chat. Each body is signed like the calls Mimir takes, `X-Hub-Signature-256: sha256=<HMAC-SHA256
 hex>`, with the signing secret shown there (kept in the keychain, or the server's database). A send goes through the
 outbox: if the address doesn't answer with 2xx, it's tried again every 5 minutes, up to 5 times. A redirect isn't
 followed and doesn't count as sent: the error names the host it points to, so you can save that address instead. If
@@ -200,8 +201,26 @@ checks apply throughout. Rehearsing leaves the queue, schedule and watch history
 
 Each routine in the Routines tab shows its last runs as dots (green ran, red failed, hollow missed; hover one for
 when and how many tokens) and its last 30 days: how many runs, about how many tokens each, the API-equivalent cost
-where the AI reports it, and how many failed or were missed. A routine that quietly uses a lot, or keeps failing,
-shows on the routine itself.
+where the AI reports it, and how many failed or were missed, and **Read 2 of the last 10**: how many of its results
+you opened (for results in a chat app, **Answered 2 of the last 10**: Mimir sees a reply, reaction or tap there, not
+whether you read it). Counting starts over when you change its words or schedule. A routine that quietly uses a lot, keeps failing or goes unread shows on the routine itself.
+
+**Routines nobody reads.** A result counts as read when most of it was on your screen in Mimir while you were there (a
+window in front, used in the last two minutes: not merely loaded, or left open overnight, or under another page), when
+you opened its Activity entry (from Today, the briefing, a link or a notification too), or, in Telegram, Discord,
+WhatsApp and Signal, when you reacted in that chat, tapped a button under it, or wrote to that bot there within a day of
+it. WhatsApp's read receipts count too, if yours are on, except for results sent before Mimir last restarted. In a
+Telegram group, reactions reach Mimir only when its bot is an admin there. Slack and iMessage can't tell Mimir (Slack's reactions would need another
+permission), so results there are never counted as unread, and neither are those that went to the digest, the log or
+a card, quiet checks that found nothing, failures, missed runs and rehearsals. Results from before this update count
+as unknown. When a repeating routine of your own chats has had nothing opened for 30 days, with at least five results sent
+while you were around (you wrote to a bot in one of your own chats, or opened something, within a day after),
+**Needs you** asks once: "None of its last 12 results were opened" (in a chat app: "No reply, reaction or tap on its
+last 12 results", since Mimir can't see whether you read them there), with **Keep** (asked again no sooner than in 60
+days, and no other suggestion to move it to the digest meanwhile), **Pause**, and **Move to digest** (not for a briefing
+before calendar events). At most three at a time, never while you're away, and not for goals' follow-ups or one-offs.
+Nothing changes by itself, and the question goes as soon as you open one of its results or change its words or
+schedule. Whether you read something never reaches a bot or an AI.
 
 A routine **missed** its time when it ran more than 15 minutes late: Mimir wasn't running then (the app was closed),
 the computer was asleep, or a long run before it held it up. It still runs once as soon as it can (not once for every
@@ -223,8 +242,44 @@ the bot's and the day's.
 Tokens read back from the AI's cache (Claude Code and Codex send the bot's instructions that way) count a tenth, as
 they're billed, so a cap isn't eaten by the same instructions read again; each routine shows what it uses on average
 on that scale, which is a good guide for its cap. An AI that doesn't report what it used (some local models) gets an
-estimate from the text, about four characters a token, marked "about" in an opened run in Activity, so caps still apply to it. Where the AI reports them (Claude Code does), Limits also shows
-your plan's own windows: how much of the 5-hour and weekly windows is used, and when each resets.
+estimate from the text, about four characters a token, marked "about" in an opened run in Activity, so caps still apply to it. Where the AI reports them (Claude Code does),
+**Settings → AI keys** shows your Claude plan's own windows: how much of the 5-hour and weekly windows is used, and when
+each resets. No other account tells Mimir how much of a plan is left, so nothing is shown for them.
+
+## Monthly budgets
+
+Next to each daily cap, **Settings → Limits** has a monthly budget for all bots together, and **This month** in the
+usage forecast below it has one for each bot and each of your routines. A month is the calendar month on the machine
+running Mimir. A budget is in money where the AI account reports what a run cost (OpenRouter and Claude Code do; Mimir
+keeps no price list, which would go out of date), and otherwise in thousands of tokens, weighed as the daily caps weigh
+them. A bot whose account reports no prices isn't offered a money budget. When some runs had no price (a bot on another
+account, or a fallback), the money total leaves them out and says how many. Claude's figures are list prices: on a
+Claude plan you aren't billed per message, so they say what the same use would cost at list price (OpenRouter's are what
+you pay). If a bot with a money budget moves to an account without prices, the budget no longer counts anything; it says
+so, and Needs you asks you to set it in tokens.
+
+**Needs you** tells you once at 50, 75 and 90% of a budget (crossing several at once is one notice, the highest), and so
+does the next digest; from 90% the decisions chat hears it too. These are news under *When you have a moment*, not
+problems: nothing waits yet. Dismiss a notice and it doesn't come back for that level; a new month starts over, and
+changing a budget starts from where the month stands, without telling you again what has already passed.
+
+At 100%, what runs on its own waits until the 1st: routines, tasks bots hand to each other, a goal's follow-ups and the
+memory tidy-up. Mimir checks before each of them starts. Only what was really spent holds it until the 1st; when runs
+still going would likely reach the budget (counted at the month's average run), the next start waits a little for
+them, still due, and goes if they end small. A run that's already going finishes. A routine's turn doesn't hand a task
+to a helper bot at its budget, and a helper's answer that comes back while the asking bot is at its own is passed on as
+it came, without a run. **Needs you** asks: *Go on this month* (no limit until the 1st; a new amount counts again from
+then), *Raise it*, or *Wait until the 1st*. Replies to your own messages are always answered. People you
+share a bot with (a guest, a family member) get a short note instead, as with their daily allowance; the chat API answers
+`429` with the same sentence. A monthly budget's wait is its own: letting it go on never lifts a daily cap, a usage limit or a pause, and
+the other way round. A one-off due while it waits runs once afterwards, as after a daily cap.
+
+**This month** shows what was spent so far and where the month is heading at this pace, by bot, routine, AI account
+or app, and says in words when a budget is reached or let go on this month. A guest's or the incognito chat's routines are counted but never named. Clearing a chat's history or deleting
+a bot deletes its runs, but this month's totals (numbers only, no words) are kept, so a budget isn't reset by clearing
+history. A routine shows what it will likely cost a month, from its schedule and its last runs ("Runs 48 times a day,
+about $0.90 a month at the last runs' average"); before its first run, a rehearsal shows it from the rehearsal's own use.
+One that ends within the month counts only the runs it has left.
 
 **Model for routines** (also in Limits) runs every routine on a lighter model of the same account, e.g. `haiku` on
 Claude or `gpt-5-mini` on ChatGPT, while replies to you keep the bot's own model. Routines are usually the bulk of
@@ -380,7 +435,7 @@ itself, with no AI turn:
 - **A routine**: **👍**, **👎**, **Less like this**, **Pause** (pauses the routine), **For tomorrow…** (asks what to
   change; your reply goes to the bot like any other reply).
 
-👍, 👎 and Less like this never edit the routine. They are evidence for the memory tidy-up, which proposes changes for
+Any tap, or a reaction, also marks the result read (above). 👍, 👎 and Less like this never edit the routine. They are evidence for the memory tidy-up, which proposes changes for
 you to accept, the same as when you correct a reply ([Memory](memory.md)). Each message's buttons work once, and in a
 group only the person who paired the chat can press them. Results that go into the digest, and failures, have no
 buttons.

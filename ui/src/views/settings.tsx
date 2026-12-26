@@ -7,7 +7,7 @@ import { SignInChatGPT, SignInGrok, ConnectOpenRouter, SignInBrowser } from './a
 import { useLoad, Bots, SECRETS_AT, LOCAL } from '../shared'
 import type { Bot, ComputerStatus, Chat, Account, ToolServer, Grant, Preview } from '../types'
 import { DIRECTORY, type Listed } from '../directory'
-import { UsageForecast } from './forecast'
+import { MonthBudget, UsageForecast, type Forecast } from './forecast'
 import { CloudCalendar } from './cloud-calendar'
 import { WebPush, webPushSignOut } from './web-push'
 import './forms.css'
@@ -18,7 +18,7 @@ export type Rule = { tool: string; description: string; action: 'always' | 'allo
 
 /** Words a setting goes by besides its own text, so a search finds it ("token" → AI keys, "2fa"…). */
 export const SETTING_WORDS: Record<string, string> = {
-  'AI keys': 'api key token openai openrouter xai grok anthropic model provider chatgpt sign in plan',
+  'AI keys': 'api key token openai openrouter xai grok anthropic model provider chatgpt sign in plan subscription quota five hour weekly usage limit window share left',
   'Email': 'mail imap smtp gmail icloud fastmail inbox app password send draft',
   'Calendar': 'caldav icloud fastmail nextcloud events schedule google outlook microsoft',
   'Read your calendar': 'google outlook microsoft 365 events schedule sign in add events',
@@ -26,14 +26,15 @@ export const SETTING_WORDS: Record<string, string> = {
   'Web search': 'brave searxng google internet search engine x twitter tweets posts bearer token',
   'Scanned PDFs': 'ocr scan local model ollama dots.ocr vision photos pages private',
   'Daily digest': 'quiet hours notifications summary weekly review do not disturb',
-  'Limits': 'cap budget tokens cost usage limit plan subscription quota five hour weekly cheaper model haiku',
-  'Usage forecast': 'budget forecast projection history trend tokens per routine cap estimate month spend warning',
+  'Limits': 'cap budget monthly month dollars money tokens cost usage limit plan subscription quota five hour weekly cheaper model haiku',
+  'Usage forecast': 'budget monthly forecast projection history trend tokens per routine bot account channel cap estimate month spend spent this month warning',
+  'Replies': 'fresh start quiet spell stop reply nothing happens stall time limit',
   'Permissions': 'allow ask deny approve rules tools safety always',
   'Active access': 'grant grants revoke always allow task 24 hours expire exceptions don\'t ask me first hands off',
   'What would happen?': 'preview simulate check test permission would ask allow deny outside content sensitive email recipients',
   'Main bot': 'main primary first contact coordinator team bots tidy',
   'Export folders': 'export copy files folder skills file_export',
-  'Ask first rules': 'email domain outside recipient folder ask deny rule target',
+  'Never or ask first': 'never ask first rule email domain outside recipient message phone site website only folder file words account number iban secret amount payment limit deny target own words',
   'Browser': 'playwright chromium saved logins passwords vault',
   'Tool servers': `mcp plugins integrations connectors apps browse directory ${DIRECTORY.map(d => d.name).join(' ')}`,
   'Sensitive sources': 'bank banking health medical private finance money leak',
@@ -161,9 +162,10 @@ export function SettingsView({ onComputer, find = '' }: { onComputer: () => void
         {!inDesktop && <WebPush />}
         <MainBotSettings />
         <LimitsSettings />
-        <MoreSettings section="general" names={['Decisions', 'Language']}>
+        <MoreSettings section="general" names={['Decisions', 'Language', 'Replies']}>
           <DecisionsSettings />
           <LanguageSettings />
+          <RepliesSettings />
         </MoreSettings>
         </div>
         <div className="set-cat" data-cat="ai">
@@ -497,39 +499,66 @@ type Windows = { at: number; status: string; windows: { name: string; used: numb
 
 const WINDOW_NAME: Record<string, string> = { five_hour: '5-hour window', seven_day: 'Weekly', seven_day_opus: 'Weekly (Opus)', seven_day_sonnet: 'Weekly (Sonnet)' }
 
-/** Daily caps on what routines may use, and the AI plan's own windows where the AI reports them. */
+/** The forecast, loaded again when `version` changes (a cap saved), and the answer to a change made here meanwhile. */
+function useForecast(version: number) {
+  const st = useLoad(() => invoke<Forecast>('forecast', {}), [version], 60000)
+  const [saved, setResult] = useState<{ data: Forecast; base: Forecast | null; version: number } | null>(null)
+  const f = saved && saved.version === version && saved.base === st.data ? saved.data : st.data
+  return { f, error: st.error, onSaved: (data: Forecast) => setResult({ data, base: st.data, version }) }
+}
+
 const KIND_NAME: Record<string, string> = { claude: 'Claude', codex: 'ChatGPT / Codex', grok: 'Grok', api: 'API key' }
 
+/** Daily caps and monthly budgets on what runs on its own, as one table, and the lighter model for routines. The
+ *  forecast below loads again against each cap saved. */
 function LimitsSettings() {
   const [caps, setCaps] = useState<Caps | null>(null)
-  const [win, setWin] = useState<Windows | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [models, setModels] = useState<{ kind: string; model: string }[]>([])
-  const [fresh, setFresh] = useState<number | null>(null)
-  const [stall, setStall] = useState<number | null>(null)
-  // Each cap saved: the forecast below loads again against it.
   const [capsSaved, setCapsSaved] = useState(0)
+  const fc = useForecast(capsSaved)
   useEffect(() => {
     invoke<{ kind: string; model: string }[]>('routine_model').then(setModels, () => {})
     invoke<Caps>('caps').then(setCaps, () => {})
-    invoke<Windows | null>('ai_windows').then(setWin, () => {})
+  }, [])
+  const save = (k: keyof Caps, v: string) => invoke<Caps>('caps', { [k]: v.trim() ? Math.max(0, Math.round(Number(v) * 1000)) : 0 }).then(c => { setCaps(c); setMsg(null); setCapsSaved(n => n + 1) }, e => setMsg(String(e)))
+  const day = (k: keyof Caps, title: string) => caps && <span className="limit-cap"><input className="input mono" type="number" min={0} step={10} aria-label={`${title}: daily cap, in thousands of tokens`} placeholder="No cap" style={{ width: 84 }}
+    defaultValue={caps[k] ? caps[k]! / 1000 : ''} onBlur={e => save(k, e.target.value)} /><span className="hint">k a day</span></span>
+  const field = (k: keyof Caps, title: string, desc: string, month?: ReactNode) => (
+    <Row icon={<Icon name="activity" size={15} />} title={title} desc={desc}>{month ? <span className="limit-caps">{day(k, title)}{month}</span> : day(k, title)}</Row>
+  )
+  const m = fc.f?.month
+  return (
+    <>
+    <Group title="Limits" note={msg ?? 'What runs on its own (routines, hand-offs between bots, goals’ follow-ups, the memory tidy-up) may use in a day and in a month. When one is reached it waits, until midnight for a daily cap and until the 1st for a monthly budget, or until you let it go on in Needs you, which also tells you at 50, 75 and 90% of a monthly budget. Your own messages are always answered; people you share a bot with wait. Monthly budgets for each bot and routine are under This month below.'}>
+      {field('day', 'All bots together', 'Everything, every bot.', m && <MonthBudget scope="all" b={m.all} priced={m.priced} listPrice={m.list_price} name="all bots together" onSaved={fc.onSaved} />)}
+      {field('bot', 'Each bot', 'Replies included; only what it runs on its own waits.')}
+      {field('routine', 'Each routine', 'One routine’s runs.')}
+      {field('person', 'Each person', 'Replies to one guest or family member, in their own chat and a family group together. Over it they get a short note, and Needs you asks whether to allow more today.')}
+      {models.map(m => (
+        <Row key={m.kind} icon={<Icon name="wand" size={15} />} title={models.length > 1 ? `Model for routines (${KIND_NAME[m.kind] ?? m.kind})` : 'Model for routines'}
+          desc="A lighter model of the same account (e.g. haiku, gpt-5-mini) makes every routine and each chat’s summary line cheaper, and your plan's windows last longer. Rehearse a routine to see if it's good enough. Blank: the bot's own model.">
+          <input className="input" style={{ width: 170 }} placeholder="Same as the bot" aria-label={`Model for routines (${m.kind})`} defaultValue={m.model}
+            onBlur={e => e.target.value.trim() !== m.model && invoke<{ kind: string; model: string }[]>('routine_model', { kind: m.kind, model: e.target.value }).then(v => { setModels(v); setMsg(null) }, er => setMsg(String(er)))} />
+        </Row>
+      ))}
+    </Group>
+    <UsageForecast f={fc.f} error={fc.error} onSaved={fc.onSaved} />
+    </>
+  )
+}
+
+/** When a long reply is stopped, and when a quiet chat starts afresh: moved here from Limits, which is about spending. */
+function RepliesSettings() {
+  const [msg, setMsg] = useState<string | null>(null)
+  const [fresh, setFresh] = useState<number | null>(null)
+  const [stall, setStall] = useState<number | null>(null)
+  useEffect(() => {
     invoke<number>('fresh_after_hours').then(setFresh, () => {})
     invoke<number>('stall_secs').then(setStall, () => {})
   }, [])
-  const save = (k: keyof Caps, v: string) => invoke<Caps>('caps', { [k]: v.trim() ? Math.max(0, Math.round(Number(v) * 1000)) : 0 }).then(c => { setCaps(c); setMsg(null); setCapsSaved(n => n + 1) }, e => setMsg(String(e)))
-  const field = (k: keyof Caps, title: string, desc: string) => (
-    <Row icon={<Icon name="activity" size={15} />} title={title} desc={desc}>
-      {caps && <><input className="input mono" type="number" min={0} step={10} aria-label={title} placeholder="No cap" style={{ width: 96 }}
-        defaultValue={caps[k] ? caps[k]! / 1000 : ''} onBlur={e => save(k, e.target.value)} /><span className="hint">k tokens a day</span></>}
-    </Row>
-  )
   return (
-    <>
-    <Group title="Limits" note={msg ?? 'Caps on what routines and the people you share bots with use in a day. After a run reaches a cap, the next routine waits until midnight or until you allow more in the Inbox. A cap never stops a reply to your own message. Tokens read back from the AI’s cache count a tenth, as they’re billed; each routine shows what it uses on average.'}>
-      {field('routine', 'Each routine', 'What one routine may use in a day.')}
-      {field('bot', 'Each bot', 'What one bot may use in a day, replies included; only its routines pause.')}
-      {field('day', 'All bots together', 'Everything, every bot, in a day.')}
-      {field('person', 'Each person', 'What replies to one guest or family member may use in a day, in their own chat and a family group together. Over it they get a short note, and Needs you asks whether to allow more today.')}
+    <Group title="Replies" note={msg ?? undefined}>
       <Row icon={<Icon name="clock" size={15} />} title="Fresh start after a quiet spell"
         desc="When a Telegram, Slack or Discord chat has been quiet this long, the next message starts a new conversation with a short note on where you left off. Each reply re-sends less. 0: never.">
         {fresh !== null && <><input className="input mono" type="number" min={0} max={720} aria-label="Fresh start after" style={{ width: 72 }} defaultValue={fresh}
@@ -542,20 +571,7 @@ function LimitsSettings() {
           {[...new Set([0, 300, 600, 900, 1800, stall])].sort((a, b) => a - b).map(v => <option key={v} value={v}>{v === 0 ? 'Off' : v < 60 ? `${v} s` : `${Math.round(v / 60)} min`}</option>)}
         </select>}
       </Row>
-      {models.map(m => (
-        <Row key={m.kind} icon={<Icon name="wand" size={15} />} title={models.length > 1 ? `Model for routines (${KIND_NAME[m.kind] ?? m.kind})` : 'Model for routines'}
-          desc="A lighter model of the same account (e.g. haiku, gpt-5-mini) makes every routine cheaper, and your plan's windows last longer. Rehearse a routine to see if it's good enough. Blank: the bot's own model.">
-          <input className="input" style={{ width: 170 }} placeholder="Same as the bot" aria-label={`Model for routines (${m.kind})`} defaultValue={m.model}
-            onBlur={e => e.target.value.trim() !== m.model && invoke<{ kind: string; model: string }[]>('routine_model', { kind: m.kind, model: e.target.value }).then(v => { setModels(v); setMsg(null) }, er => setMsg(String(er)))} />
-        </Row>
-      ))}
-      {win && win.windows.length > 0 && (
-        <Row icon={<Icon name="clock" size={15} />} title="Your Claude plan"
-          desc={`${win.windows.map(w => `${WINDOW_NAME[w.name] ?? w.name.replace(/_/g, ' ')}: ${Math.round(w.used * 100)}% used, resets ${fullTime(w.resets_at)}`).join(' · ')}. As Claude Code reported it ${ago(win.at)}; when a window is used up, routines wait until it resets.`} />
-      )}
     </Group>
-    <UsageForecast version={capsSaved} />
-    </>
   )
 }
 
@@ -642,6 +658,8 @@ function ApiKeySettings() {
   const [err, setErr] = useState<string | null>(null)
   const load = () => invoke<Record<string, boolean>>('api_keys').then(h => setHas(h ?? {}), e => setErr(String(e)))
   useEffect(() => { load() }, [])
+  // How much of the Claude plan's windows is used: only Claude Code reports it (no other account tells Mimir).
+  const win = useLoad(() => invoke<Windows | null>('ai_windows'), [], 60000).data
   const save = (kind: string, k: string) => invoke('set_api_key', { kind, key: k }).then(() => { load(); loadGrok() })
     .then(() => { setKey(''); setOpen(null); setErr(null); setMsg({ ...msg, [kind]: k ? 'Key saved' : 'Key removed' }) }, e => setErr(String(e)))
   return (
@@ -656,6 +674,10 @@ function ApiKeySettings() {
           <button className="btn btn-sm btn-ghost btn-danger" onClick={() => invoke('chatgpt_sign_out').then(loadGrok, e => setErr(String(e)))}>Sign out</button>
         </>)
       })()}
+      {win && win.windows.length > 0 && (
+        <Row icon={<Icon name="clock" size={15} />} title="Claude plan"
+          desc={`${win.windows.map(w => `${WINDOW_NAME[w.name] ?? w.name.replace(/_/g, ' ')}: ${Math.round(w.used * 100)}% used, resets ${fullTime(w.resets_at)}`).join(' · ')}. As Claude Code reported it ${ago(win.at)}; when a window is used up, routines wait until it resets.`} />
+      )}
       <Row icon={<Icon name="user" size={15} />} title="Grok subscription"
         desc={!grok ? 'Checking…' : !grok.installed ? 'Install Grok Build to use your SuperGrok or X Premium+ plan' : grok.signed_in ? 'Signed in for Mimir' : 'Not signed in'}>
         {grok?.installed && !grok.signed_in && <SignInGrok onDone={loadGrok} />}
@@ -1397,8 +1419,8 @@ export const TOOL_LABEL: Record<string, string> = {
   memory_store: 'Remember things', memory_search: 'Look up memories', memory_forget: 'Forget a memory',
   routine_create: 'Create routines', routine_list: 'List routines', routine_delete: 'Delete a routine', web_fetch: 'Read web pages',
   chat_search: 'Search earlier conversations', meeting_search: 'Search your meetings', meeting_read: 'Read a meeting transcript', ask_bot: 'Hand tasks to other bots', skill_view: 'Read its skills', plan_propose: 'Propose a plan to approve once',
-  ask_choice: 'Ask with buttons', progress_set: 'Keep a checklist', bot_create: 'Make new bots', calendar_add: 'Give calendar links',
-  calendar_create: 'Add calendar events', calendar_list: 'Look at your calendar', card_write: 'Update pinned cards',
+  ask_choice: 'Ask with buttons', progress_set: 'Keep a checklist', bring_in: 'Bring another bot in (group chats)', bot_create: 'Make new bots', calendar_add: 'Give calendar links',
+  calendar_create: 'Add calendar events', calendar_list: 'Look at your calendar', card_write: 'Update pinned cards', chart: 'Draw charts',
   computer_click: 'Click on the computer', computer_handoff: 'Ask you to take over the computer',
   computer_key: 'Press keys on the computer', computer_open: 'Open sites on the computer',
   computer_screenshot: "Look at the computer's screen", computer_scroll: 'Scroll on the computer',
@@ -1412,32 +1434,73 @@ export const TOOL_LABEL: Record<string, string> = {
 /** "browser__browser_click" → "Click" (grouped under Browser) */
 export const toolLabel = (t: string) => TOOL_LABEL[t] ?? (t.includes('__') ? t.split('__')[1].replace(/^browser_/, '').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()) : t)
 
-type TargetRule = { kind: 'email' | 'folder'; pattern: string; action: 'ask' | 'deny'; label?: string }
+// 'folder': a rule saved before 'files' rules (an ask there still covers only files copied into it, and says so).
+type TargetRule = { kind: 'email' | 'message' | 'site' | 'files' | 'folder' | 'words' | 'amount'; pattern: string; action: 'ask' | 'deny'; label?: string; blind?: string }
+type Proposal = { rules: TargetRule[]; skipped: string[]; cant: string | null }
 
-/** Rules about what an action is for: emails to someone, or files copied into a folder. They hold over Always and "Don't ask me first". */
-function AskFirstRules({ onChange }: { onChange: () => void }) {
+const RULE_KINDS: { id: TargetRule['kind']; label: string; hint: string }[] = [
+  { id: 'email', label: 'Emails to', hint: '!acme.com' },
+  { id: 'site', label: 'Opening', hint: 'example.com' },
+  { id: 'files', label: 'Files in', hint: '~/Documents/taxes' },
+  { id: 'words', label: 'Sending the words', hint: 'NL91 ABNA 0417 1643 00' },
+  { id: 'amount', label: 'Amounts over', hint: '500' },
+  { id: 'message', label: 'Messages to', hint: '+31 6 1234 5678' },
+]
+
+/** Things no bot may ever do, or must ask you first, said in your words: each kept as the exact check Mimir runs, over
+ *  Always, “Don't ask me first”, plans and grants. Your words become checks once (your main bot's AI account proposes
+ *  them, the core checks each one); nothing is kept until you accept. */
+function NeverRules({ onChange }: { onChange: () => void }) {
   const rules = useLoad(() => invoke<TargetRule[]>('target_rules'), [], 60000)
-  const [draft, setDraft] = useState<TargetRule>({ kind: 'email', pattern: '', action: 'ask' })
+  const [said, setSaid] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [proposal, setProposal] = useState<Proposal | null>(null)
+  const [draft, setDraft] = useState<TargetRule>({ kind: 'email', pattern: '', action: 'deny' })
   const [err, setErr] = useState<string | null>(null)
+  const input = useRef<HTMLInputElement>(null)
   const all = rules.data ?? []
+  const verdict = (r: TargetRule) => r.action === 'deny' ? 'never' : 'ask first'
   const save = (next: TargetRule[]) => invoke<TargetRule[]>('target_rules', { rules: next.map(({ kind, pattern, action }) => ({ kind, pattern, action })) })
-    .then(() => { setErr(null); setDraft(d => ({ ...d, pattern: '' })); rules.reload(); onChange() }, e => setErr(String(e)))
+    .then(() => { setErr(null); void rules.reload(); onChange(); return true }, e => { setErr(String(e)); return false })
+  const propose = () => {
+    setBusy(true); setErr(null); setProposal(null)
+    invoke<Proposal>('target_rules_propose', { text: said.trim() }).then(setProposal, e => setErr(String(e))).finally(() => setBusy(false))
+  }
+  const done = () => { setProposal(null); input.current?.focus() }
+  const n = proposal?.rules.length ?? 0
   return (
-    <Group title="Ask first rules" note={err ?? 'Rules about who or where, on top of Permissions: every bot asks (or never does it) when one matches, even with Always or “Don’t ask me first”. For emails: an address (dana@acme.com), a domain (acme.com), or !acme.com for anyone outside it.'}>
+    <Group title="Never or ask first" note={err ?? 'Things no bot may do, or must ask you about first, whatever else allows it: Always, “Don’t ask me first”, plans, grants and approvals. Say one in your own words: your main bot’s AI account turns it into checks once, and nothing is kept until you accept.'}>
       {all.map((r, i) => (
-        <Row key={r.kind + r.pattern + r.action} icon={<Icon name="shield" size={15} />} title={r.label ?? r.pattern} desc={r.action === 'deny' ? 'Never done' : 'Asks you first'}>
-          <button type="button" className="btn btn-sm btn-ghost btn-danger" onClick={() => save(all.filter((_, j) => j !== i))}>Remove</button>
+        <Row key={r.kind + r.pattern + r.action} icon={<Icon name="shield" size={15} />} title={`${r.label ?? r.pattern}: ${verdict(r)}`} desc={r.blind}>
+          <button type="button" className="btn btn-sm btn-ghost btn-danger" onClick={() => void save(all.filter((_, j) => j !== i))}>Remove</button>
         </Row>
       ))}
-      <form className="row" onSubmit={e => { e.preventDefault(); if (draft.pattern.trim()) void save([...all, draft]) }}>
-        <select className="select" style={{ width: 'auto' }} aria-label="Rule about" value={draft.kind} onChange={e => setDraft({ ...draft, kind: e.target.value as TargetRule['kind'] })}>
-          <option value="email">Emails to</option>
-          <option value="folder">Files copied into</option>
-        </select>
-        <input className="input" aria-label="Who or where" placeholder={draft.kind === 'email' ? '!acme.com' : '~/Documents'} value={draft.pattern} onChange={e => setDraft({ ...draft, pattern: e.target.value })} autoComplete="off" spellCheck={false} />
-        <Segmented size="sm" label="Action" value={draft.action} onChange={v => setDraft({ ...draft, action: v })} options={[{ id: 'ask', label: 'Ask' }, { id: 'deny', label: 'Never' }]} />
-        <button type="submit" className="btn btn-sm" disabled={!draft.pattern.trim()}>Add</button>
+      <form className="row" onSubmit={e => { e.preventDefault(); if (said.trim() && !busy) propose() }}>
+        <input ref={input} className="input" aria-label="A rule in your own words" placeholder="Never email anyone outside acme.com" value={said} onChange={e => setSaid(e.target.value)} maxLength={1000} autoComplete="off" />
+        <button type="submit" className="btn btn-sm" disabled={!said.trim() || busy}>{busy ? 'Working it out…' : 'Check'}</button>
       </form>
+      {proposal && (
+        <div className="never-proposal" role="status" aria-live="polite" data-testid="never-proposal">
+          {proposal.rules.map(r => <p key={r.kind + r.pattern}><b>{r.label}: {verdict(r)}</b>{r.blind}</p>)}
+          {proposal.skipped.map(s => <p key={s} className="hint">Left out {s}</p>)}
+          {proposal.cant && <p className="never-cant">{proposal.cant}</p>}
+          <div className="never-actions">
+            {n > 0 && <button type="button" className="btn btn-sm" onClick={() => void save([...all, ...proposal.rules]).then(ok => { if (ok) { setSaid(''); done() } })}>{n === 1 ? 'Keep this rule' : `Keep these ${n} rules`}</button>}
+            <button type="button" className="btn btn-sm btn-ghost" onClick={done}>{n ? 'Not now' : 'OK'}</button>
+          </div>
+        </div>
+      )}
+      <details className="never-pick">
+        <summary>Or choose the check yourself</summary>
+        <form className="row" onSubmit={e => { e.preventDefault(); if (draft.pattern.trim()) void save([...all, draft]).then(ok => { if (ok) setDraft(d => ({ ...d, pattern: '' })) }) }}>
+          <select className="select" style={{ width: 'auto' }} aria-label="Rule about" value={draft.kind} onChange={e => setDraft({ ...draft, kind: e.target.value as TargetRule['kind'] })}>
+            {RULE_KINDS.map(k => <option key={k.id} value={k.id}>{k.label}</option>)}
+          </select>
+          <input className="input" aria-label="Who, where or what" placeholder={RULE_KINDS.find(k => k.id === draft.kind)?.hint} value={draft.pattern} onChange={e => setDraft({ ...draft, pattern: e.target.value })} autoComplete="off" spellCheck={false} />
+          <Segmented size="sm" label="Action" value={draft.action} onChange={v => setDraft({ ...draft, action: v })} options={[{ id: 'deny', label: 'Never' }, { id: 'ask', label: 'Ask' }]} />
+          <button type="submit" className="btn btn-sm" disabled={!draft.pattern.trim()}>Add</button>
+        </form>
+      </details>
     </Group>
   )
 }
@@ -1484,7 +1547,7 @@ function PermissionSettings() {
     <AccessPreview rules={rules.data ?? []} version={version} />
     <SensitiveSettings />
     <Permissions rules={rules} sites={sites} onChange={onChange} />
-    <AskFirstRules onChange={onChange} />
+    <NeverRules onChange={onChange} />
   </>
 }
 
@@ -1521,7 +1584,7 @@ function ActiveAccess({ rules, sites, version, onChange }: PolicyProps & { versi
       ))}
       {always.map(r => (
         <Row key={'a' + r.tool} icon={<Icon name="alert" size={15} />} title={`Every bot: ${toolLabel(r.tool)}`}
-          desc="Always: in every chat, with no end, not even after outside content. Your Ask first rules, commands and changes to your own files still ask.">
+          desc="Always: in every chat, with no end, not even after outside content. Your Never or ask first rules still hold, and commands and changes to your own files still ask.">
           <button className="btn btn-sm btn-ghost btn-danger" onClick={() => done(invoke('set_rule', { tool: r.tool, action: 'ask' }))}>Back to ask</button>
         </Row>
       ))}
@@ -1533,7 +1596,7 @@ function ActiveAccess({ rules, sites, version, onChange }: PolicyProps & { versi
       ))}
       {offBots.map(id => (
         <Row key={'b' + id} icon={<Icon name="user" size={15} />} title={`${botOf(id).name}: Don’t ask me first`}
-          desc="What would ask runs without a card, even after outside content. Your Ask first rules, commands, your own files, signing in and a guest’s chat still need you.">
+          desc="What would ask runs without a card, even after outside content. Your Never or ask first rules, commands, your own files, signing in and a guest’s chat still need you.">
           <button className="btn btn-sm btn-ghost btn-danger" onClick={() => done(invoke('set_hands_off', { botId: id, on: false }))}>Ask me again</button>
         </Row>
       ))}

@@ -22,8 +22,9 @@ const RETRY_CAP: f64 = 30.0;
 static API: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| std::env::var("MIMIR_DISCORD_API").unwrap_or_else(|_| "https://discord.com/api/v10".into()));
 static GATEWAY: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| std::env::var("MIMIR_DISCORD_GATEWAY").unwrap_or_else(|_| "wss://gateway.discord.gg/?v=10&encoding=json".into()));
-/// GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT
-const INTENTS: u64 = (1 << 9) | (1 << 12) | (1 << 15);
+/// GUILD_MESSAGES | GUILD_MESSAGE_REACTIONS | DIRECT_MESSAGES | DIRECT_MESSAGE_REACTIONS | MESSAGE_CONTENT. Reactions
+/// aren't privileged: nothing to switch on in Discord's portal.
+const INTENTS: u64 = (1 << 9) | (1 << 10) | (1 << 12) | (1 << 13) | (1 << 15);
 
 #[derive(Clone)]
 pub(crate) struct Discord {
@@ -335,6 +336,18 @@ impl Discord {
                                     let _ = tx.send((true, d.clone()));
                                 }
                                 "MESSAGE_CREATE" => drop(tx.send((false, d.clone()))),
+                                // Only a sign the person was there (db/unread.rs): nothing goes to the bot. Someone
+                                // else's reaction costs no lookup.
+                                "MESSAGE_REACTION_ADD" if d["user_id"].as_str().is_some_and(|u| core.pairs_any(me, u)) => {
+                                    let (dc, me, core, d) = (self.clone(), me.clone(), core.clone(), d.clone());
+                                    tokio::spawn(async move {
+                                        let raw = d["channel_id"].as_str().unwrap_or("");
+                                        let home = if d["guild_id"].is_null() { raw.to_string() } else { dc.home(&me, &core, raw).await };
+                                        if let Err(e) = core.reacted(&me, &home, d["user_id"].as_str().unwrap_or("")) {
+                                            eprintln!("discord event: {e:#}");
+                                        }
+                                    });
+                                }
                                 "INTERACTION_CREATE" => {
                                     let (dc, me, core, d) = (self.clone(), me.clone(), core.clone(), d.clone());
                                     tokio::spawn(async move {

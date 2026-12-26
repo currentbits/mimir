@@ -13,6 +13,7 @@ use std::time::Duration;
 mod approvals;
 mod bots;
 mod briefing;
+mod budget;
 mod cards;
 mod tool_cards;
 mod chats;
@@ -21,6 +22,7 @@ mod follow;
 mod forecast;
 mod goals;
 mod grants;
+mod groups;
 mod meetings;
 mod memory;
 mod messages;
@@ -32,11 +34,13 @@ mod settings;
 mod skills;
 mod suggestions;
 mod today;
+mod unread;
 pub(crate) use today::MY_CHATS;
 mod tasks;
 mod projects;
 
 pub use approvals::*;
+pub use budget::{Budget, BudgetGo, BudgetUse, Crossed, Over, Projection, Scope, Spent, Unit, amount as budget_amount, money};
 pub use bots::*;
 pub use cards::*;
 pub use tool_cards::*;
@@ -45,6 +49,7 @@ pub use find::{FIND_KINDS, Group, Hit};
 pub use follow::*;
 pub use goals::*;
 pub use grants::*;
+pub use groups::*;
 pub use meetings::*;
 pub use memory::*;
 pub use messages::*;
@@ -54,6 +59,7 @@ pub use runs::*;
 pub use skills::*;
 pub use suggestions::*;
 pub use tasks::*;
+pub use unread::*;
 pub use projects::*;
 
 pub const TYPES: [&str; 3] = ["convention", "knowledge", "task"];
@@ -71,7 +77,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 24;
+pub(crate) const VERSION: i64 = 25;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -280,6 +286,11 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 24 {
         cards::migrate_library(c)?;
+    }
+    if v < 25 {
+        budget::migrate_spent_kept(c)?;
+        groups::migrate_groups(c)?;
+        unread::migrate_read(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {
@@ -752,6 +763,9 @@ impl Db {
         // Ended about when the last reply's watch noted the time (`live::guard`), never before it started.
         let alive: i64 = self.setting(crate::live::ALIVE_AT)?.and_then(|v| v.parse().ok()).unwrap_or(0);
         self.c().execute("UPDATE runs SET status='error', error='interrupted', ended_at=max(started_at, min(?1, ?2)) WHERE status='running'", [alive, now()])?;
+        // Charts kept for a reply that never came (run ids are given out again): only a running run's tools add to
+        // them, so those of any run that isn't running go.
+        self.c().execute("DELETE FROM settings WHERE key LIKE 'charts:%' AND key NOT IN (SELECT 'charts:' || id FROM runs WHERE status='running')", [])?;
         // A one-off still parked at IDLE (routine_advance) was cut off mid-run. It may have done part of it (sent an
         // email), so it isn't run again on its own: it waits in Needs you for the person to say run it again.
         let cut: Vec<i64> = {

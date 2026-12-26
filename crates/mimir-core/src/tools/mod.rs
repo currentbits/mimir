@@ -11,9 +11,11 @@ use std::time::Duration;
 mod builtin;
 mod gate;
 mod specs;
+mod target;
 pub use builtin::*;
 pub use gate::*;
 pub use specs::*;
+pub use target::*;
 
 /// How long an "ask" waits for the user before it counts as denied.
 pub const APPROVAL_TTL_SECS: i64 = 300;
@@ -74,6 +76,9 @@ pub struct ToolCtx {
     pub person: Option<i64>,
     /// The Telegram message this reply answers, kept until its run starts (`Db::run_start_message`). Host-side only.
     pub(crate) held: Option<String>,
+    /// A turn in a group chat's round (group.rs): what it's handed of the group, and whether the person's message is
+    /// its own. Host-side only.
+    pub group: Option<crate::group::GroupTurn>,
     /// External tool servers started during this turn (killed when the turn's context is dropped).
     pub(crate) ext: Arc<tokio::sync::Mutex<std::collections::HashMap<String, crate::ext::Client>>>,
     /// The browser's current page, for checking where a saved login may be typed.
@@ -117,6 +122,7 @@ impl ToolCtx {
             images: vec![],
             person: None,
             held: None,
+            group: None,
             ext: Arc::default(),
             page_url: Arc::default(),
             raw_result: Arc::default(),
@@ -256,6 +262,10 @@ impl ToolCtx {
         if self.rehearsal {
             a.push("--rehearsal".into());
         }
+        // A group round's reply: bring_in works from the CLIs' own tool server too.
+        if self.group.is_some() {
+            a.push("--group-round".into());
+        }
         if let Some(k) = self.try_skill.filter(|_| self.rehearsal) {
             a.extend(["--try-skill".into(), k.to_string()]);
         }
@@ -311,7 +321,7 @@ pub(crate) fn ws(ctx: &ToolCtx) -> Result<i64> {
 
 /// Asked by the person alone: from the app, or their own private chat (not a guest's, a group's or incognito).
 pub(crate) fn mine(ctx: &ToolCtx) -> bool {
-    !ctx.incognito() && (ctx.ask_chat == crate::host::LOCAL_CHAT || crate::runtime::decisions_ok(&ctx.db, ctx.ask_chat))
+    !ctx.incognito() && crate::runtime::persons_own(&ctx.db, ctx.ask_chat)
 }
 
 pub async fn call(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
@@ -397,8 +407,8 @@ pub(crate) fn evaluate(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Verdic
     let (decision, why) = if decision != "deny" && user_file_change(ctx, name, args) { ("ask".to_string(), "userfile") } else { (decision, why) };
     // A command asks every time, whatever Always, a plan or "Don't ask me first" say: the card shows exactly what runs.
     let (decision, why) = if decision != "deny" && name == "shell_run" { ("ask".to_string(), "shell") } else { (decision, why) };
-    // The person's own rule about what it's for (emails outside acme.com, files into a folder): over Always and "Don't
-    // ask me first" too, and no plan covers it.
+    // The person's own rule about what it's for (emails outside acme.com, a site, a folder, words, an amount): over
+    // Always and "Don't ask me first" too, and no plan or grant covers it.
     let target = if decision != "deny" { target_rule(ctx, name, args) } else { None };
     let (decision, why) = match &target {
         Some(r) if r.action == "deny" => ("deny".to_string(), "target"),
@@ -483,10 +493,7 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
     let out = match decision.as_str() {
         "deny" if !enabled && ctx.incognito() => Err(anyhow::anyhow!("{name} isn't available in an incognito chat. Tell the user it works in a normal chat.")),
         "deny" if !enabled => Err(anyhow::anyhow!("{name} isn't enabled for this bot. Tell the user it can't be done here.")),
-        "deny" if why == "target" => Err(anyhow::anyhow!(
-            "blocked by the user's rule “{}” (Settings → Permissions → Ask first rules). Tell the user it wasn't done, and why.",
-            target.as_ref().map(TargetRule::label).unwrap_or_default()
-        )),
+        "deny" if why == "target" => Err(anyhow::anyhow!("{}", target.as_ref().map(blocked).unwrap_or_default())),
         "deny" => Err(anyhow::anyhow!(
             "blocked: {name} is set to deny by {}. Tell the user it can't be done, and where that's set if they want to change it.",
             rule_source(&ctx.db, name, site.as_deref())
@@ -498,7 +505,8 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
         )),
         "ask" if ctx.unattended => park(ctx, name, args, &card, why, site.as_deref()),
         // What goes is what was approved: with any text the person edited on the card.
-        "ask" => match wait_for_approval_with(ctx, name, args, &card, why, site.as_deref()).await {
+        // A Never rule set while it waited, or text edited on the card, still stops it.
+        "ask" => match wait_for_approval_with(ctx, name, args, &card, why, site.as_deref()).await.and_then(|edited| never_now(ctx, name, &edited).map(|_| edited)) {
             Ok(edited) => {
                 summary = describe(ctx, name, &edited);
                 exec(ctx, name, &edited).await
@@ -512,7 +520,10 @@ async fn gated(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String> {
                 if let Some(key) = &ctx.card_key {
                     ctx.db.tool_card_reset_steps(key)?;
                 }
-                exec(ctx, name, args).await
+                match never_now(ctx, name, args) {
+                    Ok(()) => exec(ctx, name, args).await,
+                    Err(e) => Err(e),
+                }
             }
             Err(_) => Err(anyhow::anyhow!("stopped: you are repeating the same step ({summary}) and the user didn't let it go on. Don't call it again; stop and tell the user what you found and where you got stuck.")),
         },
@@ -1143,6 +1154,142 @@ mod tests {
         assert!(out.contains("each action asks") && !tainted.db.approvals_pending().unwrap().iter().any(|a| a.kind == "plan"), "{out}");
         assert!(planned(&[("browser__browser_navigate".into(), Some("playtomic.io".into()))], "browser__browser_navigate", Some("playtomic.io")));
         assert!(!planned(&[("browser__browser_navigate".into(), Some("playtomic.io".into()))], "browser__browser_navigate", Some("evil.example")), "another site isn't covered");
+    }
+
+    fn chart_db(name: &str) -> (Db, Value) {
+        let p = std::env::temp_dir().join(format!("mimir-chart-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        (Db::open(&p).unwrap(), json!({"title": "Spending", "kind": "bar", "unit": "€", "labels": ["Jan", "Feb", "Mar"], "series": [{"values": [1, 2, 3]}]}))
+    }
+
+    #[tokio::test]
+    async fn a_quiet_check_may_draw_a_chart_without_an_ask_even_after_outside_content() {
+        let (db, spend) = chart_db("quiet");
+        let run = db.run_start(1, 0, "routine", None, "test").unwrap();
+        let mut ctx = ToolCtx::new(db.clone(), 1, 0).with_run(Some(run));
+        (ctx.read_only, ctx.unattended) = (true, true);
+        ctx.taint();
+        assert!(usable(&ctx, "chart"), "a quiet check may draw one");
+        let r = call(&ctx, "chart", &spend).await.unwrap();
+        assert!(r.starts_with("It goes under your reply"), "{r}");
+        assert!(db.approvals_pending().unwrap().is_empty(), "it only reads: no ask");
+        assert!(crate::chart::blocks(&db, run).starts_with("\n\n[[chart:bar:€]] Spending\n"));
+    }
+
+    #[tokio::test]
+    async fn a_chart_is_kept_beside_the_reply_only_until_its_run_ends() {
+        let (db, spend) = chart_db("kept");
+        let run = db.run_start(1, 0, "message", None, "test").unwrap();
+        let ctx = ToolCtx::new(db.clone(), 1, 0).with_run(Some(run));
+        call(&ctx, "chart", &spend).await.unwrap();
+        assert!(!crate::chart::blocks(&db, run).is_empty());
+        db.run_finish(run, Err("done")).unwrap();
+        assert_eq!(crate::chart::blocks(&db, run), "", "nothing kept beside the reply once its run is over");
+    }
+
+    #[tokio::test]
+    async fn a_chart_never_turns_up_under_another_runs_reply() {
+        let (db, spend) = chart_db("reused");
+        let kept = |run: i64| db.setting(&crate::chart::key(run)).unwrap().is_some();
+        let draw = |chat: i64, run: i64| call_owned(ToolCtx::new(db.clone(), 1, chat).with_run(Some(run)), spend.clone());
+        // A guest's run, stopped before its reply was saved, then that chat cleared: its chart goes with it.
+        let guest = db.run_start(1, 7, "message", None, "test").unwrap();
+        draw(7, guest).await.unwrap();
+        db.c().execute("UPDATE runs SET status='error', error='Stopped by you' WHERE id=?1", [guest]).unwrap();
+        db.chat_history_clear(7).unwrap();
+        assert!(!kept(guest), "cleared with the chat");
+        // And if one is left anyway (any other way its run went), the next run given its id doesn't show it.
+        let gone = db.run_start(1, 7, "message", None, "test").unwrap();
+        draw(7, gone).await.unwrap();
+        db.c().execute("DELETE FROM runs WHERE id=?1", [gone]).unwrap();
+        let mine = db.run_start(1, 0, "message", None, "test").unwrap();
+        assert_eq!(mine, gone, "run ids are given out again");
+        assert_eq!(crate::chart::blocks(&db, mine), "", "not under the owner's reply");
+        draw(0, mine).await.unwrap();
+        assert_eq!(crate::chart::blocks(&db, mine).matches("[[chart:").count(), 1, "only its own");
+        // A run Mimir's restart cut off: closed out, and its chart cleared.
+        db.close_interrupted().unwrap();
+        assert!(!kept(mine));
+        // A deleted bot's runs take theirs.
+        let mut b = db.bots().unwrap()[0].clone();
+        b.id = 0;
+        b.name = "Other".into();
+        let other = db.bot_save(&b).unwrap();
+        let theirs = db.run_start(other, 0, "message", None, "test").unwrap();
+        call(&ToolCtx::new(db.clone(), other, 0).with_run(Some(theirs)), "chart", &spend).await.unwrap();
+        db.bot_delete(other).unwrap();
+        assert!(!kept(theirs), "deleted with its bot");
+    }
+
+    #[test]
+    fn a_chart_is_its_one_line_wherever_a_reply_is_cut_or_passed_on() {
+        let (db, spend) = chart_db("short");
+        let text = format!("Here.\n\n{}", crate::chart::Chart::from_args(&spend).unwrap().to_block());
+        // The run log: cut to a length, read short (a phone's notification, Today, the briefing).
+        let run = db.run_start(1, 0, "message", None, "test").unwrap();
+        db.run_reply(run, &text).unwrap();
+        let logged: String = db.c().query_row("SELECT reply FROM runs WHERE id=?1", [run], |r| r.get(0)).unwrap();
+        assert_eq!(logged, "Here.\n\n📊 Spending (€): Mar €3, Feb €2, Jan €1");
+        // The bot's own history: the numbers in words, never a chart line to copy by hand.
+        db.log(1, 0, "user", "hi", None).unwrap();
+        db.log(1, 0, "assistant", &text, Some(run)).unwrap();
+        let said = &db.recent(1, 0, 5).unwrap()[1].1;
+        assert!(said.contains("📊 Spending (€), drawn with the chart tool. Series 1: Jan 1, Feb 2, Mar 3.") && !said.contains("[[chart:"), "{said}");
+        // A webhook's text.
+        db.set_setting("webhook_out_events", "reply_sent").unwrap();
+        db.set_setting("webhook_out_text", "on").unwrap();
+        let (_, body) = crate::hooks::body(&db, 1, 0, &crate::hooks::Event::Reply { text: &text }).unwrap();
+        assert!(body.contains("📊 Spending (€): Mar €3") && !body.contains("[[chart:") && !body.contains("| Jan |"), "{body}");
+    }
+
+    async fn call_owned(ctx: ToolCtx, args: Value) -> Result<String> {
+        call(&ctx, "chart", &args).await
+    }
+
+    #[test]
+    fn two_charts_drawn_at_once_are_both_kept() {
+        // A CLI's tool server answers parallel calls side by side, each with its own connection.
+        let (db, spend) = chart_db("parallel");
+        let path = std::env::temp_dir().join(format!("mimir-chart-parallel-{}.db", std::process::id()));
+        let chart = crate::chart::Chart::from_args(&spend).unwrap();
+        for _ in 0..40 {
+            let run = db.run_start(1, 0, "message", None, "test").unwrap();
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(3));
+            let both: Vec<_> = (0..3)
+                .map(|_| {
+                    let (db, gate, chart) = (Db::open(&path).unwrap(), gate.clone(), chart.clone());
+                    std::thread::spawn(move || {
+                        gate.wait();
+                        crate::chart::keep(&db, run, &chart).unwrap()
+                    })
+                })
+                .collect();
+            for t in both {
+                t.join().unwrap();
+            }
+            assert_eq!(crate::chart::blocks(&db, run).matches("[[chart:").count(), 3, "none lost");
+            db.run_finish(run, Err("done")).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn incognito_draws_no_chart_so_nothing_is_kept() {
+        // A chart is kept until its reply is saved, and incognito keeps nothing.
+        let (db, spend) = chart_db("incognito");
+        let incognito = ToolCtx::new(db.clone(), 1, crate::INCOGNITO_CHAT);
+        assert!(!usable(&incognito, "chart"));
+        assert!(call(&incognito, "chart", &spend).await.is_err());
+    }
+
+    #[test]
+    fn telegram_guest_mode_draws_no_chart() {
+        // One reply, posted in someone else's chat: no pictures after it.
+        let (db, _) = chart_db("guest");
+        let mut guest = ToolCtx::new(db.clone(), 1, 0);
+        guest.conv = db.guest_mode_conv(0).unwrap();
+        assert!(!usable(&guest, "chart"));
+        guest.conv = 0;
+        assert!(usable(&guest, "chart"), "your own chat may");
     }
 
     #[tokio::test]
@@ -2113,6 +2260,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// #341: bringing another bot in is offered only to a reply in a group chat, for a bot of that group other than itself,
+    /// once a reply; a group is the person's own chat, but never one a decision or a phone message goes to.
+    #[tokio::test]
+    async fn bring_in_only_in_a_group_reply_for_another_of_its_bots() {
+        let p = std::env::temp_dir().join(format!("mimir-bring-in-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let bot = |name: &str| db.bot_save(&crate::db::Bot { id: 0, name: name.into(), ..db.bot(1).unwrap() }).unwrap();
+        let (ada, bea, cy) = (bot("Ada"), bot("Bea Lindqvist"), bot("Cy"));
+        let g = db.group_create("", &[ada, bea]).unwrap();
+        let run = db.run_start(ada, g, "message", None, "test").unwrap();
+        // A reply in the group's round.
+        let in_round = |mut c: ToolCtx| {
+            c.group = Some(Default::default());
+            c
+        };
+        let ctx = in_round(ToolCtx::new(db.clone(), ada, g).with_run(Some(run)));
+        assert!(usable(&ctx, "bring_in"));
+        // Claude's, Codex's and Grok's tools run in a server of their own: the same there.
+        let served = |c: &ToolCtx| crate::mcp::ctx_from_args(db.clone(), &c.mcp_args()).unwrap();
+        assert!(usable(&served(&ctx), "bring_in") && !served(&ctx).group.unwrap().addressed);
+        assert!(!usable(&served(&ToolCtx::new(db.clone(), ada, g).with_run(Some(run))), "bring_in"));
+        assert!(!usable(&ToolCtx::new(db.clone(), ada, g), "bring_in"), "not outside a round there: a comment, a report back");
+        assert!(!usable(&in_round(ToolCtx::new(db.clone(), ada, crate::host::LOCAL_CHAT)), "bring_in"), "not in the app's own chat");
+        let mut other = in_round(ToolCtx::new(db.clone(), ada, g));
+        other.unattended = true;
+        assert!(!usable(&other, "bring_in"), "not a routine's run");
+        let mut other = in_round(ToolCtx::new(db.clone(), ada, g));
+        other.depth = 1;
+        assert!(!usable(&other, "bring_in"), "not another bot's task");
+        let mut other = in_round(ToolCtx::new(db.clone(), ada, g));
+        other.rehearsal = true;
+        assert!(!usable(&other, "bring_in"), "not a rehearsal");
+        let bring = |ctx: &ToolCtx, who: &str| {
+            let (ctx, args) = (ctx.clone(), json!({"bot": who, "reason": "knows hotels"}));
+            async move { super::builtin::exec(&ctx, "bring_in", &args).await }
+        };
+        assert!(bring(&ctx, "Ada").await.unwrap_err().to_string().contains("that's you"));
+        assert!(bring(&ctx, "Cy").await.unwrap_err().to_string().contains("no bot called Cy"), "a bot outside the group");
+        // Its first name will do, as no other bot here has it.
+        assert!(bring(&ctx, "@bea").await.unwrap().starts_with("Bea Lindqvist answers after you"));
+        let next: Value = serde_json::from_str(&db.setting(&crate::group::next_key(run)).unwrap().unwrap()).unwrap();
+        assert_eq!(next, json!({"bot": bea, "reason": "knows hotels"}));
+        assert!(bring(&ctx, "Bea Lindqvist").await.unwrap_err().to_string().contains("one per reply"));
+        assert!(super::builtin::exec(&ToolCtx::new(db.clone(), ada, g), "bring_in", &json!({"bot": "Bea", "reason": "x"})).await.is_err(), "only in a reply");
+        // Two bots called Bea: the first name alone says neither.
+        let bo = bot("Bea Other");
+        db.group_update(g, "", &[ada, bea, bo]).unwrap();
+        let run2 = db.run_start(ada, g, "message", None, "test").unwrap();
+        let ctx2 = in_round(ToolCtx::new(db.clone(), ada, g).with_run(Some(run2)));
+        assert!(bring(&ctx2, "Bea").await.unwrap_err().to_string().contains("no bot called Bea"));
+        // The person's own chat for what stays theirs (in_own_chat, files, memory), but nothing goes out from it.
+        assert!(crate::runtime::persons_own(&db, g) && !crate::runtime::decisions_ok(&db, g));
+        assert_eq!(db.chat_address(g).unwrap(), None);
+        db.bot_delete(cy).unwrap();
+    }
+
     #[tokio::test]
     async fn one_off_routines_run_once_then_go() {
         let p = std::env::temp_dir().join(format!("mimir-once-{}.db", std::process::id()));
@@ -2779,7 +2983,7 @@ mod tests {
         let long = "word ".repeat(260);
         assert!(call(&ctx, "messages_send", &json!({"to": "+31612345678", "text": long})).await.unwrap_err().to_string().contains("approval card"));
         assert!(call(&ctx, "mail_send", &json!({"to": "a@b.com", "subject": "x", "body": long})).await.unwrap_err().to_string().contains("approval card"));
-        // Ask first rules about who an email goes to hold for Mail too.
+        // Rules about who an email goes to hold for Mail too.
         set_target_rules(&db, &[TargetRule { kind: "email".into(), pattern: "!acme.com".into(), action: "deny".into() }]).unwrap();
         let e = call(&ctx, "mail_send", &json!({"to": "eve@evil.example", "subject": "x", "body": "y"})).await.unwrap_err().to_string();
         assert!(e.contains("Emails to anyone outside acme.com"), "{e}");
@@ -2800,7 +3004,7 @@ mod tests {
         let draft = |to: &str| json!({"to": to, "subject": "Hi", "body": "Hello"});
         // Outside the domain (even one of several): never, and the bot is told which rule.
         let e = call(&ctx, "email_draft", &draft("sam@acme.com, eve@evil.example")).await.unwrap_err().to_string();
-        assert!(e.contains("“Emails to anyone outside acme.com”") && e.contains("Ask first rules"), "{e}");
+        assert!(e.contains("“Emails to anyone outside acme.com”") && e.contains("Never or ask first"), "{e}");
         // Dana: asks, though this bot is set to never ask; the card names the rule and offers no Always.
         let out = call(&ctx, "email_draft", &draft("Dana@Acme.com")).await.unwrap();
         assert!(out.starts_with("Not done yet"), "{out}");
@@ -2817,7 +3021,7 @@ mod tests {
         set_target_rules(&db, &[TargetRule { kind: "folder".into(), pattern: blocked.display().to_string(), action: "deny".into() }]).unwrap();
         crate::files::write(&db, crate::host::LOCAL_CHAT, "plan.md", "x", "replace", false).unwrap();
         let e = call(&ctx, "file_export", &json!({"path": "plan.md", "dest": blocked.join("in").display().to_string()})).await.unwrap_err().to_string();
-        assert!(e.contains("Files copied into"), "{e}");
+        assert!(e.contains("Writing, deleting or copying files in"), "{e}");
         assert!(!blocked.join("in/plan.md").exists());
         // A folder named after the protected one, exported into its parent, lands inside it: the rule holds there too.
         let parent = home.join(format!(".mimir-test-target-parent-{}", std::process::id()));
@@ -2825,7 +3029,7 @@ mod tests {
         set_target_rules(&db, &[TargetRule { kind: "folder".into(), pattern: parent.join("private").display().to_string(), action: "deny".into() }]).unwrap();
         crate::files::write(&db, crate::host::LOCAL_CHAT, "private/notes.md", "x", "replace", false).unwrap();
         let e = call(&ctx, "file_export", &json!({"path": "private", "dest": parent.display().to_string()})).await.unwrap_err().to_string();
-        assert!(e.contains("Files copied into"), "{e}");
+        assert!(e.contains("Writing, deleting or copying files in"), "{e}");
         assert!(!parent.join("private/notes.md").exists());
         let _ = std::fs::remove_dir_all(&parent);
         let _ = std::fs::remove_dir_all(&blocked);

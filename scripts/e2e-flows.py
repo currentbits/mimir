@@ -120,6 +120,21 @@ scout = q("SELECT id FROM bots WHERE name='Scout'")
 check("bot_create approved: Scout exists", len(scout) == 1, (r, q("SELECT id,name FROM bots")))
 check("bot_create: Scout shows in the bot list", any(b["name"] == "Scout" for b in api("bots")))
 
+# Never or ask first (#319): your words become checks only once you accept them, and a Never rule stops a call whatever
+# else allows it (Always here), named in the run log; the bot is told not to try another way.
+p = api("target_rules_propose", {"text": "never email anyone outside acme.com, and never be rude"})
+check("never rules: your words come back as the checks Mimir runs", [(r["label"], r["action"]) for r in p["rules"]] == [("Emails to anyone outside acme.com", "deny")] and p["rules"][0]["blind"], p)
+check("never rules: what can't be checked is said plainly", "polite" in (p["cant"] or ""), p)
+check("never rules: nothing is kept until you accept", api("target_rules") == [])
+api("target_rules", {"rules": [{"kind": "site", "pattern": "blocked.example", "action": "deny"}]})
+api("set_rule", {"tool": "web_fetch", "action": "always"})
+r = send(1, "FETCH the page")
+logged = q("SELECT decision, result FROM tool_calls WHERE tool='web_fetch' ORDER BY id DESC LIMIT 1")
+check("never rules: a blocked site is refused over Always, named in the run log", logged and logged[0][0] == "deny" and "Opening blocked.example" in logged[0][1], (r, logged))
+check("never rules: the bot is told not to try another way", "another way" in json.dumps(r), r)
+api("set_rule", {"tool": "web_fetch", "action": "default"})
+api("target_rules", {"rules": []})
+
 # Project team requests have a separate, explicit handoff history. Never pollute the bot's regular conversation.
 before_team = q("SELECT count(*) FROM messages")
 team = api("project_save", {"project": {"name": "Trip", "members": [1, search_id], "budget": 2, "memory": "Private notes"}})
@@ -165,6 +180,14 @@ cards = api("cards", {"chatId": 0})
 check("card_write: the card is pinned in the chat", [k["title"] for k in cards] == ["Shopping"], (r, cards))
 k = api("card_tick", {"chatId": 0, "id": cards[0]["id"], "line": 1, "text": "- [ ] eggs"})
 check("card_tick: written back as your edit", k["by_you"] and "- [x] eggs" in k["body"], k)
+
+# Charts: the chart tool's numbers go under the reply as a chart line over a table, kept with the reply and nowhere else.
+r = send(1, "draw a CHART of my spending")
+said = q("SELECT content FROM messages WHERE role='assistant' ORDER BY id DESC LIMIT 1")[0][0]
+check("chart: the reply carries the chart's numbers as a table", "\n\n[[chart:line:€]] Spending per month\n|  | Groceries | Eating out |\n|---|---|---|\n| Jan | 320 | 80 |" in said and "| Apr |  | 95 |" in said, said)
+check("chart: nothing is kept beside the reply", not q("SELECT key FROM settings WHERE key LIKE 'charts:%'"))
+logged = q("SELECT reply FROM runs WHERE reply LIKE '%Spending per month%' ORDER BY id DESC LIMIT 1")[0][0]
+check("chart: the run log, read short (a phone, Today), has its one line", "📊 Spending per month (€): Groceries €320 → €310" in logged and "[[chart:" not in logged and "| Jan |" not in logged, logged)
 
 # Asking for a change to part of a card or file: only that part changes, whatever the bot writes; Undo puts it back.
 def fingerprint(t):
@@ -378,6 +401,39 @@ check("find: any text is only words (no error)", all(isinstance(api("find", {"qu
 api("forget", {"chatId": 0, "id": okapi})
 check("find: a forgotten memory isn't found", not any(g["kind"] == "memories" for g in api("find", {"query": "okapi"})))
 
+# Routines nobody reads (#301): 35 daily results in the app, none opened, while the person wrote each day (an hour after).
+# Needs you asks once; a button acts only while the question stands, and says so when it's too late; a read sends it away.
+nobody = api("save_routine", {"chatId": 0, "botId": 1, "prompt": "Headlines nobody opens", "cron": "0 3 * * *"})["id"]
+db = sqlite3.connect(DB)
+for n in range(1, 36):
+    db.execute("INSERT INTO runs(chat_id, bot_id, trigger, routine_id, provider, status, started_at, ended_at, reply, delivered, read_at) VALUES (0, 1, 'routine', ?, 'fake', 'ok', ?, ?, 'Headlines', 'in the app', 0)", (nobody, now - n * 86400, now - n * 86400))
+    db.execute("INSERT INTO runs(chat_id, bot_id, trigger, provider, status, started_at) VALUES (0, 1, 'message', 'fake-sign', 'ok', ?)", (now - n * 86400 + 3600,))
+db.commit()
+asked = [u for u in api("inbox").get("unread", []) if u["routine_id"] == nobody]
+check("unread: Needs you asks about a routine nobody reads", len(asked) == 1 and asked[0]["unread"] == 35 and asked[0]["digest"] and asked[0]["seen"] == "app", asked)
+stats = [s for s in api("routine_stats", {"chatId": 0}) if s["id"] == nobody]
+check("unread: the routine says how many were read", stats and stats[0]["read"] == [0, 10, "app"] and stats[0]["asked"], stats)
+newest = q("SELECT max(id) FROM runs WHERE routine_id=?", nobody)[0][0]
+check("unread: another chat can't mark it read", api("run_read", {"chatId": 7, "runId": newest}) is False)
+check("unread: opened once", api("run_read", {"chatId": 0, "runId": newest}) is True and api("run_read", {"chatId": 0, "runId": newest}) is False)
+check("unread: and the question goes by itself", not any(u["routine_id"] == nobody for u in api("inbox").get("unread", [])))
+try:
+    late = api("unread_answer", {"routineId": nobody, "answer": "pause"})
+except urllib.error.HTTPError as e:
+    late = e.read().decode()
+except RuntimeError as e:
+    late = str(e)
+check("unread: a button after a read changes nothing, and says so", "Nothing changed" in str(late) and not [r for r in api("routines", {"chatId": 0}) if r["id"] == nobody][0]["paused"], late)
+db.execute("UPDATE runs SET read_at = 0 WHERE id=?", (newest,))
+db.commit()
+said = api("unread_answer", {"routineId": nobody, "answer": "digest"})
+check("unread: Move to digest", "digest" in said and [r for r in api("routines", {"chatId": 0}) if r["id"] == nobody][0]["delivery"] == "digest", said)
+again = api("unread_answer", {"routineId": nobody, "answer": "pause"})
+check("unread: pressed again (or on another device), it says it was already answered", again.startswith("Already answered") and not [r for r in api("routines", {"chatId": 0}) if r["id"] == nobody][0]["paused"], again)
+db.execute("DELETE FROM runs WHERE routine_id=? OR provider='fake-sign'", (nobody,))
+db.commit()
+api("delete_routine", {"chatId": 0, "id": nobody})
+
 # Dictation from a browser or phone (transcribe_dictation, PCM the page made): it says where the voice goes, writes
 # it out only there, keeps none of it, and refuses more than 5 minutes. The page may use the microphone; a card may not.
 import base64, math
@@ -406,6 +462,85 @@ else:
     check("dictation: half a sample is refused", "isn't readable" in refused({"pcm": base64.b64encode(b"abc").decode(), "to": host}))
     kept = q("SELECT (SELECT count(*) FROM messages WHERE content LIKE '%Fake words%') + (SELECT count(*) FROM settings WHERE value LIKE '%Fake words%')")
     check("dictation: none of it is kept", kept == [(0,)], kept)
+
+# Monthly budgets (#300): money only where an account reports prices; at a bot's budget, whoever holds a chat API token
+# waits and Needs you asks; Go on this month lifts that hold only. All of it is taken off again.
+def why_refused(cmd, args):
+    try:
+        api(cmd, args)
+        return ""
+    except urllib.error.HTTPError as e:
+        return e.read().decode()
+    except RuntimeError as e:
+        return str(e)
+check("budget: no money budget where no account reports a price", "doesn't report prices" in why_refused("forecast", {"budget": {"scope": f"bot:{search_id}", "unit": "usd", "amount": 5}}))
+now_s = int(time.time())
+seeded = sqlite3.connect(DB).execute("INSERT INTO runs(chat_id, bot_id, trigger, provider, status, started_at, ended_at, tokens_in) VALUES (0, ?, 'message', 'fake', 'ok', ?, ?, 50)", (search_id, now_s, now_s))
+seeded.connection.commit()
+f = api("forecast", {"budget": {"scope": f"bot:{search_id}", "unit": "tokens", "amount": 10}})
+part = next(b for b in f["month"]["bots"] if b["key"] == f"bot:{search_id}")
+check("budget: this month counts the bot's runs against its budget", part["tokens"] >= 50 and part["budget"]["pct"] >= 100, part)
+token = api("chat_token_add", {"botId": search_id, "name": "Budget check"})
+def chat_api(text):
+    r = urllib.request.Request(API.replace("/api/", "/v1/chat/completions"), json.dumps({"messages": [{"role": "user", "content": text}]}).encode(), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    try:
+        return 200, json.loads(urllib.request.urlopen(r, timeout=120).read())["choices"][0]["message"]["content"]
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())["error"]["message"]
+status, said = chat_api("hello from the speaker")
+held = [h for h in api("inbox")["holds"] if h["key"] == f"hold:budget:bot:{search_id}"]
+check("budget: a chat API token waits at the bot's monthly budget, with a 429 a program can tell", status == 429 and "this month's share" in said, (status, said))
+check("budget: Needs you asks, with where the budget stands", held and held[0]["budget"]["amount"] == 10, held)
+api("hold_clear", {"key": f"hold:budget:bot:{search_id}"})
+status, said = chat_api("hello again")
+check("budget: Go on this month lets it answer again", status == 200 and "this month's share" not in said, (status, said))
+check("budget: and lifted only that hold", not [h for h in api("inbox")["holds"] if h["key"].startswith("hold:budget:")])
+api("forecast", {"budget": {"scope": f"bot:{search_id}", "amount": None}})
+api("chat_token_delete", {"id": next(t["id"] for t in api("chat_tokens") if t["name"] == "Budget check")})
+c = sqlite3.connect(DB)
+c.executescript("DELETE FROM messages WHERE chat_id >= 7000000000000000 AND chat_id < 8000000000000000; DELETE FROM runs WHERE chat_id >= 7000000000000000 AND chat_id < 8000000000000000;"
+                f"DELETE FROM chats WHERE chat_id >= 7000000000000000 AND chat_id < 8000000000000000; DELETE FROM runs WHERE id = {seeded.lastrowid}; DELETE FROM digest_items WHERE routine_id IS NULL")
+c.commit()
+check("budget: nothing left behind", q("SELECT count(*) FROM settings WHERE key LIKE '%budget%'") == [(0,)], q("SELECT key FROM settings WHERE key LIKE '%budget%'"))
+
+# Group chats (#341): two to five bots in one chat of the app's, one answering at a time, and never more than 4 replies to
+# one message of yours. Ada and Search are in it, then Cleo; all of it is deleted again at the end.
+def refused_group(cmd, args):
+    try:
+        return f"not refused: {api(cmd, args)}"
+    except (RuntimeError, urllib.error.HTTPError) as e:
+        return str(e) if isinstance(e, RuntimeError) else e.read().decode()
+
+check("group: one bot isn't a group", "two to five" in refused_group("save_group", {"bots": [1]}))
+g = api("save_group", {"name": "", "bots": [1, search_id]})
+said = lambda: q("SELECT bot_id, role, content FROM messages WHERE chat_id=? ORDER BY id", g)
+check("group: listed with its bots, as a chat of its own", any(x["chat_id"] == g and [m["name"] for m in x["members"]] == ["Ada", "Search"] for x in api("groups"))
+      and any(c["chat_id"] == g and c["channel"] == "group" and c["title"] == "Ada and Search" and not c["guest"] for c in api("chats"))
+      and next(x["name"] for x in api("groups") if x["chat_id"] == g) == "")
+r = api("send_group", {"chatId": g, "text": "hello group"})
+check("group: at the start its first bot answers, once", r == {"replies": 1, "waiting": [], "failed": None} and [(b, role) for b, role, _ in said()] == [(1, "user"), (1, "assistant")], said())
+api("send_group", {"chatId": g, "text": "@Search and @Ada, hello again"})
+last = said()[2:]
+check("group: the bots named answer one after another, in that order, and your message is saved once",
+      [(b, role) for b, role, _ in last] == [(search_id, "user"), (search_id, "assistant"), (1, "assistant")], last)
+api("send_group", {"chatId": g, "text": "thanks"})
+check("group: with nobody named, the bot that spoke last answers", said()[-1][0] == 1, said()[-2:])
+r = api("send_group", {"chatId": g, "text": "Ada, BRING Search please"})
+runs = q("SELECT id, bot_id, asked FROM runs WHERE chat_id=? ORDER BY id DESC LIMIT 2", g)
+check("group: a bot brings another in, which answers after it", r["replies"] == 2 and [b for _, b, _ in runs] == [search_id, 1], (r, runs))
+check("group: the bring-in is in the first bot's run", q("SELECT count(*) FROM tool_calls WHERE run_id=? AND tool='bring_in' AND ok=1", runs[1][0]) == [(1,)])
+check("group: your words are what the named bot was asked, not the one brought in", runs[1][2] == "Ada, BRING Search please" and runs[0][2] is None, runs)
+cleo = api("save_bot", {"bot": {"id": 0, "name": "Cleo", "persona": "", **fake}})
+api("save_group", {"chatId": g, "name": "Trio", "bots": [1, search_id, cleo]})
+before = len(said())
+r = api("send_group", {"chatId": g, "text": "@Ada BRING Cleo BRING Ada"})
+check("group: at most 4 replies to one message, then it's your turn (who was next is named)", r == {"replies": 4, "waiting": ["Ada"], "failed": None} and len(said()) - before == 5, (r, said()[before:]))
+check("group: a bot can't be made to answer for a group it isn't in", "isn't a group" in refused_group("send_group", {"chatId": 0, "text": "hi"}))
+api("delete_bot", {"id": cleo})
+members = next(x["members"] for x in api("groups") if x["chat_id"] == g)
+check("group: a deleted bot leaves, its messages stay with its name", {"bot_id": cleo, "name": "Cleo", "gone": True} in members and any(b == cleo for b, _, _ in said()), members)
+api("delete_group", {"chatId": g})
+check("group: deleted, with its conversation", not said() and not any(x["chat_id"] == g for x in api("groups")) and not q("SELECT 1 FROM chats WHERE chat_id=?", g))
 
 print("ALL PASS" if ok_all else "SOME FAILED")
 raise SystemExit(0 if ok_all else 1)

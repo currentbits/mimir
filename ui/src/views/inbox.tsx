@@ -1,17 +1,18 @@
 import { useContext, useEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { invoke } from '../api'
-import { ago, ahead, fullTime, IDLE } from '../format'
+import { ago, ahead, amountOf, fullTime, IDLE } from '../format'
 import { Markdown, openLink } from '../markdown'
 import { ask, tell, Avatar, Empty, Icon, Row } from '../ui'
 import { runTitle } from './activity'
 import { closeGoal } from './cards'
 import { goalTask, ownChat, SaveTask, titleOf } from './capture'
 import { toolLabel } from './settings'
+import { UnreadRoutines } from './routine-advice'
 import { Bots, INCOGNITO } from '../shared'
 import { LoadingRows, StateLabel, type Tone } from '../foundation'
 import './inbox.css'
-import type { Approval, Chat, Hold, Inbox, Run, Tab } from '../types'
+import type { Approval, BudgetUse, Chat, Hold, Inbox, Run, Tab } from '../types'
 
 /** What an approval would do, in a few words, and whether it can become an "always allow". Only what the card above it
  *  doesn't already say: who asks, what and where are there; Always and its reach are said under Allow for…. */
@@ -24,7 +25,7 @@ function approvalRisk(a: Approval): { icon: string; label: string; tone: string;
   if (a.kind === 'remind') return { icon: 'user', label: 'Goes to someone else’s chat in your household. Asked once for each person.', tone: 'rule', always: true }
   if (a.kind === 'bot') return { icon: 'user', label: 'The new bot uses the same AI account.', tone: 'rule', always: true }
   if (a.kind === 'shell') return { icon: 'alert', label: 'Runs in the bot’s working folder, sandboxed: no network, nothing written outside it. Asks every time.', tone: 'rule', always: false }
-  if (a.kind === 'target') return { icon: 'shield', label: 'One of your Ask first rules asks (named first). Change them in Settings → Permissions.', tone: 'guarded', always: false }
+  if (a.kind === 'target') return { icon: 'shield', label: 'One of your Never or ask first rules asks (named first). Change them in Settings → Permissions.', tone: 'guarded', always: false }
   if (a.kind === 'userfile') return { icon: 'file', label: 'A file of yours, in the working folder you chose for this bot. Asks every time.', tone: 'rule', always: false }
   if (a.kind === 'plan') return { icon: 'check', label: 'One OK for the whole plan: its tools won\'t ask again during this reply. A step that names no site covers every site.', tone: 'rule', always: true }
   if (a.kind === 'unasked') return { icon: 'shield', label: 'Asking because who or what it acts on wasn’t in your message.', tone: 'guarded', always: true }
@@ -71,9 +72,9 @@ const coverage = (a: Approval) => `${toolLabel(a.tool).toLowerCase()}${a.site ? 
 
 /** What pressing Always on this card really does: a rule for the whole tool (or plans, or the tool on one site), for
  *  every bot and chat, and which checks it turns off. Said before it's set; the gate's own order decides what still
- *  asks (your files, commands, Ask first rules and a routine's drift ask over Always). */
+ *  asks (your files, commands, Never or ask first rules and a routine's drift hold over Always). */
 function alwaysEffects(a: Approval): { lead: string; off: string[]; still: string[] } {
-  const still = ['Your Ask first rules, changes to your own files, commands and a routine acting unlike its earlier runs still ask.']
+  const still = ['Your Never or ask first rules still hold; changes to your own files, commands and a routine acting unlike its earlier runs still ask.']
   if (a.kind === 'guest') return {
     lead: `Every bot may ${coverage(a)} in every chat, not only this guest’s, with no end.`,
     off: ['The everyday ask for it, as a plain allow rule.'],
@@ -165,7 +166,7 @@ function useConfirm(): [ReactNode, (c: Confirming) => Promise<boolean>] {
   return [node, confirm]
 }
 
-/** A card's text split into the action and the notes the core puts before it (an Ask first rule, a routine's drift, a
+/** A card's text split into the action and the notes the core puts before it (a Never or ask first rule, a routine's drift, a
  *  sensitive source, a loop), so a list shows what would be done first. Nothing is dropped: action + notes is the
  *  whole text. */
 function splitNote(summary: string): { action: string; notes: string[] } {
@@ -194,7 +195,7 @@ function needsOwnLook(a: Approval): string | null {
     case 'drift': return 'A routine doing this unlike its earlier runs.'
     case 'guarded': return 'Asked after outside content, which could be what’s asking.'
     case 'unasked': return 'Doesn’t look like what you asked for.'
-    case 'target': return 'One of your Ask first rules asks for it.'
+    case 'target': return 'One of your Never or ask first rules asks for it.'
     case 'userfile': return 'Changes or deletes a file of yours.'
     case 'shell': return 'Runs a command.'
     case 'loop': return 'The bot keeps repeating this step.'
@@ -217,7 +218,7 @@ function needsOwnLook(a: Approval): string | null {
 const plain = (s = '') => s.replace(/[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, '⁇')
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim()
 
-/** An email card read from its draft: the notes the core put before the email (an Ask first rule, a sensitive source, a
+/** An email card read from its draft: the notes the core put before the email (a Never or ask first rule, a sensitive source, a
  *  routine's drift, a helper asking for another bot), the verb, and the email as one line without its text. Null unless the summary is exactly that email, as
  *  gate.rs describe_email writes it (its text may be cut short there: the draft has all of it); then the card shows its
  *  summary whole, as before. */
@@ -510,7 +511,7 @@ export function inboxCounts(i: Inbox | null, troubled: number): Record<TierId, n
   return {
     decide: i.approvals.length + (i.goals ?? []).length + (i.mail ?? []).length,
     problems: Number(!!i.damage) + troubled + i.failed.length + holdGroups(i.holds ?? []).length + Number(!!i.away) + i.missed.length,
-    later: (i.rule_hints ?? []).length + i.suggestions.reduce((n, s) => n + s.count, 0)
+    later: (i.budgets ?? []).length + (i.rule_hints ?? []).length + (i.unread ?? []).length + i.suggestions.reduce((n, s) => n + s.count, 0)
       + (i.unconfirmed ?? []).reduce((n, s) => n + s.count, 0) + Number(!!i.server_update),
   }
 }
@@ -561,6 +562,104 @@ function Tier({ id, tone, title, state, lead, children }: { id: TierId; tone: To
   )
 }
 
+/** What a monthly budget's hold stops, as its row's title (Needs you and Today). */
+export function budgetHoldTitle(h: Hold, botName: (id: number) => string) {
+  const scope = h.key.slice('hold:budget:'.length), who = budgetWho(scope, botName, h.routine)
+  return `${who === null ? 'What your bots run on their own' : scope.startsWith('bot:') ? `What ${who} runs on its own` : who} waits until the 1st`
+}
+
+/** Whose monthly budget, from its scope (all, bot:<id>, routine:<id>). */
+function budgetWho(scope: string, botName: (id: number) => string, routine?: string | null) {
+  const [kind, id] = scope.split(':')
+  return kind === 'all' ? null : kind === 'bot' ? botName(Number(id)) : `“${routine || 'A routine'}”`
+}
+
+/** A monthly budget past 50, 75 or 90% (news, not a problem: nothing waits yet), or one in money that no longer counts
+ *  anything because its bots moved to accounts without prices. */
+function BudgetNews({ b, routine, reload, openSettings }: { b: BudgetUse; routine: string | null; reload: () => unknown; openSettings: (find?: string) => void }) {
+  const botOf = useContext(Bots)
+  const who = budgetWho(b.scope, id => botOf(id).name, routine)
+  const near = b.pct >= 90
+  const title = b.stale ? `${who ?? 'Your bots together'}’s monthly budget no longer counts anything`
+    : near ? `${who ?? 'Your bots together'} ${who === null ? 'are' : 'is'} nearly at ${who === null ? 'this month’s' : 'its monthly'} budget: ${Math.floor(b.pct)}%`
+    : `${who ?? 'Your bots together'} ${who === null ? 'have' : 'has'} used ${Math.floor(b.pct)}% of ${who === null ? 'this month’s' : 'its monthly'} budget`
+  return (
+    <div className="inbox-row" data-testid={`budget-alert-${b.scope}`} data-level={b.stale ? 'stale' : near ? 'near' : 'news'}>
+      <span className="row-icon"><Icon name={b.stale || near ? 'alert' : 'activity'} size={15} /></span>
+      <div className="inbox-main">
+        <div className="inbox-title">{title}</div>
+        <div className="inbox-desc">{b.stale
+          ? 'It’s in dollars, but its AI account now reports no prices, so nothing is counted against it and it stops nothing. Set it in tokens instead.'
+          : <>{amountOf(b.unit, b.spent)} of {amountOf(b.unit, b.amount)} so far.{b.unpriced > 0 ? ` ${plural(b.unpriced, 'run', 'runs')} without a price aren’t in it.` : ''}{b.list_price ? ' Claude’s figures are at list price: a Claude plan isn’t billed per message.' : ''} At the budget, what runs on its own waits until the 1st, and you’re asked here.</>}</div>
+      </div>
+      <div className="row-ctl">
+        <button className="btn btn-sm btn-ghost" onClick={() => openSettings('Usage forecast')}>Change it</button>
+        {!b.stale && <button className="btn btn-sm btn-ghost" aria-label={`Dismiss: ${who ?? 'your bots together'} at ${Math.floor(b.pct)}%`} onClick={() => invoke('budget_alert_dismiss', { scope: b.scope }).then(reload, e => tell(`Couldn't dismiss it: ${e}`))}>Dismiss</button>}
+      </div>
+    </div>
+  )
+}
+
+/** Focus after an answer whose row goes, when it was on that row: on its part's heading, else the page's. */
+const focusAfter = (...parts: string[]) => requestAnimationFrame(() => {
+  if (document.activeElement && document.activeElement !== document.body) return
+  const next = parts.map(p => document.getElementById(`inbox-tier-${p}-title`)).find(Boolean) ?? document.querySelector<HTMLElement>('.inbox h1')
+  next?.focus({ preventScroll: true })
+})
+
+/** A monthly budget reached (its hold): go on this month without a limit, raise it, or wait for the 1st. Each acts on
+ *  this budget's hold only; the daily caps, usage limits and pauses keep theirs. */
+function BudgetHold({ h, reload }: { h: Hold; reload: () => unknown }) {
+  const botOf = useContext(Bots)
+  const [raising, setRaising] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const scope = h.key.slice('hold:budget:'.length), b = h.budget
+  const who = budgetWho(scope, id => botOf(id).name, h.routine)
+  // Its buttons keep focus while it's done (only marked busy); the row goes with the answer.
+  const answered = useRef(false), raiseBtn = useRef<HTMLButtonElement>(null)
+  useEffect(() => () => { if (answered.current) focusAfter('problems') }, [])
+  const act = (go: () => Promise<unknown>, fail: string) => {
+    if (busy) return
+    setBusy(true); answered.current = true
+    go().then(reload, e => { answered.current = false; return tell(`${fail}: ${e}`) }).finally(() => setBusy(false))
+  }
+  const cancel = () => { setRaising(false); requestAnimationFrame(() => raiseBtn.current?.focus()) }
+  const unitWord = b?.unit === 'usd' ? 'dollars' : 'thousand tokens'
+  const suggest = b ? (b.unit === 'usd' ? Math.ceil(Math.max(b.amount, b.spent) * 1.5) : Math.ceil(Math.max(b.amount, b.spent) * 1.5 / 1000)) : 0
+  const raise = (raw: string) => {
+    const n = Number(raw)
+    if (!b || !Number.isFinite(n) || n <= 0) return tell('Enter an amount above 0.')
+    const amount = b.unit === 'usd' ? Math.round(n * 100) / 100 : Math.round(n * 1000)
+    act(() => invoke('forecast', { budget: { scope, unit: b.unit, amount } }), 'Couldn’t raise it')
+  }
+  const b2 = h.bot_id ? botOf(h.bot_id) : null
+  return (
+    <div className="inbox-row" data-testid={`budget-hold-${scope}`}>
+      {b2 ? <Avatar id={b2.id} name={b2.name} size={28} still /> : <span className="row-icon"><Icon name="pause" size={15} /></span>}
+      <div className="inbox-main">
+        <div className="inbox-title">{budgetHoldTitle(h, id => botOf(id).name)}</div>
+        <div className="inbox-desc">{b ? `${who === null ? 'Together they reached this month’s' : 'It reached its monthly'} budget: ${amountOf(b.unit, b.spent)} of ${amountOf(b.unit, b.amount)}.` : `${capital(h.why)}.`}{scope.startsWith('routine:') ? '' : ' Your own messages are still answered; people you share a bot with wait.'}{b?.list_price ? ' Claude’s figures are at list price: a Claude plan isn’t billed per message.' : ''}</div>
+        {raising && b && (
+          <form className="inbox-raise" onSubmit={e => { e.preventDefault(); raise(new FormData(e.currentTarget).get('amount') as string) }}>
+            <label><span className="inbox-sr">New monthly budget, in {unitWord}</span>
+              {b.unit === 'usd' && <span aria-hidden="true">$</span>}
+              <input name="amount" className="input mono" type="number" min={0} step={b.unit === 'usd' ? 0.01 : 1} defaultValue={suggest} autoFocus style={{ width: 96 }} />
+              {b.unit === 'tokens' && <span className="hint" aria-hidden="true">k tokens</span>}
+            </label>
+            <button className="btn btn-sm btn-primary" aria-disabled={busy}>Save</button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={cancel}>Cancel</button>
+          </form>
+        )}
+      </div>
+      {!raising && <div className="row-ctl">
+        <button className="btn btn-sm" aria-disabled={busy} title="No limit until the 1st" onClick={() => act(() => invoke('hold_clear', { key: h.key }), 'Couldn’t let it go on')}>Go on this month</button>
+        {b && <button ref={raiseBtn} className="btn btn-sm" aria-disabled={busy} onClick={() => { if (!busy) setRaising(true) }}>Raise it</button>}
+        <button className="btn btn-sm btn-ghost" aria-disabled={busy} onClick={() => act(() => invoke('budget_wait', { key: h.key }), 'Couldn’t do that')}>Wait until the 1st</button>
+      </div>}
+    </div>
+  )
+}
+
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 const capital = (s: string) => s ? s[0].toUpperCase() + s.slice(1) : s
 const reduceMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -584,7 +683,7 @@ function staleWords(item: string, expired: boolean): string {
  *  suggestions that can wait. `focus` scrolls to and focuses one item: approval-<id> or run-<id> (a failed run). A new
  *  value opens it again. What bots are working on is in Tasks → Following. */
 export function InboxView({ data, troubled, reload, chats, chatName, openBot, openChat, openSettings, focus, loadError }: {
-  data: Inbox | null; troubled: { id: number; text: string }[]; reload: () => unknown; chats: Chat[]; chatName: (c: Chat) => string; openBot: (id: number) => void; openChat: (chat: number, view: Tab) => void; openSettings: () => void
+  data: Inbox | null; troubled: { id: number; text: string }[]; reload: () => unknown; chats: Chat[]; chatName: (c: Chat) => string; openBot: (id: number) => void; openChat: (chat: number, view: Tab) => void; openSettings: (find?: string) => void
   focus?: string; loadError: string | null
 }) {
   const botOf = useContext(Bots)
@@ -595,6 +694,15 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
   const item = itemOf(focus)
   const [target, setTarget] = useState<string | null>(null)
   const [stale, setStale] = useState<string | null>(null)
+  // What an answer to "Routines nobody reads" did: stays (announced, with focus on it) after its last card goes.
+  const [said, setSaid] = useState<{ id: number; text: string } | null>(null)
+  const saidOk = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!said) return
+    // On to the next routine asked about, if any; otherwise on what was done.
+    const next = document.querySelector<HTMLButtonElement>(`[data-testid^="unread-"]:not([data-testid="unread-${said.id}"]):not([data-testid="unread-said"]) button`)
+    ;(next ?? saidOk.current)?.focus()
+  }, [said])
   // Recheck the DOM on each inbox refresh, but never move focus back after the item was found.
   const resolved = useRef<string | null>(null)
   useEffect(() => {
@@ -632,19 +740,29 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
   const counts = inboxCounts(data, troubled.length)
   const total = counts.decide + counts.problems + counts.later
   const head = (
-    <div className="page-head"><div><h1 className="display">Needs you</h1>
+    <div className="page-head"><div><h1 className="display" tabIndex={-1}>Needs you</h1>
       <p className="lead">Decisions first, then anything that stopped working, then suggestions that can wait.</p></div>
     </div>
   )
   if (!data && loadError) return <div className="inbox">{head}<p role="alert" className="error">{loadError} <button className="btn btn-sm" onClick={reload}>Retry</button></p></div>
   if (!data) return <div className="inbox">{head}<LoadingRows label="Loading what needs you" /></div>
-  const notice = stale && (
-    <div className="inbox-stale" role="status">
-      <Icon name="clock" size={14} />
-      <span>{stale}</span>
-      <button type="button" className="btn btn-sm btn-ghost" onClick={() => setStale(null)}>OK</button>
-    </div>
-  )
+  const notice = <>
+    {stale && (
+      <div className="inbox-stale" role="status">
+        <Icon name="clock" size={14} />
+        <span>{stale}</span>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={() => setStale(null)}>OK</button>
+      </div>
+    )}
+    <p className="sr-only" role="status">{said?.text}</p>
+    {said && (
+      <div className="inbox-stale" data-testid="unread-said">
+        <Icon name="check" size={14} />
+        <span id="unread-said">{said.text}</span>
+        <button type="button" ref={saidOk} className="btn btn-sm btn-ghost" aria-describedby="unread-said" onClick={() => { setSaid(null); focusAfter() }}>OK</button>
+      </div>
+    )}
+  </>
   if (!total) return (
     <div className="inbox">{head}{notice}
       <Empty icon="check" title="All clear">Nothing needs you right now. Approvals, runs that didn't work, bots that can't connect, memory suggestions and memories to confirm show up here.</Empty>
@@ -654,12 +772,14 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
   // Live requests run out (and count as denied): the soonest first, then routine asks, which wait longer.
   const approvals = [...data.approvals].sort((a, b) => Number(!!a.parked) - Number(!!b.parked) || a.expires_at - b.expires_at)
   const live = approvals.filter(a => !a.parked).length
-  const goals = data.goals ?? [], mail = data.mail ?? [], holds = holdGroups(data.holds ?? [])
-  const hints = data.rule_hints ?? [], unconfirmed = data.unconfirmed ?? []
+  const goals = data.goals ?? [], mail = data.mail ?? []
+  const budgetHolds = (data.holds ?? []).filter(h => h.key.startsWith('hold:budget:')), budgetAlerts = data.budgets ?? []
+  const holds = holdGroups((data.holds ?? []).filter(h => !h.key.startsWith('hold:budget:')))
+  const hints = data.rule_hints ?? [], unconfirmed = data.unconfirmed ?? [], unread = data.unread ?? []
   const SUMMARY: { id: TierId; tone: Tone; words: (n: number) => string }[] = [
     { id: 'decide', tone: 'waiting', words: n => plural(n, 'decision', 'decisions') },
     { id: 'problems', tone: 'blocked', words: n => plural(n, 'problem', 'problems') },
-    { id: 'later', tone: 'neutral', words: n => plural(n, 'suggestion', 'suggestions') },
+    { id: 'later', tone: 'neutral', words: n => `${n} for later` },
   ]
 
   return (
@@ -680,7 +800,7 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
             <div className="inbox-title">The database reports damage</div>
             <div className="inbox-desc selectable">Today's check found: {data.damage}. No backup was taken over the good ones; restore the latest from Settings.</div>
           </div>
-          <div className="row-ctl"><button className="btn btn-sm" onClick={openSettings}>Restore a backup…</button></div>
+          <div className="row-ctl"><button className="btn btn-sm" onClick={() => openSettings()}>Restore a backup…</button></div>
         </div>
       </div>}
 
@@ -787,6 +907,10 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
             )
           })}</div>
         </>}
+        {budgetHolds.length > 0 && <>
+          <Sub title="Budgets reached" count={budgetHolds.length} of={['budget', 'budgets']} />
+          <div className="group">{budgetHolds.map(h => <BudgetHold key={h.key} h={h} reload={reload} />)}</div>
+        </>}
         {(holds.length > 0 || data.away) && <>
           <Sub title="Paused" count={holds.length + (data.away ? 1 : 0)} of={['hold', 'holds']} />
           <div className="group">
@@ -881,8 +1005,12 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
         </>}
       </Tier>}
 
-      {counts.later > 0 && <Tier id="later" tone="neutral" title="When you have a moment" state={plural(counts.later, 'suggestion', 'suggestions')}
+      {counts.later > 0 && <Tier id="later" tone="neutral" title="When you have a moment" state={plural(counts.later, 'item', 'items')}
         lead="Nothing is waiting on these: no bot is stuck, and nothing changes until you say so.">
+        {budgetAlerts.length > 0 && <>
+          <Sub title="Budgets this month" count={budgetAlerts.length} of={['budget', 'budgets']} />
+          <div className="group">{budgetAlerts.map(({ budget: b, routine }) => <BudgetNews key={b.scope} b={b} routine={routine} reload={reload} openSettings={openSettings} />)}</div>
+        </>}
         {unconfirmed.length > 0 && <>
           <Sub title="Memories to confirm" />
           <div className="group">{unconfirmed.map(s => (
@@ -900,6 +1028,10 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
             </Row>
           ))}</div>
         </>}
+        {unread.length > 0 && <>
+          <Sub title="Routines nobody reads" count={unread.length} of={['routine', 'routines']} />
+          <UnreadRoutines list={unread} where={where} reload={reload} said={(id, text) => setSaid({ id, text })} />
+        </>}
         {hints.length > 0 && <>
           <Sub title="Ask less?" />
           <div className="group">{hints.map(h => {
@@ -908,7 +1040,7 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
             // A plain Allow, not Always: it stops the everyday ask, and still asks after a bot reads outside content.
             // It's a rule for every bot, so that's said first.
             const accept = async () => {
-              if (!await ask(`Allow ${what} without asking?\n\nThis is a rule for every bot in every chat, not only ${b.name}. After a bot reads a web page, a file or a message, it still asks, and your Ask first rules still apply. Undo it in Settings → Permissions.`, 'Allow without asking')) return
+              if (!await ask(`Allow ${what} without asking?\n\nThis is a rule for every bot in every chat, not only ${b.name}. After a bot reads a web page, a file or a message, it still asks, and your Never or ask first rules still apply. Undo it in Settings → Permissions.`, 'Allow without asking')) return
               await (h.site ? invoke('set_site_rule', { tool: h.tool, host: h.site, action: 'allow' }) : invoke('set_rule', { tool: h.tool, action: 'allow' }))
               reload()
             }

@@ -55,7 +55,10 @@ impl Db {
             .collect::<Result<_, _>>()?;
         drop(st);
         drop(c);
-        Ok(rows.into_iter().map(|c| Chat { household: self.in_household(c.chat_id), private: self.chat_private(c.chat_id), ..c }).collect())
+        // A group without a name of its own is called after its bots as they are now.
+        rows.into_iter()
+            .map(|c| Ok(Chat { household: self.in_household(c.chat_id), private: self.chat_private(c.chat_id), title: if c.channel == "group" { self.group_title(c.chat_id)? } else { c.title }, ..c }))
+            .collect()
     }
 
     // ---------- the household ----------
@@ -205,6 +208,9 @@ impl Db {
     /// (9e15+) above Telegram's, so no external id can collide with another.
     /// The person (their id in the messaging app) who paired this chat; "" for chats paired before it was kept.
     pub fn chat_title(&self, chat: i64) -> Result<String> {
+        if crate::host::is_group_chat(chat) {
+            return self.group_title(chat);
+        }
         Ok(self.c().query_row("SELECT title FROM chats WHERE chat_id=?1", [chat], |r| r.get(0)).optional()?.unwrap_or_default())
     }
 
@@ -302,9 +308,9 @@ impl Db {
         self.c().prepare("SELECT 1 FROM settings WHERE key LIKE 'topic:%:-1' AND CAST(value AS INTEGER)=?1").and_then(|mut s| s.exists([conv])).unwrap_or(false)
     }
 
-    /// Where to send messages for a chat: (channel, external id). None for the local chat.
+    /// Where to send messages for a chat: (channel, external id). None for the app's own chats.
     pub fn chat_address(&self, chat: i64) -> Result<Option<(String, String)>> {
-        if chat == 0 || chat == crate::INCOGNITO_CHAT || crate::host::is_api_chat(chat) {
+        if chat == 0 || chat == crate::INCOGNITO_CHAT || crate::host::is_api_chat(chat) || crate::host::is_group_chat(chat) {
             return Ok(None);
         }
         let row: Option<(String, Option<String>)> =
@@ -365,7 +371,9 @@ impl Db {
             // A fresh conversation also leaves behind whatever untrusted content the old one read; accounts that are
             // handed the history again (API keys) start from here too.
             None => {
-                let last: i64 = c.query_row("SELECT coalesce(max(id), 0) FROM messages WHERE bot_id=?1 AND chat_id=?2", [bot, chat], |r| r.get(0))?;
+                // In a group chat every bot's words (and the person's, logged under one of them) are before the start too.
+                let group = crate::host::is_group_chat(chat);
+                let last: i64 = c.query_row("SELECT coalesce(max(id), 0) FROM messages WHERE (bot_id=?1 OR ?3) AND chat_id=?2", params![bot, chat, group], |r| r.get(0))?;
                 c.execute(
                     "INSERT INTO settings(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     params![format!("fresh:{bot}:{chat}"), last.to_string()],

@@ -28,9 +28,9 @@ pub(crate) fn is_read_only(db: &Db, tool: &str) -> bool {
 /// What a bot may do in a guest's chat: their own memory, routines, files and skills, the web, and calendar links.
 /// Nothing of yours (email, calendar, meetings, saved logins and the browser, tool servers, the computer), and no new
 /// bots in your app.
-pub(super) const GUEST_TOOLS: [&str; 27] = [
+pub(super) const GUEST_TOOLS: [&str; 28] = [
     "memory_store", "memory_search", "memory_forget", "chat_search", "routine_create", "routine_update", "routine_list", "routine_delete", "goal_set", "goal_update", "web_fetch", "web_search", "x_search",
-    "file_list", "file_read", "file_write", "file_delete", "skill_view", "skill_save", "calendar_add", "plan_propose", "ask_bot", "ask_choice", "send_file", "card_read", "card_write", "progress_set",
+    "file_list", "file_read", "file_write", "file_delete", "skill_view", "skill_save", "calendar_add", "plan_propose", "ask_bot", "ask_choice", "send_file", "card_read", "card_write", "progress_set", "chart",
 ];
 
 /// This bot may run commands: it has a working folder and the person switched commands on for it.
@@ -43,17 +43,22 @@ pub(super) fn usable(ctx: &ToolCtx, tool: &str) -> bool {
         && (GUEST_TOOLS.contains(&tool) || !ctx.db.chat_guest(ctx.chat_id))
         // Telegram guest mode (@bot in someone else's chat): like a guest's chat, as others see the reply. One reply, so
         // no buttons or files; no other bot, which wouldn't know where its answer goes.
-        && (!ctx.db.is_guest_mode(ctx.conv) || (GUEST_TOOLS.contains(&tool) && !["ask_choice", "send_file", "ask_bot"].contains(&tool)))
+        && (!ctx.db.is_guest_mode(ctx.conv) || (GUEST_TOOLS.contains(&tool) && !["ask_choice", "send_file", "ask_bot", "chart"].contains(&tool)))
         // The computer only where it's switched on and can run (a self-hosted Linux server); never incognito
         // (its browser keeps history and cookies), and like email only in a chat with you alone.
         && (!tool.starts_with("computer_") || (crate::computer::usable(&ctx.db) && !ctx.incognito() && ctx.db.chat_private(ctx.chat_id)))
         && (!ctx.read_only || is_read_only(&ctx.db, tool) || QUIET_EXTRA.contains(&tool))
         && (tool != "ask_bot" || ctx.depth == 0)
+        // Only in a group chat's round: a reply to the person, never a comment, a routine, a report back, another bot's
+        // task or a rehearsal (none of them starts or adds to a round).
+        && (tool != "bring_in" || (ctx.group.is_some() && crate::host::is_group_chat(ctx.chat_id) && ctx.depth == 0 && !ctx.unattended && !ctx.rehearsing()))
         // A goal is the chat's: kept by the bot the person talks to, never incognito (nothing there lasts).
         && (!tool.starts_with("goal_") || (ctx.depth == 0 && !ctx.incognito()))
         // A file goes with the reply to the person: not from a task handed over by another bot, nor incognito (it's kept
         // on disk to show in the chat).
         && (tool != "send_file" || (ctx.depth == 0 && !ctx.incognito()))
+        // A chart is kept with the reply until it's saved, and incognito keeps nothing.
+        && (tool != "chart" || !ctx.incognito())
         // Bots are made only in a conversation with the person (not by a bot working on another's task, nor incognito,
         // where nothing it makes may last).
         && (tool != "bot_create" || (ctx.depth == 0 && !ctx.incognito()))
@@ -85,9 +90,9 @@ pub(super) fn usable(ctx: &ToolCtx, tool: &str) -> bool {
 }
 
 /// Tools that only read; they never need approval, even after untrusted content.
-pub const READ_ONLY: [&str; 16] = [
+pub const READ_ONLY: [&str; 17] = [
     "memory_search", "chat_search", "meeting_search", "meeting_read", "calendar_list", "calendar_add", "email_search", "email_read", "file_list", "file_read",
-    "routine_list", "card_read", "skill_view", "web_fetch", "web_search", "x_search",
+    "chart", "routine_list", "card_read", "skill_view", "web_fetch", "web_search", "x_search",
 ];
 
 /// Not read-only, but a quiet check may still use them: each call waits for the person's OK in Needs you (a draft
@@ -155,7 +160,8 @@ pub(super) fn gate(db: &Db, tool: &str, site: Option<&str>, tainted: bool) -> Re
     // progress_set only ticks the run's own checklist.
     // An ask after outside content is guarded too, so it never offers "always" (a page could be asking).
     // email_hand_over only puts an email in front of the person, in Needs you.
-    let exempt = is_read_only(db, tool) || matches!(tool, "plan_propose" | "skill_save" | "ask_choice" | "send_file" | "progress_set" | "email_hand_over");
+    // bring_in only lets another of your bots answer you next, in the same chat, within the round's limit.
+    let exempt = is_read_only(db, tool) || matches!(tool, "plan_propose" | "skill_save" | "ask_choice" | "send_file" | "progress_set" | "email_hand_over" | "bring_in");
     Ok(if tainted && !exempt && ((action == "allow" && !browser) || action == "ask") { ("ask".into(), "guarded") } else { (action, "rule") })
 }
 
@@ -292,7 +298,7 @@ const DRIFT_SIZE: [&str; 9] = ["quantity", "qty", "count", "amount", "total", "p
 const DRIFT_UNIT: [&str; 4] = ["unit", "units", "currency", "uom"];
 
 /// A key's words: `item_quantity` and `itemQuantity` are both item, quantity.
-fn key_words(k: &str) -> Vec<String> {
+pub(super) fn key_words(k: &str) -> Vec<String> {
     let mut words = vec![String::new()];
     let mut prev_lower = false;
     for c in k.chars() {
@@ -495,107 +501,6 @@ pub(super) fn site_of(name: &str, args: &Value) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// A rule about what an action is for (Settings → Permissions → Ask first rules): emails to an address, to anyone at a
-/// domain or anyone outside it (`!acme.com`), or files copied into a folder. It asks (or denies) whatever the tool's
-/// rule, Always or "Don't ask me first" say. Kept in the setting target_rules.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct TargetRule {
-    /// email | folder
-    pub kind: String,
-    pub pattern: String,
-    /// ask | deny
-    pub action: String,
-}
-
-impl TargetRule {
-    /// The rule in words, for the card, a denial and Settings.
-    pub fn label(&self) -> String {
-        let p = self.pattern.trim_start_matches(['!', '@']);
-        match (self.kind.as_str(), self.pattern.starts_with('!'), self.pattern.contains('@') && !self.pattern.starts_with('@')) {
-            ("email", true, _) => format!("Emails to anyone outside {p}"),
-            ("email", false, true) => format!("Emails to {p}"),
-            ("email", ..) => format!("Emails to anyone at {p}"),
-            _ => format!("Files copied into {}", self.pattern),
-        }
-    }
-
-    fn matches(&self, ctx: &ToolCtx, name: &str, args: &Value) -> bool {
-        match (self.kind.as_str(), name) {
-            ("email", "email_send" | "email_draft" | "mail_send") => {
-                let to = recipients(args);
-                let p = self.pattern.to_lowercase();
-                let at = |d: &str, a: &str| a.rsplit_once('@').is_some_and(|(_, h)| h == d || h.ends_with(&format!(".{d}")));
-                match p.strip_prefix('!') {
-                    Some(d) => to.iter().any(|a| !at(d.trim_start_matches('@'), a)),
-                    None if p.contains('@') && !p.starts_with('@') => to.contains(&p),
-                    None => to.iter().any(|a| at(p.trim_start_matches('@'), a)),
-                }
-            }
-            // Where each file really lands (a folder exported into ~/Documents lands in ~/Documents/<its name>), not just
-            // the folder named: a rule for ~/Documents/private holds for an export of "private" into ~/Documents.
-            ("folder", "file_export") => {
-                let (path, dest) = (args["path"].as_str().unwrap_or(""), args["dest"].as_str().unwrap_or(""));
-                match ws(ctx).and_then(|w| crate::files::export_plan(&ctx.db, w, path, dest)) {
-                    Ok((dir, files, _)) => dir.starts_with(&self.pattern) || files.iter().any(|(_, to)| to.starts_with(&self.pattern)),
-                    // Can't tell where it would go: it won't go anywhere either (the export fails the same way).
-                    Err(_) => crate::files::real_dir(&ctx.db, dest).is_ok_and(|d| d.starts_with(&self.pattern)),
-                }
-            }
-            _ => false,
-        }
-    }
-}
-
-/// Every address an email goes to (to and cc), in lower case.
-fn recipients(args: &Value) -> Vec<String> {
-    ["to", "cc"]
-        .iter()
-        .filter_map(|k| args[*k].as_str())
-        .flat_map(|s| s.split([',', ';', ' ', '<', '>', '"']))
-        .map(|a| a.trim().trim_matches(['\'', '(', ')']).to_lowercase())
-        .filter(|a| a.contains('@'))
-        .collect()
-}
-
-pub fn target_rules(db: &Db) -> Vec<TargetRule> {
-    db.setting("target_rules").ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
-}
-
-/// Save the rules, each checked: an email pattern is an address, a domain or !domain; a folder is a real one (kept with
-/// links resolved, like an export's destination).
-pub fn set_target_rules(db: &Db, rules: &[TargetRule]) -> Result<Vec<TargetRule>> {
-    let mut kept: Vec<TargetRule> = vec![];
-    for r in rules {
-        let pattern = r.pattern.trim().to_string();
-        if !["ask", "deny"].contains(&r.action.as_str()) {
-            bail!("a rule asks or denies");
-        }
-        let pattern = match r.kind.as_str() {
-            "email" => {
-                let d = pattern.trim_start_matches(['!', '@']);
-                if d.is_empty() || !d.contains('.') || d.contains(char::is_whitespace) || d.matches('@').count() > 1 {
-                    bail!("an email rule takes an address (dana@acme.com), a domain (acme.com) or !acme.com for anyone outside it");
-                }
-                pattern.to_lowercase()
-            }
-            "folder" => crate::files::real_dir(db, &pattern)?.display().to_string(),
-            _ => bail!("a rule is about emails or folders"),
-        };
-        let rule = TargetRule { kind: r.kind.clone(), pattern, action: r.action.clone() };
-        if !kept.contains(&rule) {
-            kept.push(rule);
-        }
-    }
-    db.set_setting("target_rules", &serde_json::to_string(&kept)?)?;
-    Ok(kept)
-}
-
-/// The rule that applies to this call, if any: a deny before an ask.
-pub(super) fn target_rule(ctx: &ToolCtx, name: &str, args: &Value) -> Option<TargetRule> {
-    let hits: Vec<TargetRule> = target_rules(&ctx.db).into_iter().filter(|r| r.matches(ctx, name, args)).collect();
-    hits.iter().find(|r| r.action == "deny").or(hits.first()).cloned()
-}
-
 /// What Mimir itself puts in a call before anything else looks at it, never the bot: a command's folder; for an event,
 /// which calendar it goes to (its id, and its name for the card and the log), the zone its time is read in, an id made
 /// for this one call (so sending the same call again can't add it twice, while two calls for the same event add two),
@@ -757,6 +662,7 @@ pub(super) fn describe(ctx: &ToolCtx, name: &str, args: &Value) -> String {
         ),
         "routine_list" => "List routines".into(),
         "card_read" => "Read the pinned cards".into(),
+        "chart" => format!("Draw a chart: {}", truncate(args["title"].as_str().unwrap_or(""), 120)),
         "card_write" => format!("Update the card \"{}\"", args["title"].as_str().unwrap_or("")),
         "progress_set" => {
             let steps = args["steps"].as_array().map_or(0, Vec::len);
@@ -775,6 +681,7 @@ pub(super) fn describe(ctx: &ToolCtx, name: &str, args: &Value) -> String {
         "computer_scroll" => format!("Scroll {} on the computer", args["direction"].as_str().unwrap_or("")),
         "computer_open" => format!("Open {} on the computer", args["url"].as_str().unwrap_or("")),
         "ask_bot" => format!("Ask {}: {}", args["bot"].as_str().unwrap_or("?"), args["task"].as_str().unwrap_or("")),
+        "bring_in" => format!("Ask {} to join: {}", args["bot"].as_str().unwrap_or("?").trim_start_matches('@'), args["reason"].as_str().unwrap_or("")),
         // The whole role: it becomes the new bot's standing instructions, so the card must show what you approve.
         "bot_create" => format!(
             "Create a bot \"{}\" with this role: {} (tools: {})",
@@ -1168,6 +1075,7 @@ pub(crate) fn describe_tool(name: &str) -> String {
         // In words, like Settings → Permissions in the app (its TOOL_LABEL).
         None => match name {
         "ask_bot" => "hand tasks to other bots",
+        "bring_in" => "bring another bot in, in a group chat",
         "ask_choice" => "ask with buttons",
         "progress_set" => "keep a checklist",
         "bot_create" => "make new bots",
@@ -1175,6 +1083,7 @@ pub(crate) fn describe_tool(name: &str) -> String {
         "calendar_create" => "add calendar events",
         "calendar_list" => "look at your calendar",
         "card_write" => "update pinned cards",
+        "chart" => "draw charts",
         "chat_search" => "search earlier conversations",
         "computer_click" => "click on the computer",
         "computer_handoff" => "ask you to take over the computer",
@@ -1305,7 +1214,7 @@ pub(crate) fn unanswered(delivery: &str) -> String {
 /// Approved, it gives back the call's arguments with any text you edited on the card (`args` itself otherwise).
 pub(crate) async fn wait_for_approval_with(ctx: &ToolCtx, name: &str, args: &Value, summary: &str, kind: &str, site: Option<&str>) -> Result<Value> {
     // "Don't ask me first" skips a card, but never one that must always be asked: a command, a change to the person's own
-    // files, or one of their Ask first rules.
+    // files, or one of their Never or ask first rules.
     if hands_off(ctx) && !matches!(kind, "shell" | "userfile" | "target") {
         return Ok(args.clone());
     }
@@ -1523,7 +1432,7 @@ fn parked_ctx(db: &Db, a: &crate::db::Approval, who: Option<&str>, tainted: bool
 }
 
 /// Checked again when a parked call is approved, since the person may have changed things while it waited (#360): its
-/// goal paused or done, a Deny or Ask first rule set, the tool taken from the bot or no longer usable in that chat, the
+/// goal paused or done, a Deny rule or a Never rule set, the tool taken from the bot or no longer usable in that chat, the
 /// bot that handed the task over gone or no longer allowed to hand tasks over, and the call's own limits (the 20 emails
 /// a day among them). An ask is fine: it was just answered. Err says why it won't run.
 pub(super) fn still_allowed(ctx: &ToolCtx, a: &crate::db::Approval, args: &Value) -> Result<()> {
@@ -1544,7 +1453,7 @@ pub(super) fn still_allowed(ctx: &ToolCtx, a: &crate::db::Approval, args: &Value
     }
     if v.decision == "deny" {
         match &v.target {
-            Some(r) if v.why == "target" => bail!("your rule “{}” blocks it now", r.label()),
+            Some(r) if v.why == "target" => bail!("{}", blocked(r)),
             _ => bail!("it's set to deny now, by {}", rule_source(&ctx.db, &a.tool, v.site.as_deref())),
         }
     }
@@ -1708,8 +1617,8 @@ pub fn preview(db: &Db, bot: i64, tool: &str, destination: Option<&str>, outside
         if email && destination.is_none() && target_rules(db).iter().any(|r| r.kind == "email") {
             why.push("Enter the recipients to check your email rules.".into());
         }
-        if tool == "file_export" && target_rules(db).iter().any(|r| r.kind == "folder") {
-            why.push("Your folder rules can still ask or block depending on where the files go.".into());
+        if matches!(tool, "file_export" | "file_write" | "file_delete" | "shell_run") && target_rules(db).iter().any(|r| matches!(r.kind.as_str(), "files" | "folder")) {
+            why.push("Your rules about files can still ask or block depending on which files it changes.".into());
         }
         // The same call after outside content, from the same evaluator.
         if decision == "allow" && !outside {

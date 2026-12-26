@@ -610,9 +610,9 @@ button.chat-pill:active { transform: translateX(-50%) scale(0.97); }
   .thread .msg-user a, .thread .msg-bubble a { -webkit-touch-callout: default; }
   .thread .msg-user.text-select, .thread .msg-bubble.text-select { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 }
-.send-failed { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.send-failed { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
 .send-failed .error { margin: 0; }
-.send-failed .sf-text { margin-right: auto; font-size: 13px; color: var(--danger); min-width: 0; }
+.send-failed .sf-text { flex: 1 1 220px; overflow-wrap: anywhere; font-size: 13px; color: var(--danger); min-width: 0; }
 .send-failed .sf-text b { font-weight: 600; }
 .send-failed .inbox-raw { color: var(--text-3); }
 .guarded { max-width: 696px; margin: 0 auto 8px; display: flex; align-items: center; gap: 9px; padding: 7px 8px 7px 12px; border-radius: 11px; background: color-mix(in srgb, var(--pending-soft) 80%, var(--bg)); color: var(--text-2); font-size: 12px; line-height: 1.4; animation: unfold 360ms var(--spring) both; }
@@ -1317,6 +1317,12 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
   .inbox-row { grid-template-columns: 26px 1fr; }
   .inbox-row .row-ctl { grid-column: 2; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 6px; }
 }
+/* The same in a narrow column beside the sidebar and the side panel, whatever the window's width. */
+.inbox-tier { container-type: inline-size; }
+@container (max-width: 520px) {
+  .inbox-row { grid-template-columns: 26px 1fr; }
+  .inbox-row .row-ctl { grid-column: 2; margin-top: 2px; flex-wrap: wrap; gap: 6px; }
+}
 .inbox-desc.evidence { margin: 4px 0 0; padding-left: 18px; }
 .goal-check ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); }
 .goal-check-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; }
@@ -1326,6 +1332,17 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .preview-allow b { color: var(--success, var(--text)); }
 .preview-ask b { color: var(--pending); }
 .preview-deny b { color: var(--danger); }
+/* Never or ask first: what the person's words became, before they keep it; and the form behind one click. */
+.never-proposal { padding: 12px 16px 14px; border-top: 0.5px solid var(--line); font-size: 13px; color: var(--text-2); display: grid; gap: 8px; }
+.never-proposal p { margin: 0; line-height: 1.5; }
+.never-proposal b { display: block; font-size: 13.5px; color: var(--text); }
+.never-proposal .never-cant { color: var(--text); }
+.never-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.never-pick { border-top: 0.5px solid var(--line); }
+.never-pick > summary { display: flex; align-items: center; min-height: 44px; padding: 0 16px; cursor: pointer; font-size: 13.5px; color: var(--text-2); }
+.never-pick > summary::before { content: ""; flex: none; width: 6px; height: 6px; margin: 0 10px 0 2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.never-pick[open] > summary::before { transform: rotate(45deg); }
+.never-pick > form { border-top: 0.5px solid var(--line); }
 
 /* Onboarding's starter team: one card per suggestion, ticked by default. */
 .tips.plan li { align-items: flex-start; }
