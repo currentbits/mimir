@@ -3066,6 +3066,10 @@ pub(crate) mod tests {
         assert_eq!(fresh(&db).retries, 0);
         assert!(db.runs_failed(0).unwrap().is_empty(), "healed");
         assert_eq!(db.runs(Some(0), 1).unwrap()[0].delivered.as_deref(), Some("in the app"));
+        // A result in the app waits to be read (db/unread.rs); a failure never does.
+        let read_at = |id: i64| db.c().query_row("SELECT read_at FROM runs WHERE id=?1", [id], |x| x.get::<_, Option<i64>>(0)).unwrap();
+        assert_eq!(read_at(db.runs(Some(0), 1).unwrap()[0].id), Some(0));
+        assert!(db.runs(Some(0), 50).unwrap().iter().filter(|r| r.status == "error").all(|r| read_at(r.id).is_none()));
 
         // A one-off stays, parked, until its run is over, then it's gone.
         let once = db.routine_once(1, 0, now + 60, "call mum", false).unwrap();

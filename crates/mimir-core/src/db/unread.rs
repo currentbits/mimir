@@ -79,7 +79,7 @@ impl Db {
     /// Of a routine's last 10 results whose reading Mimir can tell, how many were read: (read, of). None when unknown.
     pub(crate) fn routine_reads(&self, id: i64, chat: i64) -> Result<Option<(i64, i64)>> {
         let (read, of): (i64, i64) = self.c().query_row(
-            &format!("SELECT coalesce(sum(read_at > 0), 0), count(*) FROM (SELECT read_at FROM runs WHERE routine_id=?1 AND chat_id=?2 AND trigger='routine' AND {} ORDER BY id DESC LIMIT 10)", reached()),
+            &format!("SELECT coalesce(sum(read_at > 0), 0), count(*) FROM (SELECT read_at FROM runs WHERE routine_id=?1 AND chat_id=?2 AND trigger='routine' AND {} ORDER BY started_at DESC, id DESC LIMIT 10)", reached()),
             params![id, chat],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
@@ -99,13 +99,14 @@ impl Db {
         }
         let routines = self.routines_where(&format!("paused = 0 AND once = 0 AND followup = 0 AND goal_id IS NULL AND delivery = 'now' AND {OWN}"), [])?;
         let mut streaks = vec![];
-        for r in routines {
+        // One that's failing lately says so first (Needs you, its suggestions): whether it's read can wait.
+        for r in routines.into_iter().filter(|r| r.fails == 0) {
             if self.setting(&keep_key(r.id))?.and_then(|v| v.parse::<i64>().ok()).is_some_and(|t| now - t < KEEP_DAYS * 86_400) {
                 continue;
             }
             // Newest first, up to the newest one read.
             let c = self.c();
-            let mut st = c.prepare(&format!("SELECT coalesce(ended_at, started_at), read_at FROM runs WHERE routine_id=?1 AND chat_id=?2 AND trigger='routine' AND {} ORDER BY id DESC LIMIT 200", reached()))?;
+            let mut st = c.prepare(&format!("SELECT coalesce(ended_at, started_at), read_at FROM runs WHERE routine_id=?1 AND chat_id=?2 AND trigger='routine' AND {} ORDER BY started_at DESC, id DESC LIMIT 200", reached()))?;
             let rows: Vec<(i64, i64)> = st.query_map(params![r.id, r.chat_id], |x| Ok((x.get(0)?, x.get(1)?)))?.collect::<Result<_, _>>()?;
             let read_lately = rows.iter().any(|&(_, read)| read > now - UNREAD_DAYS * 86_400);
             let streak: Vec<i64> = rows.iter().take_while(|&&(_, read)| read == 0).map(|&(at, _)| at).collect();
@@ -261,7 +262,11 @@ mod tests {
         db.c().execute("UPDATE runs SET delivered = 'not sent to telegram: blocked' WHERE routine_id=?1 AND started_at < ?2", params![r, now() - 27 * DAY]).unwrap();
         assert!(db.routines_unread(now()).unwrap().is_empty(), "5 known, but the older ones weren't sent: not 30 days");
         assert_eq!(db.routine_reads(r, 0).unwrap(), Some((0, 5)));
-        // A guest's chat isn't the person's: nothing waits there.
+    }
+
+    #[test]
+    fn nothing_waits_to_be_read_in_a_guests_chat() {
+        let db = open("guest");
         db.c().execute("INSERT INTO chats(chat_id, title, guest) VALUES (77, 'Ben', 1)", []).unwrap();
         let g = db.routine_create(1, 77, "0 9 * * *", "Ben's news", false).unwrap().id;
         result(&db, g, 77, 1, "sent to telegram");
@@ -278,13 +283,29 @@ mod tests {
         // No sign of them anywhere for 40 days, then one message today: the last result had its day, the rest didn't.
         wrote(&db, 0.1);
         assert!(db.routines_unread(now()).unwrap().is_empty());
-        // Around every day, but routines paused as away: no cards either.
+        // Around every day after each of them: then it is asked about.
         for d in 1..=40 {
             wrote(&db, d as f64 - 0.5);
         }
         assert_eq!(db.routines_unread(now()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn no_cards_while_routines_are_paused_as_away() {
+        let db = open("away-paused");
+        ignored(&db, 35);
+        assert_eq!(db.routines_unread(now()).unwrap().len(), 1);
         db.set_setting("away_since", &now().to_string()).unwrap();
         assert!(db.routines_unread(now()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failing_routine_isnt_asked_about() {
+        let db = open("failing");
+        let r = ignored(&db, 35);
+        assert_eq!(db.routines_unread(now()).unwrap().len(), 1);
+        db.set_setting(&format!("routine-fails:{r}"), "2").unwrap();
+        assert!(db.routines_unread(now()).unwrap().is_empty(), "failing");
     }
 
     #[test]
@@ -301,15 +322,24 @@ mod tests {
     }
 
     #[test]
-    fn keep_pause_and_digest_act_once_and_only_while_it_would_ask() {
-        let db = open("answer");
+    fn keep_asks_again_no_sooner_than_60_days_on() {
+        let db = open("keep");
         let r = ignored(&db, 35);
         assert!(db.unread_answer(r, "keep", now()).is_ok());
         assert!(db.routines_unread(now()).unwrap().is_empty(), "kept");
-        assert!(db.unread_answer(r, "keep", now()).unwrap_err().to_string().starts_with("Nothing changed"), "a second tap");
         assert_eq!(db.routines_unread(now() + 59 * DAY).unwrap().len(), 0);
         assert_eq!(db.routines_unread(now() + 61 * DAY).unwrap().len(), 1, "asked again after 60 days");
-        db.c().execute("DELETE FROM settings WHERE key=?1", [keep_key(r)]).unwrap();
+    }
+
+    #[test]
+    fn a_button_acts_once_and_only_while_it_would_ask() {
+        let db = open("answer");
+        let r = ignored(&db, 35);
+        let last = db.c().query_row("SELECT max(id) FROM runs WHERE routine_id=?1", [r], |x| x.get::<_, i64>(0)).unwrap();
+        db.run_read(0, last, now()).unwrap();
+        assert!(db.unread_answer(r, "pause", now()).unwrap_err().to_string().starts_with("Nothing changed"), "read since");
+        assert!(!db.routine(r).unwrap().unwrap().paused);
+        db.c().execute("UPDATE runs SET read_at = 0 WHERE id=?1", [last]).unwrap();
         assert!(db.unread_answer(r, "digest", now()).is_ok());
         assert_eq!(db.routine(r).unwrap().unwrap().delivery, "digest");
         assert!(db.unread_answer(r, "pause", now()).is_err(), "not asked about any more");
