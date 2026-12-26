@@ -54,6 +54,33 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   one. Settings shows which calendar new events go to.
 - **A quick "Yes" is heard.** One spoken word is no longer taken for silence, in dictation and in voice notes.
 
+### More control
+- **Never rules, in your own words.** Settings → Permissions → **Never or ask first**: type "never email anyone outside
+  acme.com" and Mimir shows the exact check it will run, and what it can't see, before you keep it. Rules can be about who
+  gets an email or message, websites, folders and files, words or an account number that must not leave, and amounts in a
+  connected tool. They hold over Always, plans, "Don't ask me first" and a request that was already waiting.
+- **What a rule changes elsewhere.** With a rule about websites, ChatGPT's and Grok's own web search is off; with one about
+  words, Claude's and Codex's too. A saved "never" rule for a folder now stops anything being written there, not only copies.
+- **Monthly budgets** for all bots, one bot or one routine: in dollars where the account reports prices, in tokens
+  otherwise. You hear at 50, 75 and 90%. At the budget, background work waits until the 1st, and Needs you asks whether to
+  go on, raise it or wait. Your own messages are still answered; people you share a bot with, and programs using the chat
+  API, wait.
+- **Settings → Usage shows this month** by bot, routine, account and app. Deleting a bot or clearing history doesn't lower
+  it. Routines and rehearsals say about how much they use in a month.
+- **Routines nobody reads.** After 30 days without a sign that you read any of a routine's results, Needs you asks once:
+  Keep, Pause or Move to digest. Nothing changes by itself. Each routine shows how many of its last results you read. This
+  stays on your computer; bots never see it.
+
+### Richer answers
+- **See numbers as a chart.** A table with amounts in a reply has a **Table / Chart** switch. When it isn't clear whether
+  1.250 means a thousand or one and a quarter, Mimir offers no chart rather than a wrong one, and sorting reads such
+  columns better too.
+- **Bots can draw charts,** say of spending by month or a price a check watched. In the app the numbers are one tap away;
+  Telegram, Slack, Discord, Signal and WhatsApp get a picture with a line of the main numbers.
+- **Group chats with your bots.** Press **+** next to Chats and pick two to five. Start with a bot's name, or type @ and
+  pick one, to choose who answers; otherwise the one that spoke last does. A bot can ask another to join. Each message gets
+  at most four replies, one at a time, and Stop ends the round. Each bot keeps its own role, tools and approvals.
+
 ### Reliability and safety
 - **A reply cut off by a restart says so.** If Mimir stops in the middle of a reply (a crash, a quit, an update), your
   message stays in the chat with a note naming anything it had already done. It isn't run again on its own. In the app,
