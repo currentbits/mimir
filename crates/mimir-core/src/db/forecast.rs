@@ -603,7 +603,7 @@ impl Db {
         if gone.tokens > 0 || gone.usd > 0.0 {
             bot_parts.push(MonthPart { key: "deleted".into(), bot_id: None, routine_id: None, label: "Deleted bots".into(), spent: gone, budget: None, priced: false });
         }
-        bot_parts.sort_by(|a, b| b.spent.tokens.cmp(&a.spent.tokens));
+        bot_parts.sort_by_key(|p| std::cmp::Reverse(p.spent.tokens));
         // Your routines: those that spent this month, and those with a budget.
         let mut routine_parts = vec![];
         for r in self.routines_where(today::OWN_CHATS, [crate::INCOGNITO_CHAT])? {
@@ -622,10 +622,10 @@ impl Db {
                 priced: priced_bot(r.bot_id),
             });
         }
-        routine_parts.sort_by(|a, b| b.spent.tokens.cmp(&a.spent.tokens));
+        routine_parts.sort_by_key(|p| std::cmp::Reverse(p.spent.tokens));
         let named = |m: std::collections::BTreeMap<String, Spent>| -> Vec<MonthPart> {
             let mut v: Vec<MonthPart> = m.into_iter().map(|(k, spent)| MonthPart { label: k.clone(), key: k, bot_id: None, routine_id: None, spent, budget: None, priced: spent.usd > 0.0 }).collect();
-            v.sort_by(|a, b| b.spent.tokens.cmp(&a.spent.tokens));
+            v.sort_by_key(|p| std::cmp::Reverse(p.spent.tokens));
             v
         };
         let (start, end) = (month_start(t), month_end(t));
