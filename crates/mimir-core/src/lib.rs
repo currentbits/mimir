@@ -552,6 +552,10 @@ pub fn skill_command(db: &db::Db, scope: &str, bot: i64, text: &str) -> Option<S
     let rest = own.trim().strip_prefix('/')?;
     let (cmd, input) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let cmd = cmd.split('@').next().unwrap_or(cmd).replace('_', "-").to_lowercase();
+    // A bare "/" names no skill (nor one whose name made no command, saved before such names were refused).
+    if skill_slug(&cmd).is_empty() {
+        return None;
+    }
     // The full name, or the shorter ASCII form Telegram's menu sends ("Café booking" → /caf_booking).
     let k = db
         .skills_active(scope, bot)
@@ -2159,6 +2163,12 @@ echo '{{"type":"result","result":"ok","session_id":"s1","usage":{{"input_tokens"
         assert_eq!(super::skill_menu_name("New"), None);
         assert_eq!(super::skill_menu_name("Wait"), None, "/wait gives a reply more time");
         assert_eq!(super::skill_menu_name("!!!"), None);
+        // A bare "/" names no skill: such a name is refused when saved, and one saved before that runs nothing.
+        assert!(d.skill_propose("chat:5", 1, "!!!", "When shouting", "1. Shout", None).is_err());
+        d.c().execute("INSERT INTO skills(scope, bot_id, name, description, body, created_at, status) VALUES ('chat:5', 1, '!!!', 'd', 'b', 1, 'active')", []).unwrap();
+        for bare in ["/", "/ Thursday", "/@MimirBot", "/_"] {
+            assert!(skill_command(&d, "chat:5", 1, bare).is_none(), "{bare}");
+        }
     }
 
     #[test]

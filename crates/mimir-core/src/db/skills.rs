@@ -22,7 +22,7 @@ pub struct Skill {
     pub reason: String,
     /// Skills it takes out of use when accepted (merge, retire).
     pub replaces: Vec<i64>,
-    /// How many runs read it, and when last.
+    /// How many runs read it, and when last: this version and the ones it replaced (not a skill that had the name before).
     pub uses: i64,
     pub last_used: Option<i64>,
     /// Its words came from outside (a page, a file, a SKILL.md, a run that had read one), in this version or one it was
@@ -68,7 +68,8 @@ impl Db {
     // ---------- skills ----------
 
     /// Runs since `since` that worked cleanly enough to learn from: finished, never read outside content, took at
-    /// least two actions besides memory, none failed or was denied, and the person's next message wasn't a correction.
+    /// least two actions besides memory and skills, none failed or was denied, and the person's next message wasn't a
+    /// correction. Not a run that followed a skill: that one is known already (a fix comes from its troubles).
     pub fn good_runs(&self, chat: i64, since: i64) -> Result<Vec<GoodRun>> {
         let ids: Vec<(i64, i64, Option<String>, Option<String>)> = {
             let c = self.c();
@@ -77,7 +78,7 @@ impl Db {
                    (SELECT u.content FROM messages u WHERE u.chat_id=r.chat_id AND u.bot_id=r.bot_id AND u.role='user'
                       AND u.id > (SELECT max(a.id) FROM messages a WHERE a.run_id=r.id) ORDER BY u.id LIMIT 1)
                  FROM runs r WHERE r.chat_id=?1 AND r.started_at>?2 AND r.status='ok' AND r.tainted=0 AND r.trigger IN ('message','routine')
-                   AND NOT EXISTS (SELECT 1 FROM skills s WHERE s.run_id=r.id)
+                   AND NOT EXISTS (SELECT 1 FROM skills s WHERE s.run_id=r.id) AND NOT EXISTS (SELECT 1 FROM skill_uses u WHERE u.run_id=r.id)
                  ORDER BY r.id DESC LIMIT 50",
             )?;
             st.query_map(params![chat, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?
@@ -85,7 +86,7 @@ impl Db {
         let mut out = vec![];
         for (id, bot_id, asked, next) in ids {
             let calls = self.tool_calls(id)?;
-            let actions = calls.iter().filter(|c| !c.tool.starts_with("memory_")).count();
+            let actions = calls.iter().filter(|c| !c.tool.starts_with("memory_") && !c.tool.starts_with("skill_")).count();
             let clean = calls.iter().all(|c| c.ok && c.decision != "deny");
             // Their own words: not the bot's message they replied under (a reply quotes it ahead of what they wrote).
             if actions >= 2 && clean && !next.as_deref().is_some_and(|n| crate::is_correction(crate::own_part(n))) {
@@ -112,6 +113,10 @@ impl Db {
         let (name, description, body) = (name.trim(), description.trim(), body.trim());
         if name.is_empty() || description.is_empty() || body.is_empty() {
             bail!("a skill needs a name, a description and steps");
+        }
+        // Its "/" command is made from the name: one without a letter or number would answer to a bare "/".
+        if crate::skill_slug(name).is_empty() {
+            bail!("a skill's name needs a letter or a number");
         }
         let c = self.c();
         // A skill with the name of one shared with all bots is a new version of that one.
@@ -156,7 +161,8 @@ impl Db {
         let c = self.c();
         let mut st = c.prepare(&format!(
             "SELECT id, bot_id, name, description, body, run_id, status, created_at, kind, reason, replaces,
-               (SELECT count(*) FROM skill_uses u WHERE u.skill_id = skills.id), (SELECT max(ts) FROM skill_uses u WHERE u.skill_id = skills.id), outside
+               (SELECT count(*) FROM skill_uses u JOIN skills v ON v.id = u.skill_id WHERE coalesce(v.line, v.id) = coalesce(skills.line, skills.id)),
+               (SELECT max(u.ts) FROM skill_uses u JOIN skills v ON v.id = u.skill_id WHERE coalesce(v.line, v.id) = coalesce(skills.line, skills.id)), outside
              FROM skills WHERE {sql} ORDER BY id"
         ))?;
         let v = st
@@ -221,6 +227,10 @@ impl Db {
         let owner = match &proposal {
             Some(p) if accept && p.kind != "retire" => {
                 let same = self.skills_where("scope=?1 AND status='active' AND lower(name)=lower(?2) AND id != ?3", params![scope, p.name, id])?;
+                // A fix of a skill retired or removed since: applying it would bring the skill back without a word.
+                if p.kind == "patch" && same.is_empty() {
+                    bail!("“{}” isn't in use any more, so this fix can't be applied. Bring the skill back first, or dismiss the fix.", p.name);
+                }
                 let own: Vec<i64> = same.iter().filter(|o| o.bot_id != 0).map(|o| o.bot_id).collect();
                 if p.bot_id != 0 || own.is_empty() {
                     same.iter().find(|o| o.bot_id == p.bot_id || o.bot_id == 0).map(|o| o.bot_id)
@@ -237,22 +247,31 @@ impl Db {
         if let Some(bot) = owner {
             tx.execute("UPDATE skills SET bot_id=?2 WHERE id=?1", params![id, bot])?;
         }
+        let t = now();
+        // A new version carries on the one by that name it replaces: their uses count together.
+        if accept && proposal.as_ref().is_some_and(|p| p.kind != "retire") {
+            tx.execute(
+                "UPDATE skills SET line = coalesce((SELECT coalesce(o.line, o.id) FROM skills o WHERE o.status='active' AND o.id != ?1 AND o.scope=?2
+                   AND (o.bot_id, lower(o.name)) = (SELECT bot_id, lower(name) FROM skills WHERE id=?1)), line) WHERE id=?1 AND scope=?2",
+                params![id, scope],
+            )?;
+        }
         // A merge or retirement takes the skills it names out of use (kept as removed, so they can come back).
         if accept && let Some(p) = &proposal {
             for old in &p.replaces {
-                tx.execute("UPDATE skills SET status='removed' WHERE id=?1 AND scope=?2 AND status='active'", params![old, scope])?;
+                tx.execute("UPDATE skills SET status='removed', removed_at=?3 WHERE id=?1 AND scope=?2 AND status='active'", params![old, scope, t])?;
             }
             if p.kind == "retire" {
-                let n = tx.execute("UPDATE skills SET status='removed' WHERE id=?1 AND scope=?2", params![id, scope])?;
+                let n = tx.execute("UPDATE skills SET status='removed', removed_at=?3 WHERE id=?1 AND scope=?2", params![id, scope, t])?;
                 tx.commit()?;
                 return Ok(n > 0);
             }
         }
         if accept {
             tx.execute(
-                "UPDATE skills SET status='removed' WHERE status='active' AND id != ?1 AND scope=?2
+                "UPDATE skills SET status='removed', removed_at=?3 WHERE status='active' AND id != ?1 AND scope=?2
                    AND (bot_id, lower(name)) = (SELECT bot_id, lower(name) FROM skills WHERE id=?1 AND scope=?2 AND status='proposed')",
-                params![id, scope],
+                params![id, scope, t],
             )?;
         }
         let n = tx.execute("UPDATE skills SET status=?3 WHERE id=?1 AND scope=?2 AND status='proposed'", params![id, scope, if accept { "active" } else { "dismissed" }])?;
@@ -267,18 +286,22 @@ impl Db {
     }
 
     /// Runs since `since` that read one of this chat's active skills and then went wrong: the run failed or was stopped,
-    /// an action failed or was denied, or the person's next message corrected it. The evidence for a fix.
+    /// an action failed or was denied, or the person's next message corrected it. The evidence for a fix: never a
+    /// rehearsal's (it acts on nothing). A skill whose evidence was held back (`skill_hold`) is looked at from then.
     #[allow(clippy::type_complexity)]
     pub fn skill_troubles(&self, scope: &str, chat: i64, since: i64) -> Result<Vec<SkillTrouble>> {
         let rows: Vec<(i64, i64, String, Option<String>, Option<String>, bool, Option<String>)> = {
             let c = self.c();
+            // What can be told here is told before the limit, so a busy skill's troubled runs aren't cut for its good
+            // ones: a run that didn't finish or had a step fail or denied; a correction (read below) needs a next message.
             let mut st = c.prepare(
-                "SELECT DISTINCT u.skill_id, r.id, r.status, r.error, r.asked, r.tainted,
+                "SELECT * FROM (SELECT DISTINCT u.skill_id, r.id AS run, r.status AS st, r.error, r.asked, r.tainted,
                    (SELECT m.content FROM messages m WHERE m.chat_id=r.chat_id AND m.bot_id=r.bot_id AND m.role='user'
-                      AND m.id > (SELECT max(a.id) FROM messages a WHERE a.run_id=r.id) ORDER BY m.id LIMIT 1)
+                      AND m.id > (SELECT max(a.id) FROM messages a WHERE a.run_id=r.id) ORDER BY m.id LIMIT 1) AS next
                  FROM skill_uses u JOIN runs r ON r.id = u.run_id JOIN skills s ON s.id = u.skill_id
-                 WHERE s.scope=?1 AND s.status='active' AND r.chat_id=?2 AND u.ts > ?3
-                 ORDER BY r.id DESC LIMIT 20",
+                 WHERE s.scope=?1 AND s.status='active' AND r.chat_id=?2 AND u.ts > min(coalesce(s.held_since, ?3), ?3) AND r.trigger != 'rehearsal') t
+                 WHERE t.st NOT IN ('ok', 'running') OR t.next IS NOT NULL OR EXISTS (SELECT 1 FROM tool_calls c WHERE c.run_id = t.run AND (c.ok = 0 OR c.decision = 'deny'))
+                 ORDER BY t.run DESC LIMIT 200",
             )?;
             st.query_map(params![scope, chat, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect::<Result<_, _>>()?
         };
@@ -302,8 +325,34 @@ impl Db {
             }
             let Some(skill) = self.skills_where("id=?1", [skill_id])?.pop() else { continue };
             out.push(SkillTrouble { skill, tainted, run_id, asked: asked.unwrap_or_default(), steps: calls.iter().map(|c| c.summary.clone()).collect(), trouble: trouble.join("; ") });
+            if out.len() == 20 {
+                break;
+            }
         }
         Ok(out)
+    }
+
+    /// A card already waits for this skill (a new version, an earlier fix): a fix proposed now would be dropped.
+    pub fn skill_waiting(&self, scope: &str, k: &Skill) -> Result<bool> {
+        Ok(self
+            .c()
+            .prepare("SELECT 1 FROM skills WHERE scope=?1 AND bot_id=?2 AND lower(name)=lower(?3) AND status='proposed' AND kind != 'retire'")?
+            .exists(params![scope, k.bot_id, k.name])?)
+    }
+
+    /// Keep this skill's troubles from `since` on (`skill_troubles`) while its waiting card is decided, so a fix can
+    /// still come from them; until a tidy-up has looked at them (`skill_unhold`).
+    pub fn skill_hold(&self, id: i64, since: i64) -> Result<()> {
+        self.c().execute("UPDATE skills SET held_since = min(coalesce(held_since, ?2), ?2) WHERE id=?1", params![id, since])?;
+        Ok(())
+    }
+
+    /// A tidy-up looked at these skills' troubles: their evidence goes by its usual window again.
+    pub fn skill_unhold(&self, ids: &[i64]) -> Result<()> {
+        for id in ids {
+            self.c().execute("UPDATE skills SET held_since = NULL WHERE id=?1", [id])?;
+        }
+        Ok(())
     }
 
     /// Propose a fix to an active skill: replace `old` (which must appear in its steps) with `new`. The result is a new
@@ -312,6 +361,9 @@ impl Db {
         let Some(k) = self.skills_where("id=?1 AND scope=?2 AND status='active'", params![skill, scope])?.pop() else { bail!("no active skill #{skill}") };
         if old.trim().is_empty() || !k.body.contains(old) {
             bail!("the text to change isn't in that skill");
+        }
+        if k.body.matches(old).nth(1).is_some() {
+            bail!("the text to change is in that skill more than once; quote enough of it to say which");
         }
         let body = k.body.replacen(old, new, 1);
         // A small fix: at most 500 characters longer (taught skills can be long already), never past 12,000.
@@ -481,10 +533,10 @@ impl Db {
         Ok(Some(c.last_insert_rowid()))
     }
 
-    /// Active skills not used (nor added) in the last `days` days.
+    /// Active skills not used (nor added, nor brought back) in the last `days` days.
     pub fn skills_unused(&self, scope: &str, days: i64) -> Result<Vec<Skill>> {
         let cutoff = now() - days * 86400;
-        Ok(self.skills_where("scope=?1 AND status='active'", [scope])?.into_iter().filter(|k| k.last_used.unwrap_or(k.created_at) < cutoff && k.created_at < cutoff).collect())
+        Ok(self.skills_where("scope=?1 AND status='active' AND coalesce(restored_at, 0) < ?2", params![scope, cutoff])?.into_iter().filter(|k| k.last_used.unwrap_or(k.created_at) < cutoff && k.created_at < cutoff).collect())
     }
 
     /// Facts (not preferences or tasks) in standing memory that search hasn't brought up in `days` days.
@@ -508,17 +560,37 @@ impl Db {
         if clash.iter().any(|a| k.bot_id == 0 || a.bot_id == 0 || a.bot_id == k.bot_id) {
             bail!("the bot has another skill called \"{}\" now", k.name);
         }
-        Ok(self.c().execute("UPDATE skills SET status='active' WHERE id=?1", [id])? > 0)
+        // Not offered for retirement again straight away: it counts as new for the next 60 days.
+        Ok(self.c().execute("UPDATE skills SET status='active', removed_at=NULL, restored_at=?2 WHERE id=?1", params![id, now()])? > 0)
     }
 
-    /// Skills taken out of use (retired, merged away or removed) in the last 180 days, to bring back.
+    /// Skills taken out of use (retired, merged away, replaced or removed) in the last 180 days, to bring back. One
+    /// removed before Mimir kept when goes by when it was made.
     pub fn skills_removed(&self, scope: &str) -> Result<Vec<Skill>> {
-        self.skills_where("scope=?1 AND status='removed' AND kind != 'retire' AND created_at > ?2", params![scope, now() - 180 * 86400])
+        self.skills_where("scope=?1 AND status='removed' AND kind != 'retire' AND coalesce(removed_at, created_at) > ?2", params![scope, now() - 180 * 86400])
     }
 
     pub fn skill_remove(&self, scope: &str, id: i64) -> Result<bool> {
-        Ok(self.c().execute("UPDATE skills SET status='removed' WHERE id=?1 AND scope=?2 AND status='active'", params![id, scope])? > 0)
+        Ok(self.c().execute("UPDATE skills SET status='removed', removed_at=?3 WHERE id=?1 AND scope=?2 AND status='active'", params![id, scope, now()])? > 0)
     }
+}
+
+/// Version 26: when a skill was taken out of use (Bring back counts 180 days from then) and brought back (not retired
+/// again for 60 days); which skill a version carries on (`line`: uses count across versions, not for a different skill
+/// later given the name); and since when a skill's troubles were held back while a card for it waited. Old versions
+/// share a line by name, as far as can be told: those of one bot and one name, ever accepted.
+pub(super) fn migrate_skills_v26(c: &Connection) -> Result<()> {
+    for col in ["removed_at", "restored_at", "line", "held_since"] {
+        if !c.prepare("SELECT 1 FROM pragma_table_info('skills') WHERE name=?1")?.exists([col])? {
+            c.execute_batch(&format!("ALTER TABLE skills ADD COLUMN {col} INTEGER"))?;
+        }
+    }
+    c.execute_batch(
+        "UPDATE skills SET line = (SELECT min(o.id) FROM skills o WHERE o.scope=skills.scope AND o.bot_id=skills.bot_id AND lower(o.name)=lower(skills.name)
+           AND o.kind != 'retire' AND o.status IN ('active','removed')) WHERE line IS NULL AND kind != 'retire' AND status IN ('active','removed');
+         CREATE INDEX IF NOT EXISTS skill_uses_skill ON skill_uses(skill_id);",
+    )?;
+    Ok(())
 }
 
 /// Version 22: whether a skill's words came from outside, carried into every version made from it (#369). Before, only
@@ -609,4 +681,214 @@ pub fn dropped_rules(before: &str, after: &str) -> Vec<String> {
         words.iter().any(|w| matches!(*w, "never" | "only" | "always" | "unless" | "don't" | "must")) || words.windows(2).any(|p| p == ["do", "not"])
     };
     before.lines().map(str::trim).filter(|l| !l.is_empty() && rule(l) && !after.contains(*l)).map(str::to_string).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db(name: &str) -> Db {
+        let p = std::env::temp_dir().join(format!("mimir-skills-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        Db::open(&p).unwrap()
+    }
+
+    fn accepted(d: &Db, s: &str, name: &str, body: &str) -> i64 {
+        let id = d.skill_propose(s, 1, name, &format!("When asked to {name}"), body, None).unwrap().unwrap();
+        assert!(d.skill_decide(s, id, true).unwrap());
+        id
+    }
+
+    /// A run of bot 1 in chat 0 that read `skill` (if any), took these actions, and got this next message.
+    fn run(d: &Db, skill: Option<i64>, trigger: &str, calls: &[(&str, bool)], then: Option<&str>) -> i64 {
+        let r = d.run_start(1, 0, trigger, None, "test").unwrap();
+        d.run_asked(r, "Book my usual Thursday padel court").unwrap();
+        if let Some(k) = skill {
+            d.skill_used(k, Some(r)).unwrap();
+        }
+        for (tool, ok) in calls {
+            d.tool_call_log(Some(r), 0, tool, tool, "allow", *ok, "").unwrap();
+        }
+        d.run_finish(r, Ok(&Usage::default())).unwrap();
+        d.log(1, 0, "user", "Book my usual Thursday padel court", None).unwrap();
+        d.log(1, 0, "assistant", "Booked", Some(r)).unwrap();
+        if let Some(t) = then {
+            d.log(1, 0, "user", t, None).unwrap();
+        }
+        r
+    }
+
+    #[test]
+    fn a_removed_skill_comes_back_for_180_days_from_leaving_and_stays() {
+        let d = db("back");
+        let s = "chat:0";
+        let old = |id: i64| {
+            d.c().execute("UPDATE skills SET created_at = created_at - 200 * 86400 WHERE id=?1", [id]).unwrap();
+        };
+        // Made over 180 days ago, unused, retired today: it's listed to bring back.
+        let padel = accepted(&d, s, "Book padel", "1. Open the club site");
+        old(padel);
+        let stale = d.skills_unused(s, 60).unwrap();
+        assert_eq!(stale.iter().map(|k| k.id).collect::<Vec<_>>(), [padel]);
+        let retire = d.skill_retire_propose(s, &stale[0], "unused").unwrap().unwrap();
+        d.skill_decide(s, retire, true).unwrap();
+        // Merged away, replaced by a new version, and removed by hand: the same.
+        let (a, b) = (accepted(&d, s, "Pay bills", "1. Open the bank"), accepted(&d, s, "Pay invoices", "1. Open the bank\n2. Pay"));
+        let v1 = accepted(&d, s, "Weekly report", "1. Collect");
+        let gone = accepted(&d, s, "Water plants", "1. Water");
+        [a, b, v1, gone].into_iter().for_each(old);
+        let merged = d.skill_merge_propose(s, &[a, b], "Pay", "When paying", "1. Open the bank\n2. Pay", "same job").unwrap().unwrap();
+        d.skill_decide(s, merged, true).unwrap();
+        accepted(&d, s, "Weekly report", "1. Collect\n2. Send");
+        d.skill_remove(s, gone).unwrap();
+        let mut back: Vec<i64> = d.skills_removed(s).unwrap().iter().map(|k| k.id).collect();
+        back.sort();
+        assert_eq!(back, [padel, a, b, v1, gone]);
+        // One taken out of use 181 days ago has gone from the list; one removed before Mimir kept when goes by its age.
+        d.c().execute("UPDATE skills SET removed_at = removed_at - 181 * 86400 WHERE id=?1", [gone]).unwrap();
+        d.c().execute("UPDATE skills SET removed_at = NULL WHERE id=?1", [a]).unwrap();
+        assert!(d.skills_removed(s).unwrap().iter().all(|k| k.id != gone && k.id != a));
+        // Brought back, it isn't offered for retiring at the next upkeep, nor for the next 60 days.
+        assert!(d.skill_restore(s, padel).unwrap());
+        assert!(d.skills_removed(s).unwrap().iter().all(|k| k.id != padel));
+        assert!(d.skills_unused(s, 60).unwrap().iter().all(|k| k.id != padel), "just brought back");
+        d.c().execute("UPDATE skills SET restored_at = restored_at - 61 * 86400 WHERE id=?1", [padel]).unwrap();
+        assert!(d.skills_unused(s, 60).unwrap().iter().any(|k| k.id == padel), "60 days on, still unused");
+    }
+
+    #[test]
+    fn a_run_that_followed_a_skill_isnt_learned_as_a_new_one() {
+        let d = db("followed");
+        let s = "chat:0";
+        let padel = accepted(&d, s, "Book padel", "1. Open the club site\n2. Book");
+        // A routine running /book-padel: it read the skill, then booked. One real action.
+        let routine = run(&d, Some(padel), "routine", &[("skill_view", true), ("browser__click", true)], None);
+        // Two real actions, but it followed the skill.
+        let followed = run(&d, Some(padel), "message", &[("skill_view", true), ("browser__navigate", true), ("browser__click", true)], None);
+        let fresh = run(&d, None, "message", &[("browser__navigate", true), ("browser__click", true)], None);
+        let good: Vec<i64> = d.good_runs(0, 0).unwrap().iter().map(|g| g.id).collect();
+        assert_eq!(good, [fresh]);
+        assert!(!good.contains(&routine) && !good.contains(&followed));
+    }
+
+    #[test]
+    fn uses_carry_over_to_new_versions_not_to_a_new_skill_of_that_name() {
+        let d = db("uses");
+        let s = "chat:0";
+        let v1 = accepted(&d, s, "Book padel", "1. Open the club site\n2. Book");
+        run(&d, Some(v1), "message", &[], None);
+        let r2 = run(&d, Some(v1), "message", &[], None);
+        let last = d.skills_active(s, 1).unwrap()[0].last_used;
+        // Apply fix, then a new version under the name in another case: still 2 uses, last used as before.
+        let fix = d.skill_patch_propose(s, v1, "2. Book", "2. Book indoors", "outdoor court").unwrap().unwrap();
+        d.skill_decide(s, fix, true).unwrap();
+        let v3 = d.skill_propose(s, 1, "book PADEL", "When asked to book padel", "1. Open the app\n2. Book indoors", None).unwrap().unwrap();
+        d.skill_decide(s, v3, true).unwrap();
+        let k = d.skills_active(s, 1).unwrap().pop().unwrap();
+        assert_eq!((k.id, k.uses, k.last_used), (v3, 2, last));
+        // Each version keeps its own runs as evidence: a run that read an old one isn't the new one's trouble.
+        d.log(1, 0, "user", "No, that's wrong", None).unwrap();
+        assert!(d.skill_troubles(s, 0, 0).unwrap().iter().all(|t| t.run_id != r2));
+        // Removed, then a different skill given the name: it starts from nothing.
+        d.skill_remove(s, v3).unwrap();
+        let other = accepted(&d, s, "Book padel", "1. Ask the coach");
+        assert_eq!(d.skills_active(s, 1).unwrap().iter().map(|k| (k.id, k.uses)).collect::<Vec<_>>(), [(other, 0)]);
+        // Brought back, the old one has its uses again.
+        d.skill_remove(s, other).unwrap();
+        d.skill_restore(s, v3).unwrap();
+        assert_eq!(d.skills_active(s, 1).unwrap()[0].uses, 2);
+    }
+
+    #[test]
+    fn troubles_leave_out_rehearsals_and_arent_cut_by_good_runs() {
+        let d = db("troubles");
+        let s = "chat:0";
+        let padel = accepted(&d, s, "Book padel", "1. Open the club site\n2. Book");
+        let failed = run(&d, Some(padel), "message", &[("browser__click", false)], None);
+        // A rehearsal that went wrong is no evidence for a fix.
+        run(&d, Some(padel), "rehearsal", &[("browser__click", false)], None);
+        // Then 25 runs that went fine, each with a thank-you: the trouble is still found behind them.
+        for _ in 0..25 {
+            run(&d, Some(padel), "message", &[("browser__click", true)], Some("thanks!"));
+        }
+        let t = d.skill_troubles(s, 0, 0).unwrap();
+        assert_eq!(t.iter().map(|t| t.run_id).collect::<Vec<_>>(), [failed]);
+    }
+
+    #[test]
+    fn a_waiting_card_holds_a_fix_back_without_losing_its_evidence() {
+        let d = db("held");
+        let s = "chat:0";
+        let padel = accepted(&d, s, "Book padel", "1. Open the club site\n2. Book");
+        let taught = d.skill_taught_propose(s, 1, "Book padel", "When booking padel", "1. Use the app", "Taught from a page").unwrap().unwrap();
+        let bad = run(&d, Some(padel), "message", &[("browser__click", false)], None);
+        let k = d.skills_active(s, 1).unwrap().pop().unwrap();
+        assert!(d.skill_waiting(s, &k).unwrap());
+        // A fix now would be dropped (one card per skill): its evidence is held from this tidy-up's window.
+        assert_eq!(d.skill_patch_propose(s, padel, "2. Book", "2. Book indoors", "r").unwrap(), None);
+        d.skill_hold(padel, 0).unwrap();
+        d.skill_decide(s, taught, false).unwrap();
+        assert!(!d.skill_waiting(s, &k).unwrap());
+        let later = now() + 10;
+        assert_eq!(d.skill_troubles(s, 0, later).unwrap().iter().map(|t| t.run_id).collect::<Vec<_>>(), [bad], "still there for the next tidy-up");
+        d.skill_unhold(&[padel]).unwrap();
+        assert!(d.skill_troubles(s, 0, later).unwrap().is_empty(), "once looked at, the window moves on");
+    }
+
+    #[test]
+    fn small_guards() {
+        let d = db("guards");
+        let s = "chat:0";
+        let padel = accepted(&d, s, "Book padel", "1. Open the club site\n2. Book\n3. Book a coach too");
+        // A patch whose text is there more than once is refused: it would change whichever came first.
+        let e = d.skill_patch_propose(s, padel, "Book", "Reserve", "r").unwrap_err().to_string();
+        assert!(e.contains("more than once"), "{e}");
+        // A fix for a skill retired since says so; it doesn't bring the skill back.
+        let fix = d.skill_patch_propose(s, padel, "2. Book", "2. Book indoors", "r").unwrap().unwrap();
+        d.skill_remove(s, padel).unwrap();
+        let e = d.skill_decide(s, fix, true).unwrap_err().to_string();
+        assert!(e.contains("isn't in use any more"), "{e}");
+        assert!(d.skills_active(s, 1).unwrap().is_empty());
+        assert!(d.skill_decide(s, fix, false).unwrap(), "it can still be dismissed");
+        // A name that makes no "/" command is refused.
+        assert!(d.skill_propose(s, 1, "!!!", "When shouting", "1. Shout", None).is_err());
+        assert!(d.skill_taught_propose(s, 1, " - ", "When", "1. x", "r").is_err());
+    }
+
+    #[test]
+    fn a_version_25_database_upgrades() {
+        let dir = std::env::temp_dir().join(format!("mimir-skills-v25-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("mimir.db");
+        let s = "chat:0";
+        let (v1, v2, other, gone) = {
+            let d = Db::open(&p).unwrap();
+            let v1 = accepted(&d, s, "Book padel", "1. Open the club site");
+            run(&d, Some(v1), "message", &[], None);
+            let v2 = accepted(&d, s, "book padel", "1. Open the app");
+            run(&d, Some(v2), "message", &[], None);
+            let other = accepted(&d, s, "Water plants", "1. Water");
+            let gone = accepted(&d, s, "Pay bills", "1. Pay");
+            d.skill_remove(s, gone).unwrap();
+            (v1, v2, other, gone)
+        };
+        Connection::open(&p)
+            .unwrap()
+            .execute_batch(
+                "DROP INDEX skill_uses_skill; ALTER TABLE skills DROP COLUMN removed_at; ALTER TABLE skills DROP COLUMN restored_at;
+                 ALTER TABLE skills DROP COLUMN line; ALTER TABLE skills DROP COLUMN held_since; PRAGMA user_version = 25",
+            )
+            .unwrap();
+        let d = Db::open(&p).unwrap();
+        assert_eq!(super::super::user_version(&d.c()).unwrap(), super::super::VERSION);
+        // Old versions of one name count together; another skill doesn't.
+        let active = d.skills_active(s, 1).unwrap();
+        assert_eq!(active.iter().map(|k| (k.id, k.uses)).collect::<Vec<_>>(), [(v2, 2), (other, 0)]);
+        assert!(d.skills_removed(s).unwrap().iter().any(|k| k.id == v1) && d.skills_removed(s).unwrap().iter().any(|k| k.id == gone), "by when they were made");
+        // Safe to run again (two processes can open the same old file).
+        migrate_skills_v26(&d.c()).unwrap();
+        assert_eq!(d.skills_active(s, 1).unwrap()[0].uses, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

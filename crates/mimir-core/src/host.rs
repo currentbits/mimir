@@ -388,8 +388,10 @@ impl Host {
         if let Err(e) = db.incognito_leftovers().and_then(|_| db.prune_old()).and_then(|_| db.close_interrupted()) {
             eprintln!("cleanup: {e:#}");
         }
-        // Private files a crash left behind (a run's instructions), and photos and files older than 60 days.
+        // Private files a crash left behind (a run's instructions, a showing's screenshots), and photos and files older
+        // than 60 days.
         let _ = std::fs::remove_dir_all(home.join("tmp"));
+        crate::computer::teach_leftovers(&home);
         let _ = std::fs::remove_file(crate::provider::grok_rules(&home.join("workspace-incognito")));
         for dir in std::fs::read_dir(home.join("workspace")).into_iter().flatten().flatten() {
             let _ = std::fs::remove_file(crate::provider::grok_rules(&dir.path()));
@@ -1658,7 +1660,7 @@ impl Host {
                 // Who's driving: "you" (took over), a bot's name, or nobody.
                 let using = self.db.computer_holder()?.map(|(who, name)| if who == "you" { "you".to_string() } else { name });
                 let teaching = crate::computer::teaching().map(|(secs, steps)| json!({"seconds": secs, "steps": steps, "limit": crate::computer::TEACH_SECS}));
-                ok(json!({"image": base64::engine::general_purpose::STANDARD.encode(jpg), "width": crate::computer::WIDTH, "height": crate::computer::HEIGHT, "using": using, "teaching": teaching}))
+                ok(json!({"image": base64::engine::general_purpose::STANDARD.encode(jpg), "width": crate::computer::WIDTH, "height": crate::computer::HEIGHT, "using": using, "teaching": teaching, "kept": crate::computer::teach_kept()}))
             }
             // Teach by showing: record what you do while you're in control, then a bot drafts a skill from it.
             "computer_teach" => match arg::<String>(a, "action")?.as_str() {
@@ -1672,20 +1674,24 @@ impl Host {
                     ok(true)
                 }
                 "stop" => {
+                    // Who it's for first: once the recording is taken, its screenshots go whatever happens (`Shown`).
+                    let (bot, chat): (i64, i64) = (arg(a, "bot_id")?, arg(a, "chat_id")?);
+                    let p = self.provider(bot)?;
                     let shown = crate::computer::teach_stop(6).context("it isn't recording")?;
                     self.db.computer_release("you")?;
                     if shown.steps.is_empty() {
-                        shown.shots.iter().for_each(|p| drop(std::fs::remove_file(p)));
                         bail!("nothing was recorded: click into the screen and do the task, then press Done");
                     }
-                    let bot: i64 = arg(a, "bot_id")?;
-                    let (p, chat): (_, i64) = (self.provider(bot)?, arg(a, "chat_id")?);
+                    ok(boxed(|| crate::tidy::teach_shown(&self.db, &p, bot, chat, shown)).await?)
+                }
+                // The same steps again, for the bot and chat they were shown for, after a draft that failed.
+                "retry" => {
+                    let (bot, chat, shown) = crate::computer::teach_retry().context("nothing is kept to try again: show it again")?;
+                    let p = self.provider(bot)?;
                     ok(boxed(|| crate::tidy::teach_shown(&self.db, &p, bot, chat, shown)).await?)
                 }
                 _ => {
-                    if let Some(s) = crate::computer::teach_stop(0) {
-                        s.shots.iter().for_each(|p| drop(std::fs::remove_file(p)));
-                    }
+                    crate::computer::teach_discard();
                     ok(self.db.computer_release("you")?)
                 }
             },
@@ -2770,6 +2776,30 @@ mod tests {
         let e = host.call("transcribe_dictation", &json!({"pcm": pcm, "to": "elsewhere.example"})).await.unwrap_err().to_string();
         assert!(if goes.is_some() { e.contains("has changed") } else { e.contains("add an OpenAI-compatible key") }, "{e}");
         assert!(host.call("transcribe_dictation", &json!({"pcm": pcm})).await.is_err(), "no agreement, no transcription");
+    }
+
+    /// Done on a showing for a bot that can't draft it: the recording stays (pick another bot and press Done again), so
+    /// its screenshots aren't left behind by a half-finished stop. Leftovers from a quit go at start-up.
+    #[tokio::test]
+    async fn showing_a_task_knows_who_its_for_before_taking_the_recording() {
+        let _one = crate::computer::TEACH_TEST.lock().await;
+        let home = Home::new("teach");
+        std::fs::create_dir_all(home.0.join("media")).unwrap();
+        let (left, photo) = (home.0.join("media/teach-1767000000-0a1b2c3d.jpg"), home.0.join("media/photo-5.jpg"));
+        std::fs::write(&left, b"jpg").unwrap();
+        std::fs::write(&photo, b"jpg").unwrap();
+        let host = Host::new(Db::open(&home.0.join("mimir.db")).unwrap(), home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        assert!(!left.exists() && photo.exists());
+        crate::computer::teach_start();
+        assert!(host.call("computer_teach", &json!({"action": "stop", "bot_id": 999, "chat_id": 0})).await.is_err());
+        assert!(host.call("computer_teach", &json!({"action": "stop", "bot_id": 1})).await.is_err(), "no chat");
+        assert!(crate::computer::teaching().is_some(), "still recording");
+        let e = host.call("computer_teach", &json!({"action": "retry"})).await.unwrap_err().to_string();
+        assert!(e.contains("nothing is kept"), "{e}");
+        // Discard drops kept steps too.
+        crate::computer::teach_keep(1, 0, vec!["  [0:01] pressed Return".into()]);
+        host.call("computer_teach", &json!({"action": "discard"})).await.unwrap();
+        assert!(crate::computer::teaching().is_none() && !crate::computer::teach_kept());
     }
 
     #[tokio::test]

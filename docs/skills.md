@@ -61,7 +61,8 @@ A bot reads a skill when your request fits its "when to use". To use one on purp
 list the bot's skills: `/morning-briefing`, or `/book-padel Thursday 18:00` to use that skill for Thursday. The same
 works in Telegram, where the command menu lists each chat's skills (`/book_padel`), and Discord. Slack keeps `/` for
 its own commands, so there ask by name ("use the book padel skill"). Sent as a reply to one of the bot's messages, the
-command still works; a command inside the message you reply to runs nothing. A routine can run a skill too: **Or run one of
+command still works; a command inside the message you reply to runs nothing. A skill's name needs a letter or a number,
+since its command is made from it. A routine can run a skill too: **Or run one of
 its skills** in the routine form (its prompt becomes `/book-padel`).
 
 ## Where skills come from
@@ -112,19 +113,23 @@ or download a program says so on its card. Mimir never runs a skill's setup step
 ## How skills improve
 
 **Skills improve with use.** Every time a bot reads a skill, that's counted (the Skills list shows "used 3× · last 2
-days ago"). When a run that used a skill then went wrong (an action failed or was denied, the run was stopped, or you
+days ago"), for that skill and its new versions together (not a rehearsal; not a different skill given the name after
+the first was removed). A run that followed a skill is never learned as a new one. When a run that used a skill then went wrong (an action failed or was denied, the run was stopped, or you
 corrected the reply), the tidy-up sees the skill next to what happened and may propose a **fix**: a small patch to the
 step that caused it, shown as the lines that change, with the reason ("The 'any court' step led to booking an outdoor
 court, and you corrected it"). It can only patch text that's in the skill, never rewrite it, and a skill stays under
-4,000 characters. **Apply fix** makes it the new version. Runs that had read outside content (a web page, a file, a
+4,000 characters, and text that's in it more than once is refused (it would be unclear which to change). **Apply fix**
+makes it the new version; a fix for a skill retired or removed since says so instead of bringing it back. While a card
+for that skill is already waiting (a new version, an earlier fix), no fix is proposed, and what went wrong is kept for
+the next tidy-up after you decide that card. Runs that had read outside content (a web page, a file, a
 tool's result) are never used for fixes: a page could steer a run wrong on purpose so its "fix" carries the page's
 instructions, and a planted step is hard to spot on a card.
 
 **Try a fix before you accept it.** A fix card has *Try it on a case…*. It lists the recent runs that read the skill
 (what was asked, and a red dot where something went wrong); pick one or type a request, and **Try before and after**
 rehearses it twice, once with the skill as it is and once with the fix, side by side: what each would do and say.
-Both are [rehearsals](routines.md#rehearse-before-it-runs-for-real), so nothing is sent or changed, and the fix's steps
-are used only there: a fix you haven't accepted never drives a real run. Each try is two AI turns, so it only runs
+Both are [rehearsals](routines.md#rehearse-before-it-runs-for-real), so nothing is sent or changed, nothing counts as a use
+or as evidence for a fix, and the fix's steps are used only there: a fix you haven't accepted never drives a real run. Each try is two AI turns, so it only runs
 when you press it.
 
 **A skill can't give permission.** What a bot may do is decided by its tools, your rules and the asks
@@ -136,7 +141,8 @@ the bot may do: it still asks wherever it asked before."). A fix that drops a ru
 
 **Upkeep, once a week.** So skills and memory don't pile up:
 - a skill nobody has used in 60 days gets a **Retire** card (**Keep it** dismisses the card for 90 days). Retired and
-  removed skills stay under *retired or removed skills* for 180 days, with **Bring back**;
+  removed skills stay under *retired or removed skills* for 180 days from when they left, with **Bring back**. A skill
+  you bring back isn't offered for retiring again for 60 days;
 - two skills that clearly do the same job can get a **Merge** card (the merged skill replaces both);
 - a fact search hasn't brought up in 90 days gets a *move to background* suggestion (preferences and tasks are left
   alone; pinned memories never move).

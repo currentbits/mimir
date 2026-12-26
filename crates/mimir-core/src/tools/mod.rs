@@ -1072,6 +1072,13 @@ mod tests {
         let mut ro = ctx.clone();
         ro.read_only = true;
         assert!(call(&ro, "skill_view", &json!({"name": "Book padel"})).await.is_ok(), "fine in a quiet check");
+        // A rehearsal reads it too, but acts on nothing: not a use (it would keep the skill from retiring).
+        let uses = || db.skills_active("chat:0", 1).unwrap()[0].uses;
+        let before = uses();
+        let mut rehearsal = ctx.clone();
+        rehearsal.rehearsal = true;
+        assert!(exec(&rehearsal, "skill_view", &json!({"name": "Book padel"})).await.unwrap().contains("Open the club site"));
+        assert_eq!(uses(), before);
         // A taught skill: steps first, reference sections on request.
         let body = "1. Check the policy\n2. File it\n## Limits\nMeals up to R400.\n## Receipts\nPhoto within 7 days.";
         assert_eq!(skill_part(body, None), "1. Check the policy\n2. File it\n\nReference sections (read one with section): Limits, Receipts");

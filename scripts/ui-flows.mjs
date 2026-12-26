@@ -908,6 +908,22 @@ const add = p.getByRole('button', { name: /^Add/ }).first()
 check('library Add button', await until(async () => (await add.count()) > 0))
 if (await add.count()) await add.click()
 check('skill added', await until(async () => (await main()).match(/Morning briefing|Inbox triage|added/i) !== null))
+// Removed, it waits under "retired or removed skills"; Bring back puts it back in use (#366).
+const yours = p.locator('article.mem').filter({ has: p.getByRole('button', { name: /^Remove / }) }).first()
+check('the added skill is listed', await until(async () => (await yours.count()) > 0))
+if (await yours.count()) {
+  const name = await yours.locator('.mem-title').innerText()
+  await yours.getByRole('button', { name: /^Remove / }).click()
+  const retired = p.locator('details.retired')
+  const listed = () => retired.locator('article.mem', { hasText: name }).count()
+  check('a removed skill is listed to bring back', await until(async () => (await retired.count()) > 0 && await listed() > 0))
+  if (await retired.count()) {
+    await retired.locator('summary').click()
+    await retired.locator('article.mem', { hasText: name }).getByRole('button', { name: 'Bring back' }).click()
+    check('Bring back puts it back in use', await until(async () => await listed() === 0
+      && (await p.locator('article.mem', { hasText: name }).getByRole('button', { name: /^Remove / }).count()) > 0))
+  }
+}
 
 // Activity has the runs
 await tab('Activity').click(); await p.waitForTimeout(1200)
