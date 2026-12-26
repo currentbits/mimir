@@ -525,7 +525,7 @@ function LimitsSettings() {
   const day = (k: keyof Caps, title: string) => caps && <span className="limit-cap"><input className="input mono" type="number" min={0} step={10} aria-label={`${title}: daily cap, in thousands of tokens`} placeholder="No cap" style={{ width: 84 }}
     defaultValue={caps[k] ? caps[k]! / 1000 : ''} onBlur={e => save(k, e.target.value)} /><span className="hint">k a day</span></span>
   const field = (k: keyof Caps, title: string, desc: string, month?: ReactNode) => (
-    <Row icon={<Icon name="activity" size={15} />} title={title} desc={desc}>{day(k, title)}{month}</Row>
+    <Row icon={<Icon name="activity" size={15} />} title={title} desc={desc}>{month ? <span className="limit-caps">{day(k, title)}{month}</span> : day(k, title)}</Row>
   )
   const m = fc.f?.month
   return (

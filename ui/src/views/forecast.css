@@ -31,8 +31,9 @@
 .fc-part-share > span { display: block; height: 100%; border-radius: 99px; background: color-mix(in srgb, var(--accent-fill) 55%, transparent); }
 .fc-part-note { color: var(--text-3); font-size: 11.5px; }
 .fc-budget-unit { width: auto; min-height: 28px; padding-block: 2px; font-size: 12px; }
-.fc-mbudget { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 6px; }
+.fc-budget.fc-mbudget { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 6px; }
 .fc-mbudget .fc-budget-field .input { width: 76px; }
+.fc-part > .fc-budget.fc-mbudget { width: 200px; justify-content: flex-start; }
 .fc-mbudget .fc-budget-err { flex-basis: 100%; }
 
 /* ---- a cap bar: used (solid), projected (faint), cap (tick) ---- */
@@ -108,7 +109,7 @@
   .fc-part { grid-template-columns: minmax(0, 1fr); }
   .fc-routine { grid-template-columns: minmax(0, 1fr); }
   .fc-budget { justify-items: start; }
-  .fc-mbudget { justify-content: flex-start; }
+  .fc-budget.fc-mbudget, .fc-part > .fc-budget.fc-mbudget { width: auto; justify-content: flex-start; }
   .fc-budget-err { text-align: left; }
   .fc-bot { grid-template-columns: minmax(0, 1fr) auto; }
   .fc-bot .fc-bar { grid-column: 1 / -1; grid-row: 2; }
@@ -119,3 +120,4 @@
   .fc-bar > span, .fc-day-stack { transition: width 240ms ease, height 240ms ease; }
 }
 .limit-cap { display: inline-flex; align-items: center; gap: 6px; }
+.limit-caps { display: grid; justify-items: end; gap: 6px; }
