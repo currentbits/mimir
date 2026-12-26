@@ -900,14 +900,14 @@ check('the toggle shows housekeeping', await until(() => tidyRow.first().isVisib
 await chores.click()
 await leavePage()
 
-// A routine nobody reads (#301): 35 daily results in the app, none opened while you wrote elsewhere each day. Its card
+// A routine nobody reads (#301): 35 daily results in the app, none opened while you wrote each day (an hour after). Its card
 // says how many were read; Needs you asks Keep / Pause / Move to digest; a result on screen in the chat, while you're
 // there and the chat isn't covered, is a read (one taller than the chat too), and the question goes by itself.
 const unread = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Headlines nobody opens', cron: `0 ${(new Date().getHours() + 3) % 24} * * *` })
 const days = 'WITH RECURSIVE d(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM d WHERE n < 35)'
 sql(`${days} INSERT INTO runs (chat_id, bot_id, trigger, routine_id, provider, status, started_at, ended_at, reply, delivered, read_at)
   SELECT 0, 1, 'routine', ${unread.id}, 'fake', 'ok', unixepoch() - n * 86400, unixepoch() - n * 86400, 'Headlines', 'in the app', 0 FROM d;
-  ${days} INSERT INTO runs (chat_id, bot_id, trigger, provider, status, started_at) SELECT 4242, 1, 'message', 'fake', 'ok', unixepoch() - n * 86400 + 3600 FROM d;`)
+  ${days} INSERT INTO runs (chat_id, bot_id, trigger, provider, status, started_at) SELECT 0, 1, 'message', 'fake-sign', 'ok', unixepoch() - n * 86400 + 3600 FROM d;`)
 const unreadIn = async () => ((await api('inbox')).unread ?? []).some(u => u.routine_id === unread.id)
 await p.locator('.inbox-item').click()
 const unreadCard = byTest(`unread-${unread.id}`)
@@ -956,7 +956,7 @@ await p.mouse.move(260, 230)
 await until(() => p.locator(`[data-read-run="${third}"]`).isVisible(), 10000)
 await p.locator(`[data-read-run="${third}"]`).evaluate(el => el.scrollIntoView({ block: 'center' }))
 check('a result taller than the chat counts once it fills most of it', await until(() => readAt(third) > 0, 8000))
-sql(`DELETE FROM messages WHERE run_id IN (${newest}, ${second}, ${third}); DELETE FROM runs WHERE routine_id = ${unread.id} OR chat_id = 4242`)
+sql(`DELETE FROM messages WHERE run_id IN (${newest}, ${second}, ${third}); DELETE FROM runs WHERE routine_id = ${unread.id} OR provider = 'fake-sign'`)
 await api('delete_routine', { chat_id: 0, id: unread.id })
 // Opened from Today straight into Activity: that's reading it too.
 const weekly = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Weekly prices nobody opens', cron: `0 9 * * ${(new Date().getDay() + 3) % 7}` })
@@ -966,8 +966,9 @@ await p.keyboard.press('Control+6')
 const weeklyItem = p.locator(`[data-testid="today-recent-item"][data-run="${weeklyRun}"]`)
 await until(() => weeklyItem.isVisible(), 10000)
 await weeklyItem.click()
-check('a result opened from Today straight into Activity counts as read', await until(() => p.locator(`.runrow[data-run="${weeklyRun}"][aria-expanded=true]`).isVisible())
-  && await until(() => readAt(weeklyRun) > 0, 8000))
+const weeklyOpen = await until(() => p.locator(`.runrow[data-run="${weeklyRun}"][aria-expanded=true]`).isVisible())
+check('a result opened from Today straight into Activity counts as read', weeklyOpen && await until(() => readAt(weeklyRun) > 0, 8000),
+  `open ${weeklyOpen}, read_at ${readAt(weeklyRun)}, run ${weeklyRun}, rows ${await p.locator('.runrow').evaluateAll(els => els.slice(0, 4).map(e => e.dataset.run + ':' + e.getAttribute('aria-expanded')).join(' '))}`)
 await leavePage()
 sql(`DELETE FROM runs WHERE routine_id = ${weekly.id}`)
 await api('delete_routine', { chat_id: 0, id: weekly.id })

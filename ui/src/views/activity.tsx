@@ -59,7 +59,7 @@ export function ActivityView({ chatId, initialRun }: { chatId: number; initialRu
   useEffect(() => {
     if (!initialRun || !found) return
     // Opened straight to a routine's result (from Today, the briefing, a link or a notification): that's reading it.
-    if (runs.data?.find(r => r.id === initialRun)?.trigger === 'routine') markRead(chatId, initialRun)
+    if (runs.data?.find(r => r.id === initialRun)?.trigger === 'routine') void markRead(chatId, initialRun).catch(() => {})
     target.current?.focus({ preventScroll: true })
     target.current?.scrollIntoView({ block: 'center' })
   }, [initialRun, found]) // eslint-disable-line react-hooks/exhaustive-deps -- once, when it's found
@@ -95,7 +95,7 @@ export function ActivityView({ chatId, initialRun }: { chatId: number; initialRu
             const out = runOutcome(r)
             return (
               <div key={r.id} className="run">
-                <button ref={r.id === initialRun ? target : undefined} data-run={r.id} className="runrow" onClick={() => { if (open !== r.id && r.trigger === 'routine') markRead(chatId, r.id); setOpen(open === r.id ? null : r.id) }} aria-expanded={open === r.id}>
+                <button ref={r.id === initialRun ? target : undefined} data-run={r.id} className="runrow" onClick={() => { if (open !== r.id && r.trigger === 'routine') void markRead(chatId, r.id).catch(() => {}); setOpen(open === r.id ? null : r.id) }} aria-expanded={open === r.id}>
                   <span className={'dot ' + RUN_DOT[r.status]} />
                   <span className="run-t">
                     <b>{title}</b>

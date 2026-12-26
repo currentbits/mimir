@@ -26,15 +26,11 @@ export const READ_TITLE: Record<UnreadRoutine['seen'], string> = {
   mixed: 'Opened in Mimir, or replied to, reacted to or tapped in the chat app. Only results Mimir can tell about count.',
 }
 
-/** Routine results already said to be opened, this visit. */
-const opened = new Set<number>()
-
-/** You opened a routine's result (it was on screen, or you opened its Activity entry): said once. It stays on this
- *  computer, for "Read 2 of the last 10" and for asking about routines nobody reads; nothing goes to the bot. */
+/** You opened a routine's result (it was on screen, or you opened its Activity entry). It stays on this computer, for
+ *  "Read 2 of the last 10" and for asking about routines nobody reads; nothing goes to the bot. Marking one twice
+ *  changes nothing. */
 export function markRead(chatId: number, runId: number) {
-  if (opened.has(runId)) return
-  opened.add(runId)
-  invoke('run_read', { chatId, runId }).catch(() => opened.delete(runId))
+  return invoke('run_read', { chatId, runId })
 }
 
 /** The last sign of someone at this window: a pointer, a key, a touch, the wheel, or the window coming to the front.
@@ -55,11 +51,18 @@ const STEPS = Array.from({ length: 101 }, (_, i) => i / 100)
  */
 export function useReadMarks(chatId: number, root: RefObject<HTMLElement | null>, again: unknown) {
   const [seen] = useState(() => new Set<HTMLElement>())
+  // Each result on screen is said once (its run, as that message showed it: ids of deleted runs come back).
+  const [said] = useState(() => new WeakMap<HTMLElement, number>())
   useEffect(() => {
     const box = root.current
     if (!box || typeof IntersectionObserver === 'undefined') return
     const shown = (el: HTMLElement) => el.isConnected && !el.closest('[inert]') && (el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? el.offsetParent !== null)
-    const mark = (el: HTMLElement) => { const run = Number(el.dataset.readRun); if (run && shown(el)) markRead(chatId, run) }
+    const mark = (el: HTMLElement) => {
+      const run = Number(el.dataset.readRun)
+      if (!run || said.get(el) === run || !shown(el)) return
+      said.set(el, run)
+      markRead(chatId, run).catch(() => said.delete(el))
+    }
     const io = new IntersectionObserver(entries => {
       for (const e of entries) {
         const el = e.target as HTMLElement
@@ -84,7 +87,7 @@ export function useReadMarks(chatId: number, root: RefObject<HTMLElement | null>
       for (const e of SIGNS) window.removeEventListener(e, onSign, { capture: true })
       document.removeEventListener('visibilitychange', back)
     }
-  }, [chatId, root, again, seen])
+  }, [chatId, root, again, seen, said])
 }
 
 /** The fields a suggestion would change, in a routine's own names. Nothing here is applied until it is reviewed and saved. */

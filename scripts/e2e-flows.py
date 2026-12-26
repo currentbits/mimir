@@ -378,13 +378,13 @@ check("find: any text is only words (no error)", all(isinstance(api("find", {"qu
 api("forget", {"chatId": 0, "id": okapi})
 check("find: a forgotten memory isn't found", not any(g["kind"] == "memories" for g in api("find", {"query": "okapi"})))
 
-# Routines nobody reads (#301): 35 daily results in the app, none opened, while the person wrote elsewhere each day.
+# Routines nobody reads (#301): 35 daily results in the app, none opened, while the person wrote each day (an hour after).
 # Needs you asks once; a button acts only while the question stands, and says so when it's too late; a read sends it away.
 nobody = api("save_routine", {"chatId": 0, "botId": 1, "prompt": "Headlines nobody opens", "cron": "0 3 * * *"})["id"]
 db = sqlite3.connect(DB)
 for n in range(1, 36):
     db.execute("INSERT INTO runs(chat_id, bot_id, trigger, routine_id, provider, status, started_at, ended_at, reply, delivered, read_at) VALUES (0, 1, 'routine', ?, 'fake', 'ok', ?, ?, 'Headlines', 'in the app', 0)", (nobody, now - n * 86400, now - n * 86400))
-    db.execute("INSERT INTO runs(chat_id, bot_id, trigger, provider, status, started_at) VALUES (4242, 1, 'message', 'fake', 'ok', ?)", (now - n * 86400 + 3600,))
+    db.execute("INSERT INTO runs(chat_id, bot_id, trigger, provider, status, started_at) VALUES (0, 1, 'message', 'fake-sign', 'ok', ?)", (now - n * 86400 + 3600,))
 db.commit()
 asked = [u for u in api("inbox").get("unread", []) if u["routine_id"] == nobody]
 check("unread: Needs you asks about a routine nobody reads", len(asked) == 1 and asked[0]["unread"] == 35 and asked[0]["digest"] and asked[0]["seen"] == "app", asked)
@@ -407,7 +407,7 @@ said = api("unread_answer", {"routineId": nobody, "answer": "digest"})
 check("unread: Move to digest", "digest" in said and [r for r in api("routines", {"chatId": 0}) if r["id"] == nobody][0]["delivery"] == "digest", said)
 again = api("unread_answer", {"routineId": nobody, "answer": "pause"})
 check("unread: pressed again (or on another device), it says it was already answered", again.startswith("Already answered") and not [r for r in api("routines", {"chatId": 0}) if r["id"] == nobody][0]["paused"], again)
-db.execute("DELETE FROM runs WHERE routine_id=? OR chat_id=4242", (nobody,))
+db.execute("DELETE FROM runs WHERE routine_id=? OR provider='fake-sign'", (nobody,))
 db.commit()
 api("delete_routine", {"chatId": 0, "id": nobody})
 
