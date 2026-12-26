@@ -234,11 +234,14 @@ mod tests {
         let u = db.routines_unread(now()).unwrap();
         assert_eq!(u.len(), 1, "{u:?}");
         assert_eq!((u[0].routine_id, u[0].unread, u[0].digest), (r, 35, true));
-        // Reading one (on screen, in Activity) and it's gone by itself.
-        let last = db.c().query_row("SELECT max(id) FROM runs WHERE routine_id=?1", [r], |x| x.get::<_, i64>(0)).unwrap();
-        assert!(!db.run_read(7, last, now()).unwrap(), "another chat's id can't mark it");
-        assert!(db.run_read(0, last, now()).unwrap() && !db.run_read(0, last, now()).unwrap(), "once");
+        // Reading one, even its oldest (opened in Activity), and it's gone by itself.
+        let first = db.c().query_row("SELECT min(id) FROM runs WHERE routine_id=?1", [r], |x| x.get::<_, i64>(0)).unwrap();
+        assert!(!db.run_read(7, first, now()).unwrap(), "another chat's id can't mark it");
+        assert!(db.run_read(0, first, now()).unwrap() && !db.run_read(0, first, now()).unwrap(), "once");
         assert!(db.routines_unread(now()).unwrap().is_empty());
+        assert_eq!(db.routine_reads(r, 0).unwrap(), Some((0, 10)));
+        let last = db.c().query_row("SELECT max(id) FROM runs WHERE routine_id=?1", [r], |x| x.get::<_, i64>(0)).unwrap();
+        db.run_read(0, last, now()).unwrap();
         assert_eq!(db.routine_reads(r, 0).unwrap(), Some((1, 10)));
     }
 
