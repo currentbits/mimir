@@ -34,7 +34,8 @@
 .fc-budget.fc-mbudget { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 6px; }
 .fc-mbudget .fc-budget-field .input { width: 76px; }
 .fc-part > .fc-budget.fc-mbudget { width: 200px; justify-content: flex-start; }
-.fc-mbudget .fc-budget-err { flex-basis: 100%; }
+.fc-mbudget .fc-budget-err, .fc-budget-note { flex-basis: 100%; }
+.fc-budget-note { margin: 0; max-width: 260px; color: var(--text-3); font-size: 11.5px; line-height: 1.35; text-align: right; }
 
 /* ---- a cap bar: used (solid), projected (faint), cap (tick) ---- */
 .fc-bar {
@@ -110,7 +111,7 @@
   .fc-routine { grid-template-columns: minmax(0, 1fr); }
   .fc-budget { justify-items: start; }
   .fc-budget.fc-mbudget, .fc-part > .fc-budget.fc-mbudget { width: auto; justify-content: flex-start; }
-  .fc-budget-err { text-align: left; }
+  .fc-budget-err, .fc-budget-note { text-align: left; }
   .fc-bot { grid-template-columns: minmax(0, 1fr) auto; }
   .fc-bot .fc-bar { grid-column: 1 / -1; grid-row: 2; }
   .fc-days { gap: 2px; }

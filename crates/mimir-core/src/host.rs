@@ -2368,10 +2368,6 @@ impl Host {
                 }
                 let provider = self.provider(bot)?;
                 let text: String = arg(a, "text")?;
-                // Whoever holds a chat API token isn't necessarily you: at the bot's monthly budget they wait, like a guest.
-                if chat != LOCAL_CHAT && !self.db.budget_allows(None, bot, crate::db::now())? {
-                    return ok(crate::say::tr("I've used this month's share, sorry. I'm back on the 1st, or sooner if the person who runs me allows more."));
-                }
                 // Photos pasted or dropped into the app (saved by save_media); only files inside media/ are accepted.
                 let media = self.home.join("media");
                 // Resolved first, so "media/../mimir.db" can't pass for a file in media/.

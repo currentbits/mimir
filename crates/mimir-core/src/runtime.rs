@@ -1325,7 +1325,7 @@ impl Core {
                     return Ok(());
                 }
                 // At this bot's monthly budget: people it's shared with wait too, and Needs you asks (budget.rs).
-                if person.is_some() && !self.db.budget_allows(None, self.bot, crate::db::now())? {
+                if person.is_some() && self.db.budget_reached(self.bot, crate::db::now())? {
                     chan.send(ext, tr("I've used this month's share, sorry. I'm back on the 1st, or sooner if the person who runs me allows more.")).await;
                     return Ok(());
                 }
@@ -2060,6 +2060,7 @@ impl Core {
             (_, false) => trf("💰 The routine “{name}” has used {pct}% of its monthly budget ({spent} of {budget}).", &at),
             (_, true) => trf("⏸ The routine “{name}” reached its monthly budget of {budget} and waits until the 1st. Mimir's Needs you can let it go on or raise it.", &at),
         };
+        let text = if c.list_price { format!("{text} {}", tr("(Claude's figures are at list price: a Claude plan isn't billed per message.)")) } else { text };
         let to = decisions_chat(&self.db).or_else(|| self.latest_private(chans).ok().flatten().map(|p| p.0)).unwrap_or(crate::host::LOCAL_CHAT);
         if let Err(e) = self.db.digest_note(self.bot, to, &text) {
             eprintln!("budget alert: {e:#}");
@@ -2199,12 +2200,17 @@ impl Core {
             return Ok(());
         }
         // Over a monthly budget (budget.rs): the same, until the 1st, on its own hold.
-        if let Some((key, h)) = self.db.over_budget(Some(&r), r.bot_id, crate::db::now())? {
-            self.db.hold_set(&key, &h)?;
-            if let Some((c, ext)) = Self::chan_for(chans, r.chat_id, &self.db).filter(|_| r.delivery == "now") {
-                self.say(&c, &ext, r.chat_id, None, tr("⏸ Paused until the 1st: a monthly budget was reached. You can let it go on in Mimir's Needs you."), &[], &[], None).await;
+        // Only runs still going would likely take it there: it stays due, held by nothing, and is looked at next pass.
+        match self.db.over_budget(Some(&r), r.bot_id, crate::db::now())? {
+            Some(crate::db::Over::Reached(key, h)) => {
+                self.db.hold_set(&key, &h)?;
+                if let Some((c, ext)) = Self::chan_for(chans, r.chat_id, &self.db).filter(|_| r.delivery == "now") {
+                    self.say(&c, &ext, r.chat_id, None, tr("⏸ Paused until the 1st: a monthly budget was reached. You can let it go on in Mimir's Needs you."), &[], &[], None).await;
+                }
+                return Ok(());
             }
-            return Ok(());
+            Some(crate::db::Over::Soon) => return Ok(()),
+            None => {}
         }
         // Its goal went over its own budget: the goal pauses (its routines with it), and Needs you asks.
         if let Some(g) = self.db.goal_of("routines", r.id)?
@@ -2500,6 +2506,12 @@ impl Core {
             });
         }
         for d in self.db.delegations(self.bot, "done")? {
+            // Telling it is a run of this bot: at its monthly budget it's told without one, as it came; with runs still
+            // going that would likely reach it, on a later pass.
+            let go = self.db.budget_go(None, self.bot, crate::db::now())?;
+            if go == crate::db::BudgetGo::Soon {
+                continue;
+            }
             // Marked first: told at most once (a crash mid-report leaves the helper's answer in the run log).
             self.db.delegation_status(d.id, "told")?;
             let from = self.db.bot(d.to_bot).map(|b| b.name).unwrap_or_else(|_| "Another bot".into());
@@ -2507,6 +2519,16 @@ impl Core {
             let reply = if d.failed { format!("It didn't finish: {reply}") } else { reply };
             let _g = self.chat_lock(d.chat_id).lock_owned().await;
             let target = Self::chan_for(chans, d.chat_id, &self.db);
+            if go == crate::db::BudgetGo::Held {
+                let text = format!("{}\n\n{reply}", trf("{name} finished a task I handed over. I've reached this month's budget, so here is its answer as it came:", &[("name", from.as_str())]));
+                let text = crate::redact::mask(&self.db, &text).text;
+                self.db.log(self.bot, d.conv, "assistant", &text, None)?;
+                if let Some((c, ext)) = target {
+                    let (said, files) = crate::files::split_sent(&text);
+                    self.say(&c, &ext, d.chat_id, None, &said, &[], &files, None).await;
+                }
+                continue;
+            }
             let mut ctx = ToolCtx::new(self.db.clone(), self.bot, d.chat_id).with_run(d.run_id);
             ctx.conv = d.conv;
             if let Some(kept) = self.db.setting_take(&crate::tools::delegation_private_key(d.id))? {
@@ -2653,6 +2675,10 @@ impl Core {
                         }
                         if let Some((key, _)) = &budget {
                             let _ = self.db.budget_hold_end(key);
+                        }
+                        // Runs still going would likely reach a budget: it waits for them, still due, without a missed run.
+                        if matches!(self.db.over_budget(Some(&r), self.bot, crate::db::now()), Ok(Some(crate::db::Over::Soon))) {
+                            continue;
                         }
                         let budget = budget.map(|(_, h)| h);
                         let why = match (&own, &hold, &budget) {
@@ -3657,6 +3683,43 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn at_a_monthly_budget_hand_offs_wait_and_a_report_comes_back_without_a_run() {
+        use crate::db::{Budget, Scope, Unit};
+        let p = std::env::temp_dir().join(format!("mimir-later-budget-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let (base, asked) = recording_ai().await;
+        let scout = crate::db::Bot { id: 0, name: "Scout".into(), persona: String::new(), provider: "openai".into(), model: "m".into(), base_url: base.clone(), tools: String::new(), look: String::new(), workdir: String::new(), file_write: String::new() };
+        let scout = db.bot_save(&scout).unwrap();
+        let spend = |bot: i64| {
+            let run = db.run_start(bot, 0, "message", None, "test").unwrap();
+            db.run_finish(run, Ok(&crate::db::Usage { tokens_in: 50, ..Default::default() })).unwrap();
+            db.budget_set(&Scope::Bot(bot), Some(Budget { unit: Unit::Tokens, amount: 10.0 })).unwrap();
+        };
+        spend(scout);
+        // A routine's turn doesn't start a helper at its budget; the person asking can (it then waits to start).
+        let mut ctx = ToolCtx::new(db.clone(), 1, 0);
+        ctx.unattended = true;
+        let e = crate::tools::call(&ctx, "ask_bot", &serde_json::json!({"bot": "Scout", "task": "Find three padel courts"})).await.unwrap_err().to_string();
+        assert!(e.contains("Scout reached its monthly budget"), "{e}");
+        let ctx = ToolCtx::new(db.clone(), 1, 0);
+        crate::tools::call(&ctx, "ask_bot", &serde_json::json!({"bot": "Scout", "task": "Find three padel courts", "later": true})).await.unwrap();
+        let core = Arc::new(core_on(&db, &base));
+        core.delegations(&[]).await.unwrap();
+        assert_eq!(db.delegations(1, "pending").unwrap().len(), 1, "waits for Scout's budget, not lost");
+        // The asking bot at its own budget: the helper's answer is told as it came, without a run, and only once.
+        spend(1);
+        let d = crate::db::Delegation { bot_id: 1, to_bot: scout, chat_id: 0, task: "x".into(), ..Default::default() };
+        let id = db.delegation_add(&d).unwrap();
+        db.delegation_done(id, "Three courts near you.", false, false).unwrap();
+        core.delegations(&[]).await.unwrap();
+        assert!(asked.lock().unwrap().is_empty(), "no AI run");
+        let said = db.messages(0, 1).unwrap().pop().unwrap();
+        assert!(said.content.starts_with("Scout finished a task I handed over") && said.content.contains("Three courts near you."), "{}", said.content);
+        assert!(db.delegations(1, "done").unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_later_hand_off_keeps_the_askers_limits() {
         let p = std::env::temp_dir().join(format!("mimir-later-limits-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&p);
@@ -3916,6 +3979,29 @@ pub(crate) mod tests {
         ok.run_routine(&[], get(r.id), None).await.unwrap();
         assert!(db.hold(&key).unwrap().is_none_or(|h| h.until < crate::db::now()), "not paused again this month");
         assert_eq!(db.runs(Some(0), 9).unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn runs_still_going_delay_a_routine_without_holding_it_until_the_1st() {
+        use crate::db::{Budget, Scope, Unit};
+        let p = std::env::temp_dir().join(format!("mimir-mbudget-soon-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let ok = core_on(&db, &fake_ai("200 OK", r#"{"choices":[{"message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}"#).await);
+        let r = db.routine_create(1, 0, "0 8 * * *", "brief me", false).unwrap();
+        let get = |id: i64| db.routines(0).unwrap().into_iter().find(|x| x.id == id).unwrap();
+        db.budget_set(&Scope::Bot(1), Some(Budget { unit: Unit::Tokens, amount: 8.0 })).unwrap();
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        // 5 used, and a reply still going would likely add 5 more: this start waits, held by nothing, still due.
+        let going = db.run_start(1, 0, "message", None, "test").unwrap();
+        let before = get(r.id).next_fire;
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        assert!(db.hold("hold:budget:bot:1").unwrap().is_none() && db.holds(0).unwrap().is_empty(), "no hold, nothing in Needs you");
+        assert_eq!((get(r.id).next_fire, db.runs(Some(0), 9).unwrap().len()), (before, 2), "no run, nothing advanced");
+        // The reply ends small: the routine runs on the next look.
+        db.run_finish(going, Ok(&crate::db::Usage { tokens_in: 1, ..Default::default() })).unwrap();
+        ok.run_routine(&[], get(r.id), None).await.unwrap();
+        assert_eq!(db.runs(Some(0), 9).unwrap().len(), 3);
     }
 
     #[tokio::test]

@@ -38,7 +38,7 @@ mod tasks;
 mod projects;
 
 pub use approvals::*;
-pub use budget::{Budget, BudgetUse, Crossed, Projection, Scope, Spent, Unit, amount as budget_amount, money};
+pub use budget::{Budget, BudgetGo, BudgetUse, Crossed, Over, Projection, Scope, Spent, Unit, amount as budget_amount, money};
 pub use bots::*;
 pub use cards::*;
 pub use tool_cards::*;

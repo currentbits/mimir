@@ -71,7 +71,11 @@ export type Account = { installed: boolean; signed_in?: boolean; version?: strin
 export type Model = { id: string; tools: boolean | null; name?: string }
 
 /** A monthly budget against this month's spending (budget.rs): money where the account reports prices, else tokens. */
-export type BudgetUse = { scope: string; unit: 'usd' | 'tokens'; amount: number; spent: number; unpriced: number; pct: number; waived: boolean; held: boolean }
+export type BudgetUse = { scope: string; unit: 'usd' | 'tokens'; amount: number; spent: number; unpriced: number; pct: number; waived: boolean; held: boolean
+  /** In money, but its bots now use accounts without prices: it counts nothing. */
+  stale: boolean
+  /** In money, and a bot in it uses Claude: list prices, not a bill on a Claude plan. */
+  list_price: boolean }
 
 /** `budget`: a monthly budget's hold (key hold:budget:…), with where that budget stands. */
 export type Hold = { key: string; bot_id: number; routine_id: number | null; routine?: string | null; person?: string | null; until: number; why: string; cap: boolean; budget?: BudgetUse | null }
@@ -87,7 +91,7 @@ export type RuleHint = { tool: string; site: string | null; times: number; bot_i
 export type Inbox = { approvals: Approval[]; missed: Approval[]; failed: Run[]; holds?: Hold[]; goals?: Goal[]; suggestions: { chat_id: number; count: number }[]; unconfirmed?: { chat_id: number; count: number }[]; rule_hints?: RuleHint[]; mail?: HandedOver[]; server_update?: { current: string; latest: string; how: string } | null; damage?: string | null
   /** Routines paused since then because you were away; your next message (or Resume) starts them again. */
   away?: number | null
-  /** Monthly budgets past 50, 75 or 90% this month, until dismissed. */
+  /** Monthly budgets past 50, 75 or 90% this month, until dismissed; and money budgets that no longer count anything. */
   budgets?: { budget: BudgetUse; routine: string | null }[] }
 
 /** A reply to a bot's email it handed to you instead of answering: who, what, and the bot's one line. */

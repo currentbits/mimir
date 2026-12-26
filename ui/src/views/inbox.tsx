@@ -11,7 +11,7 @@ import { toolLabel } from './settings'
 import { Bots, INCOGNITO } from '../shared'
 import { LoadingRows, StateLabel, type Tone } from '../foundation'
 import './inbox.css'
-import type { Approval, Chat, Hold, Inbox, Run, Tab } from '../types'
+import type { Approval, BudgetUse, Chat, Hold, Inbox, Run, Tab } from '../types'
 
 /** What an approval would do, in a few words, and whether it can become an "always allow". Only what the card above it
  *  doesn't already say: who asks, what and where are there; Always and its reach are said under Allow for…. */
@@ -509,8 +509,8 @@ export function inboxCounts(i: Inbox | null, troubled: number): Record<TierId, n
   if (!i) return { decide: 0, problems: troubled, later: 0 }
   return {
     decide: i.approvals.length + (i.goals ?? []).length + (i.mail ?? []).length,
-    problems: Number(!!i.damage) + troubled + i.failed.length + holdGroups(i.holds ?? []).length + (i.budgets ?? []).length + Number(!!i.away) + i.missed.length,
-    later: (i.rule_hints ?? []).length + i.suggestions.reduce((n, s) => n + s.count, 0)
+    problems: Number(!!i.damage) + troubled + i.failed.length + holdGroups(i.holds ?? []).length + Number(!!i.away) + i.missed.length,
+    later: (i.budgets ?? []).length + (i.rule_hints ?? []).length + i.suggestions.reduce((n, s) => n + s.count, 0)
       + (i.unconfirmed ?? []).reduce((n, s) => n + s.count, 0) + Number(!!i.server_update),
   }
 }
@@ -567,6 +567,32 @@ function budgetWho(scope: string, botName: (id: number) => string, routine?: str
   return kind === 'all' ? null : kind === 'bot' ? botName(Number(id)) : `“${routine || 'A routine'}”`
 }
 
+/** A monthly budget past 50, 75 or 90% (news, not a problem: nothing waits yet), or one in money that no longer counts
+ *  anything because its bots moved to accounts without prices. */
+function BudgetNews({ b, routine, reload, openSettings }: { b: BudgetUse; routine: string | null; reload: () => unknown; openSettings: (find?: string) => void }) {
+  const botOf = useContext(Bots)
+  const who = budgetWho(b.scope, id => botOf(id).name, routine)
+  const near = b.pct >= 90
+  const title = b.stale ? `${who ?? 'Your bots together'}’s monthly budget no longer counts anything`
+    : near ? `${who ?? 'Your bots together'} ${who === null ? 'are' : 'is'} nearly at ${who === null ? 'this month’s' : 'its monthly'} budget: ${Math.floor(b.pct)}%`
+    : `${who ?? 'Your bots together'} ${who === null ? 'have' : 'has'} used ${Math.floor(b.pct)}% of ${who === null ? 'this month’s' : 'its monthly'} budget`
+  return (
+    <div className="inbox-row" data-testid={`budget-alert-${b.scope}`} data-level={b.stale ? 'stale' : near ? 'near' : 'news'}>
+      <span className="row-icon"><Icon name={b.stale || near ? 'alert' : 'activity'} size={15} /></span>
+      <div className="inbox-main">
+        <div className="inbox-title">{title}</div>
+        <div className="inbox-desc">{b.stale
+          ? 'It’s in dollars, but its AI account now reports no prices, so nothing is counted against it and it stops nothing. Set it in tokens instead.'
+          : <>{amountOf(b.unit, b.spent)} of {amountOf(b.unit, b.amount)} so far.{b.unpriced > 0 ? ` ${plural(b.unpriced, 'run', 'runs')} without a price aren’t in it.` : ''}{b.list_price ? ' Claude’s figures are at list price: a Claude plan isn’t billed per message.' : ''} At the budget, what runs on its own waits until the 1st, and you’re asked here.</>}</div>
+      </div>
+      <div className="row-ctl">
+        <button className="btn btn-sm btn-ghost" onClick={() => openSettings('Usage forecast')}>Change it</button>
+        {!b.stale && <button className="btn btn-sm btn-ghost" aria-label={`Dismiss: ${who ?? 'your bots together'} at ${Math.floor(b.pct)}%`} onClick={() => invoke('budget_alert_dismiss', { scope: b.scope }).then(reload, e => tell(`Couldn't dismiss it: ${e}`))}>Dismiss</button>}
+      </div>
+    </div>
+  )
+}
+
 /** A monthly budget reached (its hold): go on this month without a limit, raise it, or wait for the 1st. Each acts on
  *  this budget's hold only; the daily caps, usage limits and pauses keep theirs. */
 function BudgetHold({ h, reload }: { h: Hold; reload: () => unknown }) {
@@ -591,7 +617,7 @@ function BudgetHold({ h, reload }: { h: Hold; reload: () => unknown }) {
       {b2 ? <Avatar id={b2.id} name={b2.name} size={28} still /> : <span className="row-icon"><Icon name="pause" size={15} /></span>}
       <div className="inbox-main">
         <div className="inbox-title">{what} waits until the 1st</div>
-        <div className="inbox-desc">{b ? `${who ?? 'Your bots together'} reached ${who === null ? 'this month’s' : 'its monthly'} budget: ${amountOf(b.unit, b.spent)} of ${amountOf(b.unit, b.amount)}.` : `${h.why}.`} Your own messages are still answered; people you share a bot with wait.</div>
+        <div className="inbox-desc">{b ? `${who ?? 'Your bots together'} reached ${who === null ? 'this month’s' : 'its monthly'} budget: ${amountOf(b.unit, b.spent)} of ${amountOf(b.unit, b.amount)}.` : `${h.why}.`} Your own messages are still answered; people you share a bot with wait.{b?.list_price ? ' Claude’s figures are at list price: a Claude plan isn’t billed per message.' : ''}</div>
         {raising && b && (
           <form className="inbox-raise" onSubmit={e => { e.preventDefault(); raise(new FormData(e.currentTarget).get('amount') as string) }}>
             <label><span className="inbox-sr">New monthly budget, in {unitWord}</span>
@@ -841,27 +867,9 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
             )
           })}</div>
         </>}
-        {(budgetHolds.length > 0 || budgetAlerts.length > 0) && <>
-          <Sub title="Monthly budgets" count={budgetHolds.length + budgetAlerts.length} of={['budget', 'budgets']} />
-          <div className="group">
-            {budgetHolds.map(h => <BudgetHold key={h.key} h={h} reload={reload} />)}
-            {budgetAlerts.map(({ budget: b, routine }) => {
-              const who = budgetWho(b.scope, id => botOf(id).name, routine)
-              return (
-                <div key={b.scope} className="inbox-row" data-testid={`budget-alert-${b.scope}`}>
-                  <span className="row-icon"><Icon name="activity" size={15} /></span>
-                  <div className="inbox-main">
-                    <div className="inbox-title">{who ?? 'Your bots together'} {who === null ? 'have' : 'has'} used {Math.floor(b.pct)}% of {who === null ? 'this month’s' : 'its monthly'} budget</div>
-                    <div className="inbox-desc">{amountOf(b.unit, b.spent)} of {amountOf(b.unit, b.amount)} so far.{b.unpriced > 0 ? ` ${plural(b.unpriced, 'run', 'runs')} without a price aren’t in it.` : ''} At the budget, what runs on its own waits until the 1st, and you’re asked here.</div>
-                  </div>
-                  <div className="row-ctl">
-                    <button className="btn btn-sm btn-ghost" onClick={() => openSettings('Usage forecast')}>Change it</button>
-                    <button className="btn btn-sm btn-ghost" aria-label={`Dismiss: ${who ?? 'your bots together'} at ${Math.floor(b.pct)}%`} onClick={() => invoke('budget_alert_dismiss', { scope: b.scope }).then(reload, e => tell(`Couldn't dismiss it: ${e}`))}>Dismiss</button>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
+        {budgetHolds.length > 0 && <>
+          <Sub title="Monthly budgets" count={budgetHolds.length} of={['budget', 'budgets']} />
+          <div className="group">{budgetHolds.map(h => <BudgetHold key={h.key} h={h} reload={reload} />)}</div>
         </>}
         {(holds.length > 0 || data.away) && <>
           <Sub title="Paused" count={holds.length + (data.away ? 1 : 0)} of={['hold', 'holds']} />
@@ -959,6 +967,10 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
 
       {counts.later > 0 && <Tier id="later" tone="neutral" title="When you have a moment" state={plural(counts.later, 'suggestion', 'suggestions')}
         lead="Nothing is waiting on these: no bot is stuck, and nothing changes until you say so.">
+        {budgetAlerts.length > 0 && <>
+          <Sub title="Monthly budgets" count={budgetAlerts.length} of={['budget', 'budgets']} />
+          <div className="group">{budgetAlerts.map(({ budget: b, routine }) => <BudgetNews key={b.scope} b={b} routine={routine} reload={reload} openSettings={openSettings} />)}</div>
+        </>}
         {unconfirmed.length > 0 && <>
           <Sub title="Memories to confirm" />
           <div className="group">{unconfirmed.map(s => (

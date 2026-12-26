@@ -130,12 +130,15 @@ pub(super) const SPENT: &str = "SELECT bot_id, chat_id, routine_id, trigger, pro
     UNION ALL SELECT bot_id, chat_id, routine_id, trigger, provider, tokens, usd, runs, unpriced FROM spent_kept WHERE month = ?3";
 
 /// Version 25: what deleting history (a chat's, or a bot with everything it did) took out of this month's run log,
-/// as totals only, so a budget isn't reset by clearing history.
+/// as totals only, so a budget isn't reset by clearing history. And the run log by time and by routine, which every
+/// check before a run reads.
 pub(super) fn migrate_spent_kept(c: &Connection) -> Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS spent_kept(month TEXT NOT NULL, bot_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, routine_id INTEGER,
            trigger TEXT NOT NULL, provider TEXT NOT NULL, tokens INTEGER NOT NULL, usd REAL NOT NULL, runs INTEGER NOT NULL, unpriced INTEGER NOT NULL);
-         CREATE INDEX IF NOT EXISTS spent_kept_month ON spent_kept(month);",
+         CREATE INDEX IF NOT EXISTS spent_kept_month ON spent_kept(month);
+         CREATE INDEX IF NOT EXISTS runs_started ON runs(started_at);
+         CREATE INDEX IF NOT EXISTS runs_routine ON runs(routine_id, started_at);",
     )?;
     Ok(())
 }
@@ -162,10 +165,15 @@ fn local(t: i64) -> chrono::DateTime<Local> {
 }
 
 fn first_of(y: i32, m: u32) -> i64 {
-    chrono::NaiveDate::from_ymd_opt(y, m, 1)
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .and_then(|d| Local.from_local_datetime(&d).earliest())
-        .map_or(0, |d| d.timestamp())
+    let day = chrono::NaiveDate::from_ymd_opt(y, m, 1).unwrap_or_default();
+    first_moment(day, |d| Local.from_local_datetime(&d).earliest().map(|d| d.timestamp()))
+}
+
+/// The first moment of `day` that exists in local time (`at`): midnight, or where the clocks skip it (some places start
+/// summer time at midnight), the first minute after.
+fn first_moment(day: chrono::NaiveDate, at: impl Fn(chrono::NaiveDateTime) -> Option<i64>) -> i64 {
+    let midnight = day.and_time(chrono::NaiveTime::MIN);
+    (0..24 * 60).find_map(|m| at(midnight + chrono::Duration::minutes(m))).unwrap_or_else(|| midnight.and_utc().timestamp())
 }
 
 /// Local midnight on the 1st of `t`'s month.
@@ -225,6 +233,25 @@ pub fn amount(unit: Unit, n: f64) -> String {
 /// Accounts that report what a run cost.
 pub const PRICED: [&str; 2] = ["claude", "openrouter"];
 
+/// A monthly budget reached, or about to be (`Db::over_budget`).
+#[derive(Debug)]
+pub enum Over {
+    /// This month's spending reached it: its hold's key, and the hold, until the 1st.
+    Reached(String, Hold),
+    /// Only the runs still going (at this month's average run) would likely take it there.
+    Soon,
+}
+
+/// Whether background work may start now (`Db::budget_go`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetGo {
+    Go,
+    /// Runs still going would likely reach a budget: wait, and look again on the next pass.
+    Soon,
+    /// A budget is reached: it waits until the 1st, or until the person lets it go on.
+    Held,
+}
+
 /// A budget alert that just happened, for the digest (and the phone at 90%).
 #[derive(Debug, Clone, Serialize)]
 pub struct Crossed {
@@ -233,6 +260,8 @@ pub struct Crossed {
     pub unit: Unit,
     pub spent: f64,
     pub amount: f64,
+    /// Claude's list prices (see `BudgetUse::list_price`).
+    pub list_price: bool,
 }
 
 /// A budget's alert state this month: the highest level said, at which amount, and whether Needs you still shows it.
@@ -258,6 +287,10 @@ pub struct BudgetUse {
     pub waived: bool,
     /// Its background work waits until the 1st.
     pub held: bool,
+    /// In money, and its bots now run on accounts that report no price: it no longer counts anything.
+    pub stale: bool,
+    /// In money, and a bot in it uses Claude, whose prices are list prices (a Claude plan isn't billed per message).
+    pub list_price: bool,
 }
 
 /// The highest alert level at `pct` (100 at or past the budget), 0 under the first.
@@ -301,6 +334,15 @@ impl Db {
     /// Whether a money budget can work for this scope: some run of it reports a price (its bot's account does; for all
     /// bots, any bot's).
     pub fn budget_priced(&self, s: &Scope) -> Result<bool> {
+        Ok(self.budget_providers(s)?.iter().any(|k| PRICED.contains(&k.as_str())))
+    }
+
+    /// Whether a money figure for this scope is (partly) Claude's list price rather than a bill.
+    pub fn budget_list_price(&self, s: &Scope) -> Result<bool> {
+        Ok(self.budget_providers(s)?.iter().any(|k| k == "claude"))
+    }
+
+    fn budget_providers(&self, s: &Scope) -> Result<Vec<String>> {
         let kinds: Vec<String> = {
             let c = self.c();
             let sql = match s {
@@ -311,7 +353,7 @@ impl Db {
             let mut st = c.prepare(sql)?;
             st.query_map([s.filter().1], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
-        Ok(kinds.iter().any(|k| PRICED.contains(&k.as_str())))
+        Ok(kinds)
     }
 
     /// This month's spending of a scope, deleted history included.
@@ -359,12 +401,14 @@ impl Db {
             pct: used * 100.0 / b.amount,
             waived: self.budget_waived(s, t)?,
             held,
+            stale: b.unit == Unit::Usd && !self.budget_priced(s)?,
+            list_price: b.unit == Unit::Usd && self.budget_list_price(s)?,
         }))
     }
 
     /// Set (or, with None, take off) a monthly budget. A routine's only in your own chats; money only where the account
     /// reports prices. A new amount starts the alerts from where the month now stands (no alert for what's already
-    /// passed), and a higher one ends its own hold, never another.
+    /// passed), ends a "go on this month" said of the old one, and a higher one ends its own hold, never another.
     pub fn budget_set(&self, s: &Scope, b: Option<Budget>) -> Result<Option<Budget>> {
         let t = now();
         match s {
@@ -394,6 +438,10 @@ impl Db {
             bail!("this AI account doesn't report prices, so a budget in money can't work: set it in tokens");
         }
         let b = Budget { unit: b.unit, amount: if b.unit == Unit::Tokens { b.amount.round().max(1.0) } else { (b.amount * 100.0).round().max(1.0) / 100.0 } };
+        // A new amount counts from now: "go on this month" was said of the old one.
+        if self.budget(s)? != Some(b) {
+            self.c().execute("DELETE FROM settings WHERE key=?1", [s.waive_key()])?;
+        }
         self.set_setting(&s.budget_key(), &serde_json::to_string(&b)?)?;
         let used = self.spent(s, t)?.of(b.unit);
         let state = AlertState { month: month_key(t), amount: b.amount, level: level_at(used * 100.0 / b.amount), open: false };
@@ -404,19 +452,23 @@ impl Db {
         Ok(Some(b))
     }
 
-    /// The first monthly budget a run of this routine (or, without one, this bot's work) would go over, counting runs
-    /// still going: (the hold's key, the hold). None when under all of them, or the person let it go on this month.
-    pub fn over_budget(&self, r: Option<&Routine>, bot: i64, t: i64) -> Result<Option<(String, Hold)>> {
+    /// The first monthly budget this routine's (or, without one, this bot's) work has reached: its hold, until the 1st.
+    /// Under all of them, but where the runs still going would likely take it there: `Soon` (nothing is held; this start
+    /// waits and looks again). None when under, or the person let it go on this month.
+    pub fn over_budget(&self, r: Option<&Routine>, bot: i64, t: i64) -> Result<Option<Over>> {
         let scopes = r.map(|r| Scope::Routine(r.id)).into_iter().chain([Scope::Bot(bot), Scope::All]);
+        let mut soon = false;
         for s in scopes {
             let Some(b) = self.budget(&s)? else { continue };
             if self.budget_waived(&s, t)? {
                 continue;
             }
-            let mut spent = self.spent(&s, t)?;
+            let spent = self.spent(&s, t)?;
             let used = spent.of(b.unit);
-            spent.add(&self.in_progress(&s, t, &spent)?);
-            if spent.of(b.unit) < b.amount {
+            if used < b.amount {
+                let mut likely = spent;
+                likely.add(&self.in_progress(&s, t, &spent)?);
+                soon |= likely.of(b.unit) >= b.amount;
                 continue;
             }
             let who = match s {
@@ -425,26 +477,38 @@ impl Db {
                 Scope::All => "all your bots together",
             };
             let why = format!("{who} reached the monthly budget of {} ({} used this month)", amount(b.unit, b.amount), amount(b.unit, used));
-            return Ok(Some((s.hold_key(), Hold { until: month_end(t), why, waive: Some(s.waive_key()) })));
+            return Ok(Some(Over::Reached(s.hold_key(), Hold { until: month_end(t), why, waive: Some(s.waive_key()) })));
         }
-        Ok(None)
+        Ok(soon.then_some(Over::Soon))
     }
 
-    /// Before background work of this bot (or this routine) starts: false when a monthly budget's hold is on, or it
-    /// just went over one, which then holds it (Needs you asks). True: go ahead.
-    pub fn budget_allows(&self, r: Option<&Routine>, bot: i64, t: i64) -> Result<bool> {
+    /// Before background work of this bot (or this routine) starts: held when a monthly budget's hold is on, or it
+    /// just reached one, which then holds it (Needs you asks); soon when only runs still going would likely take it
+    /// there (it waits a little, held by nothing).
+    pub fn budget_go(&self, r: Option<&Routine>, bot: i64, t: i64) -> Result<BudgetGo> {
         match self.budget_held(r.map(|r| r.id), bot, t)? {
-            Some((_, h)) if h.until > t => return Ok(false),
+            Some((_, h)) if h.until > t => return Ok(BudgetGo::Held),
             Some((key, _)) => self.budget_hold_end(&key)?,
             None => {}
         }
-        match self.over_budget(r, bot, t)? {
-            Some((key, h)) => {
+        Ok(match self.over_budget(r, bot, t)? {
+            Some(Over::Reached(key, h)) => {
                 self.hold_set(&key, &h)?;
-                Ok(false)
+                BudgetGo::Held
             }
-            None => Ok(true),
-        }
+            Some(Over::Soon) => BudgetGo::Soon,
+            None => BudgetGo::Go,
+        })
+    }
+
+    /// Background work that can wait a little: go only when under every budget, runs still going counted.
+    pub fn budget_allows(&self, r: Option<&Routine>, bot: i64, t: i64) -> Result<bool> {
+        Ok(self.budget_go(r, bot, t)? == BudgetGo::Go)
+    }
+
+    /// What can't wait (a guest's reply, the chat API, a hand-off asked for now): stopped only by a budget reached.
+    pub fn budget_reached(&self, bot: i64, t: i64) -> Result<bool> {
+        Ok(self.budget_go(None, bot, t)? == BudgetGo::Held)
     }
 
     /// A monthly budget's hold on this routine (or bot): its own, its bot's or all bots'. One still on first; else one
@@ -522,7 +586,8 @@ impl Db {
                     continue;
                 }
                 if new {
-                    out.push(Crossed { scope: s.key(), level, unit: b.unit, spent: used, amount: b.amount });
+                    let list_price = b.unit == Unit::Usd && self.budget_list_price(&s)?;
+                    out.push(Crossed { scope: s.key(), level, unit: b.unit, spent: used, amount: b.amount, list_price });
                 }
             }
             if level == 100 && !waived && !self.hold(&s.hold_key())?.is_some_and(|h| h.until > t) {
@@ -535,7 +600,9 @@ impl Db {
                     Scope::Routine(id) => self.routine(id)?,
                     _ => None,
                 };
-                if let Some((key, h)) = self.over_budget(r.as_ref(), bot, t)?.filter(|(k, _)| *k == s.hold_key()) {
+                if let Some(Over::Reached(key, h)) = self.over_budget(r.as_ref(), bot, t)?
+                    && key == s.hold_key()
+                {
                     self.hold_set(&key, &h)?;
                 }
             }
@@ -543,13 +610,15 @@ impl Db {
         Ok(out)
     }
 
-    /// Budget alerts Needs you shows: at 50, 75 or 90% this month, not dismissed.
+    /// Budget alerts Needs you shows: at 50, 75 or 90% this month, not dismissed; and a money budget that no longer
+    /// counts anything (its bots moved to accounts without prices), until it's changed.
     pub fn budget_alerts(&self, t: i64) -> Result<Vec<BudgetUse>> {
         let mut out = vec![];
         for (s, _) in self.budgets()? {
             let state: Option<AlertState> = self.setting(&s.alert_key())?.and_then(|v| serde_json::from_str(&v).ok());
-            if state.is_some_and(|a| a.open && a.month == month_key(t))
-                && let Some(u) = self.budget_use(&s, t)?
+            let open = state.is_some_and(|a| a.open && a.month == month_key(t));
+            if let Some(u) = self.budget_use(&s, t)?
+                && (open || u.stale)
             {
                 out.push(u);
             }
@@ -618,22 +687,23 @@ pub struct Projection {
     pub month_usd: Option<f64>,
 }
 
-/// Runs in 30 days by the schedule: a week's slots, times 30/7 (an every-minute check is counted, up to 1,500 a day).
-/// None for a routine that runs on events or once, or is paused.
+/// Runs in 30 days by the schedule: a week's slots, times 30/7 (an every-minute check is counted, up to 1,500 a day);
+/// one that ends within 30 days, its slots until then. None for a routine that runs on events or once, or is paused.
 fn runs_a_month(r: &Routine, t: i64) -> Option<f64> {
     if r.once || r.cron.is_empty() || r.paused || super::routines::next_fire(&r.cron, t).is_err() {
         return None;
     }
-    let (week, most) = (t + 7 * 86400, 1_500 * 7);
+    let ends_soon = r.ends > 0 && r.ends < t + 30 * 86400;
+    let (until, days) = if ends_soon { (r.ends, 30) } else { (t + 7 * 86400, 7) };
     let (mut n, mut at) = (0, t);
     while let Ok(next) = super::routines::next_fire(&r.cron, at) {
-        if next > week || next <= at || n >= most || (r.ends > 0 && next > r.ends) {
+        if next > until || next <= at || n >= 1_500 * days || (r.ends > 0 && next > r.ends) {
             break;
         }
         n += 1;
         at = next;
     }
-    Some(n as f64 * 30.0 / 7.0)
+    Some(if ends_soon { n as f64 } else { n as f64 * 30.0 / 7.0 })
 }
 
 #[cfg(test)]
@@ -682,6 +752,11 @@ mod tests {
 
     #[test]
     fn month_bounds_and_money() {
+        // Where the clocks skip midnight on the 1st, the month starts at the first minute that exists, never in 1970.
+        use chrono::Timelike;
+        let day = chrono::NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        let one = day.and_hms_opt(1, 0, 0).unwrap().and_utc().timestamp();
+        assert_eq!(first_moment(day, |d| (d.hour() >= 1).then(|| d.and_utc().timestamp())), one);
         let t = now();
         assert!(month_start(t) <= t && t < month_end(t));
         assert_eq!(month_key(month_end(t)), month_key(month_end(t) + 3600));
@@ -707,6 +782,14 @@ mod tests {
         assert_eq!((u.spent, u.unpriced, u.pct), (1.25, 1, 25.0), "a run without a price is counted, not guessed");
         assert!(db.budget_set(&Scope::All, usd(-1.0)).is_err() && db.budget_set(&Scope::All, usd(f64::NAN)).is_err() && db.budget_set(&Scope::All, tok(1e13)).is_err());
         assert!(db.budget_set(&Scope::Bot(99), tok(5.0)).is_err(), "no such bot");
+        // Claude's prices are list prices (a plan isn't billed per message): said. OpenRouter's are a bill.
+        assert!(u.list_price && !u.stale);
+        db.c().execute("UPDATE bots SET provider='openrouter' WHERE id=1", [])?;
+        assert!(!db.budget_use(&Scope::All, now())?.unwrap().list_price);
+        // Its bots moved to an account without prices: the money budget counts nothing now, and Needs you says so.
+        db.c().execute("UPDATE bots SET provider='codex'", [])?;
+        let u = db.budget_use(&Scope::All, now())?.unwrap();
+        assert!(u.stale && db.budget_alerts(now())?.iter().any(|a| a.scope == "all" && a.stale));
         Ok(())
     }
 
@@ -745,11 +828,13 @@ mod tests {
         db.budget_set(&Scope::Routine(r.id), tok(1_000.0))?;
         run(&db, 1, 0, Some(r.id), 600, None);
         assert!(db.budget_allows(Some(&r), 1, t)?, "under it");
-        // A run still going counts, at the average: two starting together don't both pass.
-        let going = db.run_start(1, 0, "routine", Some(r.id), "claude -p")?;
-        assert!(!db.budget_allows(Some(&r), 1, t)?, "600 + one more at the average reaches it");
-        db.run_finish(going, Ok(&Usage { tokens_in: 500, ..Default::default() }))?;
+        // A run still going counts, at the average: two starting together don't both pass. But nothing is held on a guess.
         let key = Scope::Routine(r.id).hold_key();
+        let going = db.run_start(1, 0, "routine", Some(r.id), "claude -p")?;
+        assert_eq!(db.budget_go(Some(&r), 1, t)?, BudgetGo::Soon, "600 + one more at the average would reach it");
+        assert!(!db.budget_allows(Some(&r), 1, t)? && db.hold(&key)?.is_none() && !db.budget_reached(1, t)?);
+        db.run_finish(going, Ok(&Usage { tokens_in: 500, ..Default::default() }))?;
+        assert!(!db.budget_allows(Some(&r), 1, t)?, "1,100 used: reached");
         let h = db.hold(&key)?.expect("held");
         assert!(h.until == month_end(t) && h.why.contains("this routine reached the monthly budget of 1000 tokens"), "{h:?}");
         assert!(db.holds(t)?.iter().any(|x| x.0 == key && x.2 == Some(r.id) && x.1 == 1), "Needs you lists it, with its bot");
@@ -784,6 +869,23 @@ mod tests {
     }
 
     #[test]
+    fn a_guess_never_holds_until_the_1st_and_a_run_that_ends_small_lets_the_next_go() -> Result<()> {
+        let db = open("guess");
+        let t = now();
+        let r = db.routine_create(1, 0, "0 8 * * *", "brief me", false)?;
+        db.budget_set(&Scope::Bot(1), tok(1_000.0))?;
+        run(&db, 1, 0, Some(r.id), 600, None);
+        let going = db.run_start(1, 0, "routine", Some(r.id), "claude -p")?;
+        assert!(matches!(db.over_budget(Some(&r), 1, t)?, Some(Over::Soon)));
+        assert!(db.budget_check(t)?.is_empty() && db.budget_go(Some(&r), 1, t)? == BudgetGo::Soon);
+        assert!(db.hold("hold:budget:bot:1")?.is_none() && db.holds(t)?.is_empty(), "nothing held, nothing in Needs you");
+        // It ends small: the next start goes, and nothing ever held it.
+        db.run_finish(going, Ok(&Usage { tokens_in: 10, ..Default::default() }))?;
+        assert!(db.budget_allows(Some(&r), 1, t)? && db.hold("hold:budget:bot:1")?.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn at_100_the_check_holds_and_asks_instead_of_alerting() -> Result<()> {
         let db = open("full");
         let t = now();
@@ -798,6 +900,11 @@ mod tests {
         run(&db, 1, 0, None, 5_000, None);
         assert!(db.budget_check(t)?.is_empty() && db.budget_allows(None, 1, t)?);
         assert!(db.budget_held(None, 1, t)?.is_none(), "the ended hold went when it was let go on");
+        // The same amount again: still going on. A new amount counts from now: "go on" was said of the old one.
+        db.budget_set(&Scope::Bot(1), tok(1_000.0))?;
+        assert!(db.budget_allows(None, 1, t)?);
+        db.budget_set(&Scope::Bot(1), tok(2_000.0))?;
+        assert!(!db.budget_allows(None, 1, t)?, "6,200 used is past the new 2,000");
         Ok(())
     }
 
@@ -859,6 +966,54 @@ mod tests {
         assert_eq!((p.basis.as_str(), p.per_run, p.per_run_usd), ("runs", 500, None), "a run without a price: no money guess");
         let once = db.routine_once(1, 0, t + 3600, "remind me", false)?;
         assert_eq!(db.routine_projection(&once, None, t)?.runs_month, None);
+        // One that ends in three days runs at most three more times, not three days scaled up to a month.
+        let daily = db.routine_create(1, 0, "0 8 * * *", "brief me", false)?;
+        db.c().execute("UPDATE routines SET ends=?1 WHERE id=?2", params![t + 3 * 86400, daily.id])?;
+        let m = runs_a_month(&db.routine(daily.id)?.unwrap(), t).unwrap();
+        assert!((2.0..=3.0).contains(&m) && m.fract() == 0.0, "{m}");
+        Ok(())
+    }
+
+    /// Timing, run by hand: `cargo test -p mimir-core --lib -- --ignored fifty_thousand --nocapture`.
+    #[test]
+    #[ignore]
+    fn fifty_thousand_runs_this_month_stay_quick() -> Result<()> {
+        let db = open("fifty");
+        let t = now();
+        let start = month_start(t);
+        let routines: Vec<Routine> = (0..20).map(|i| db.routine_create(1, 0, "*/30 * * * *", &format!("check {i}"), false)).collect::<Result<_>>()?;
+        {
+            let c = db.c();
+            let tx = c.unchecked_transaction()?;
+            {
+                let mut st = tx.prepare("INSERT INTO runs(chat_id, bot_id, trigger, routine_id, provider, status, tokens_in, tokens_out, cost_usd, started_at, ended_at)
+                    VALUES (0, 1, ?1, ?2, 'claude -p', 'ok', 900, 100, 0.01, ?3, ?3)")?;
+                for i in 0..50_000i64 {
+                    let routine = (i % 3 != 0).then(|| routines[(i % 20) as usize].id);
+                    st.execute(params![if routine.is_some() { "routine" } else { "message" }, routine, start + i * (t - start).max(1) / 50_000])?;
+                }
+            }
+            tx.commit()?;
+        }
+        db.budget_set(&Scope::All, tok(1e11))?;
+        db.budget_set(&Scope::Bot(1), tok(1e11))?;
+        for r in &routines {
+            db.budget_set(&Scope::Routine(r.id), tok(1e11))?;
+        }
+        let time = |what: &str, f: &mut dyn FnMut() -> Result<()>| -> Result<std::time::Duration> {
+            let s = std::time::Instant::now();
+            f()?;
+            let took = s.elapsed();
+            println!("{what}: {took:?}");
+            Ok(took)
+        };
+        let took = [
+            time("over_budget", &mut || db.over_budget(Some(&routines[0]), 1, t).map(drop))?,
+            time("budget_check", &mut || db.budget_check(t).map(drop))?,
+            time("forecast", &mut || db.forecast(&serde_json::json!({})).map(drop))?,
+            time("routine_costs", &mut || db.routines(0)?.iter().try_for_each(|r| db.routine_projection(r, None, t).map(drop)))?,
+        ];
+        assert!(took.iter().all(|d| d.as_millis() < 2_000), "{took:?}");
         Ok(())
     }
 }

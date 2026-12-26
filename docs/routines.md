@@ -234,26 +234,33 @@ usage forecast below it has one for each bot and each of your routines. A month 
 running Mimir. A budget is in money where the AI account reports what a run cost (OpenRouter and Claude Code do; Mimir
 keeps no price list, which would go out of date), and otherwise in thousands of tokens, weighed as the daily caps weigh
 them. A bot whose account reports no prices isn't offered a money budget. When some runs had no price (a bot on another
-account, or a fallback), the money total leaves them out and says how many.
+account, or a fallback), the money total leaves them out and says how many. Claude's figures are list prices: on a
+Claude plan you aren't billed per message, so they say what the same use would cost at list price (OpenRouter's are what
+you pay). If a bot with a money budget moves to an account without prices, the budget no longer counts anything; it says
+so, and Needs you asks you to set it in tokens.
 
 **Needs you** tells you once at 50, 75 and 90% of a budget (crossing several at once is one notice, the highest), and so
-does the next digest; from 90% the decisions chat hears it too. Dismiss a notice and it doesn't come back for that
-level; a new month starts over, and changing a budget starts from where the month stands, without telling you again
-what has already passed.
+does the next digest; from 90% the decisions chat hears it too. These are news under *When you have a moment*, not
+problems: nothing waits yet. Dismiss a notice and it doesn't come back for that level; a new month starts over, and
+changing a budget starts from where the month stands, without telling you again what has already passed.
 
 At 100%, what runs on its own waits until the 1st: routines, tasks bots hand to each other, a goal's follow-ups and the
-memory tidy-up. Mimir checks before each of them starts, counting runs still going at their average, so several
-starting together don't all pass; a run that's already going finishes. **Needs you** asks: *Go on this month* (no
-limit until the 1st), *Raise it*, or *Wait until the 1st*. Replies to your own messages are always answered. People you
-share a bot with (a guest, a family member, a chat API token) get a short note instead, as with their daily
-allowance. A monthly budget's wait is its own: letting it go on never lifts a daily cap, a usage limit or a pause, and
+memory tidy-up. Mimir checks before each of them starts. Only what was really spent holds it until the 1st; when runs
+still going would likely reach the budget (counted at the month's average run), the next start waits a little for
+them, still due, and goes if they end small. A run that's already going finishes. A routine's turn doesn't hand a task
+to a helper bot at its budget, and a helper's answer that comes back while the asking bot is at its own is passed on as
+it came, without a run. **Needs you** asks: *Go on this month* (no limit until the 1st; a new amount counts again from
+then), *Raise it*, or *Wait until the 1st*. Replies to your own messages are always answered. People you
+share a bot with (a guest, a family member) get a short note instead, as with their daily allowance; the chat API answers
+`429` with the same sentence. A monthly budget's wait is its own: letting it go on never lifts a daily cap, a usage limit or a pause, and
 the other way round. A one-off due while it waits runs once afterwards, as after a daily cap.
 
 **This month** shows what was spent so far and where the month is heading at this pace, by bot, routine, AI account
-or app. A guest's or the incognito chat's routines are counted but never named. Clearing a chat's history or deleting
+or app, and says in words when a budget is reached or let go on this month. A guest's or the incognito chat's routines are counted but never named. Clearing a chat's history or deleting
 a bot deletes its runs, but this month's totals (numbers only, no words) are kept, so a budget isn't reset by clearing
 history. A routine shows what it will likely cost a month, from its schedule and its last runs ("Runs 48 times a day,
 about $0.90 a month at the last runs' average"); before its first run, a rehearsal shows it from the rehearsal's own use.
+One that ends within the month counts only the runs it has left.
 
 **Model for routines** (also in Limits) runs every routine on a lighter model of the same account, e.g. `haiku` on
 Claude or `gpt-5-mini` on ChatGPT, while replies to you keep the bot's own model. Routines are usually the bulk of

@@ -115,6 +115,8 @@ static NL: &[(&str, &str)] = &[
     ("I've used today's share for you, sorry. I'm back tomorrow, or sooner if the person who runs me allows more today.", "Sorry, je deel voor vandaag is op. Morgen ben ik er weer, of eerder als degene die mij beheert vandaag meer toestaat."),
     ("I've used this month's share, sorry. I'm back on the 1st, or sooner if the person who runs me allows more.", "Sorry, mijn deel voor deze maand is op. Op de 1e ben ik er weer, of eerder als degene die mij beheert meer toestaat."),
     ("⏸ Paused until the 1st: a monthly budget was reached. You can let it go on in Mimir's Needs you.", "⏸ Gepauzeerd tot de 1e: een maandbudget is bereikt. Bij Needs you in Mimir kun je het laten doorgaan."),
+    ("{name} finished a task I handed over. I've reached this month's budget, so here is its answer as it came:", "{name} heeft een taak afgerond die ik had doorgegeven. Mijn budget voor deze maand is bereikt, dus hier is het antwoord zoals het kwam:"),
+    ("(Claude's figures are at list price: a Claude plan isn't billed per message.)", "(De bedragen van Claude zijn catalogusprijzen: een Claude-abonnement wordt niet per bericht gefactureerd.)"),
     ("Monthly budget", "Maandbudget"),
     ("💰 Your bots together have used {pct}% of this month's budget ({spent} of {budget}).", "💰 Je bots samen hebben {pct}% van het budget van deze maand gebruikt ({spent} van {budget})."),
     (

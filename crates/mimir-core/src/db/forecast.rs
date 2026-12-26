@@ -148,6 +148,8 @@ pub struct MonthPart {
     pub budget: Option<BudgetUse>,
     /// Its account reports prices, so a budget in money can work.
     pub priced: bool,
+    /// Those prices are Claude's list prices, not a bill on a Claude plan.
+    pub list_price: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -171,6 +173,8 @@ pub struct MonthUse {
     pub channels: Vec<MonthPart>,
     /// What cleared history or a deleted bot took with it this month: still counted, in the total and its bot.
     pub kept: Spent,
+    /// A bot uses Claude, whose money figures are list prices, not a bill on a Claude plan (OpenRouter's are real costs).
+    pub list_price: bool,
 }
 
 /// The account a run used, by its provider as the run log names it (`Provider::name`).
@@ -579,6 +583,7 @@ impl Db {
             }
         }
         let priced_bot = |id: i64| bots.iter().any(|b| b.id == id && super::budget::PRICED.contains(&b.provider.as_str()));
+        let claude_bot = |id: i64| bots.iter().any(|b| b.id == id && b.provider == "claude");
         // Every bot is listed (a budget can be set before it spends), biggest first; a deleted one's spending as one.
         let mut bot_parts: Vec<MonthPart> = bots
             .iter()
@@ -591,6 +596,7 @@ impl Db {
                     spent: by_bot.get(&b.id.to_string()).copied().unwrap_or_default(),
                     budget: self.budget_use(&Scope::Bot(b.id), t)?,
                     priced: priced_bot(b.id),
+                    list_price: claude_bot(b.id),
                 })
             })
             .collect::<Result<_>>()?;
@@ -601,7 +607,7 @@ impl Db {
             }
         }
         if gone.tokens > 0 || gone.usd > 0.0 {
-            bot_parts.push(MonthPart { key: "deleted".into(), bot_id: None, routine_id: None, label: "Deleted bots".into(), spent: gone, budget: None, priced: false });
+            bot_parts.push(MonthPart { key: "deleted".into(), bot_id: None, routine_id: None, label: "Deleted bots".into(), spent: gone, budget: None, priced: false, list_price: false });
         }
         bot_parts.sort_by_key(|p| std::cmp::Reverse(p.spent.tokens));
         // Your routines: those that spent this month, and those with a budget.
@@ -620,11 +626,12 @@ impl Db {
                 spent,
                 budget,
                 priced: priced_bot(r.bot_id),
+                list_price: claude_bot(r.bot_id),
             });
         }
         routine_parts.sort_by_key(|p| std::cmp::Reverse(p.spent.tokens));
         let named = |m: std::collections::BTreeMap<String, Spent>| -> Vec<MonthPart> {
-            let mut v: Vec<MonthPart> = m.into_iter().map(|(k, spent)| MonthPart { label: k.clone(), key: k, bot_id: None, routine_id: None, spent, budget: None, priced: spent.usd > 0.0 }).collect();
+            let mut v: Vec<MonthPart> = m.into_iter().map(|(k, spent)| MonthPart { list_price: k == "Claude" && spent.usd > 0.0, label: k.clone(), key: k, bot_id: None, routine_id: None, spent, budget: None, priced: spent.usd > 0.0 }).collect();
             v.sort_by_key(|p| std::cmp::Reverse(p.spent.tokens));
             v
         };
@@ -643,6 +650,7 @@ impl Db {
             bots: bot_parts,
             routines: routine_parts,
             other_chats,
+            list_price: self.budget_list_price(&Scope::All)?,
             accounts: named(by_account),
             channels: named(by_channel),
             kept,

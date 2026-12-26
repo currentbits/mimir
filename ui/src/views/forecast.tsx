@@ -15,10 +15,10 @@ type RoutineUse = CapUse & {
 type Warning = { level: 'info' | 'warn' | 'over'; kind: string; text: string; routine_id: number | null; bot_id: number | null }
 type Unit = BudgetUse['unit']
 type Spent = { tokens: number; usd: number; runs: number; unpriced: number }
-type MonthPart = Spent & { key: string; bot_id: number | null; routine_id: number | null; label: string; budget: BudgetUse | null; priced: boolean }
+type MonthPart = Spent & { key: string; bot_id: number | null; routine_id: number | null; label: string; budget: BudgetUse | null; priced: boolean; list_price: boolean }
 type MonthUse = {
   month: string; start: number; end: number; total: Spent; projected_tokens: number | null; projected_usd: number | null
-  all: BudgetUse | null; priced: boolean; bots: MonthPart[]; routines: MonthPart[]; other_chats: Spent; accounts: MonthPart[]; channels: MonthPart[]; kept: Spent
+  all: BudgetUse | null; priced: boolean; bots: MonthPart[]; routines: MonthPart[]; other_chats: Spent; accounts: MonthPart[]; channels: MonthPart[]; kept: Spent; list_price: boolean
 }
 export type Forecast = {
   now: number; day_start: number; day_end: number
@@ -141,7 +141,7 @@ function Budget({ r, onSaved }: { r: RoutineUse; onSaved: (f: Forecast) => void 
 
 /** A monthly budget: money where the account reports prices (else tokens, in thousands), saved when you leave the
  *  field. Without a price, money isn't offered; one set before stays shown so it can be changed. */
-export function MonthBudget({ scope, b, priced, name, onSaved }: { scope: string; b: BudgetUse | null; priced: boolean; name: string; onSaved: (f: Forecast) => void }) {
+export function MonthBudget({ scope, b, priced, listPrice, name, onSaved }: { scope: string; b: BudgetUse | null; priced: boolean; listPrice: boolean; name: string; onSaved: (f: Forecast) => void }) {
   const [unit, setUnit] = useState<Unit>(b?.unit ?? (priced ? 'usd' : 'tokens'))
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -185,9 +185,15 @@ export function MonthBudget({ scope, b, priced, name, onSaved }: { scope: string
         </button>
       )}
       {err && <p className="fc-budget-err" id={errId} role="alert" data-testid={`month-budget-error-${scope}`}>{err}</p>}
+      {b?.stale
+        ? <p className="fc-budget-note" data-testid={`month-budget-stale-${scope}`}>Its AI account no longer reports prices, so this budget counts nothing and stops nothing. Set it in tokens.</p>
+        : unit === 'usd' && listPrice && <p className="fc-budget-note">At Claude’s list price: a Claude plan isn’t billed per message.</p>}
     </div>
   )
 }
+
+/** A monthly budget's state in words, beside its bar's colour. */
+const budgetWords = (b: BudgetUse) => b.waived ? 'Going on this month without a limit' : b.held || b.pct >= 100 ? 'Reached: what it runs on its own waits until the 1st' : null
 
 type By = 'bots' | 'routines' | 'accounts' | 'channels'
 
@@ -202,6 +208,7 @@ function ThisMonth({ f, onSaved }: { f: Forecast; onSaved: (f: Forecast) => void
   const notes = [
     m.total.usd > 0 && m.total.unpriced > 0 && `${m.total.unpriced} ${m.total.unpriced === 1 ? 'run' : 'runs'} had no price, so the money total leaves ${m.total.unpriced === 1 ? 'it' : 'them'} out`,
     m.kept.tokens > 0 && `${tok(m.kept.tokens)} tokens from cleared history are still counted`,
+    m.list_price && m.total.usd > 0 && 'Claude’s dollar figures are at list price: a Claude plan isn’t billed per message (OpenRouter’s are what you pay)',
   ].filter(Boolean)
   return (
     <section className="fc-month" data-testid="forecast-this-month" aria-label="This month">
@@ -212,6 +219,7 @@ function ThisMonth({ f, onSaved }: { f: Forecast; onSaved: (f: Forecast) => void
         <div className="fc-stat"><span className="fc-stat-v">{m.all ? amountOf(m.all.unit, m.all.amount) : '—'}</span><span className="fc-stat-l">{m.all ? 'all-bots budget' : 'no all-bots budget'}</span></div>
       </div>
       {m.all && <BudgetBar b={m.all} label="All bots this month" testid="month-all-bar" />}
+      {m.all && budgetWords(m.all) && <p className="fc-part-note" data-testid="month-state-all">All bots together: {budgetWords(m.all)?.toLowerCase()}</p>}
       <p className="fc-split">{m.total.usd > 0 && <>{tok(m.total.tokens)} tokens{notes.length > 0 && ' · '}</>}{notes.join(' · ')}{!m.priced && 'None of your AI accounts report prices, so budgets are in tokens.'}</p>
       <Segmented<By> size="sm" label="Spent this month by" value={by} onChange={setBy}
         options={[{ id: 'bots', label: 'Bots' }, { id: 'routines', label: 'Routines' }, { id: 'accounts', label: 'Accounts' }, { id: 'channels', label: 'Apps' }]} />
@@ -223,9 +231,10 @@ function ThisMonth({ f, onSaved }: { f: Forecast; onSaved: (f: Forecast) => void
                 <div className="fc-part-head"><span className="fc-part-name">{p.label || 'Untitled routine'}</span><span className="fc-part-nums">{spentText(p)}</span></div>
                 {p.budget ? <BudgetBar b={p.budget} label={p.label} />
                   : <span className="fc-part-share" aria-hidden="true"><span style={{ width: `${(p.tokens / top) * 100}%` }} /></span>}
+                {p.budget && budgetWords(p.budget) && <span className="fc-part-note" data-testid={`month-state-${p.key}`}>{budgetWords(p.budget)}</span>}
                 {p.budget && p.budget.unpriced > 0 && <span className="fc-part-note">{p.budget.unpriced} {p.budget.unpriced === 1 ? 'run' : 'runs'} without a price not counted</span>}
               </div>
-              {(by === 'bots' || by === 'routines') && p.key !== 'deleted' && <MonthBudget scope={p.key} b={p.budget} priced={p.priced} name={p.label} onSaved={onSaved} />}
+              {(by === 'bots' || by === 'routines') && p.key !== 'deleted' && <MonthBudget scope={p.key} b={p.budget} priced={p.priced} listPrice={p.list_price} name={p.label} onSaved={onSaved} />}
             </li>
           ))}</ul>}
       {by === 'routines' && m.other_chats.tokens > 0 && <p className="fc-empty">Routines in guest or incognito chats: {spentText(m.other_chats)}</p>}

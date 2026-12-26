@@ -1088,15 +1088,27 @@ const today = new Date(), monthKey = `${today.getFullYear()}-${String(today.getM
 const big = Math.max(1, Math.ceil(spentNow / 0.8))
 await api('forecast', { budget: { scope: 'bot:1', unit: 'tokens', amount: big } })
 sql(`UPDATE settings SET value='{"month":"${monthKey}","amount":${big},"level":75,"open":true}' WHERE key='budget_alert:bot:1';
-  INSERT OR REPLACE INTO settings(key, value) VALUES ('hold:budget:all', '{"until":${monthEnd},"why":"all your bots together reached the monthly budget","waive":"budget_waived:all"}')`)
+  INSERT OR REPLACE INTO settings(key, value) VALUES ('hold:budget:all', '{"until":${monthEnd},"why":"all your bots together reached the monthly budget","waive":"budget_waived:all"}');
+  INSERT OR REPLACE INTO settings(key, value) VALUES ('budget_waived:bot:1', '${monthKey}-${String(today.getDate()).padStart(2, '0')}')`)
 await p.locator('.inbox-item').click()
 const alert = byTest('budget-alert-bot:1'), held = byTest('budget-hold-all')
 check('Needs you says a budget passed 75%', await until(() => alert.isVisible()) && (await alert.innerText()).includes('% of its monthly budget'))
+check('at 75% a budget is news, not a problem: not under Stopped working', await p.locator('#inbox-tier-later [data-testid="budget-alert-bot:1"]').isVisible()
+  && await p.locator('#inbox-tier-problems [data-testid="budget-alert-bot:1"]').count() === 0 && await p.locator('#inbox-tier-problems [data-testid="budget-hold-all"]').isVisible())
 await alert.getByRole('button', { name: /^Dismiss/ }).click()
 check('a dismissed budget alert goes', await until(async () => !(await alert.count())))
 check('a reached budget asks: go on, or wait for the 1st', await held.isVisible() && await held.getByRole('button', { name: 'Go on this month' }).isVisible())
 await held.getByRole('button', { name: 'Wait until the 1st' }).click()
 check('Wait until the 1st keeps the hold, out of Needs you', await until(async () => !(await held.count())) && sql("SELECT count(*) FROM settings WHERE key='hold:budget:all'") === '1')
+// This month says a budget's state in words, not only by colour; the plan's words still find the plan and Limits.
+await p.getByRole('button', { name: 'Settings', exact: true }).click()
+await settingsSearch.fill('Usage forecast')
+check('a budget let go on says so in words', await until(async () => (await byTest('month-state-bot:1').innerText().catch(() => '')).includes('Going on this month')))
+const groupShown = name => p.locator('section.group-wrap', { has: p.locator('.group-head', { hasText: name }) }).first().isVisible()
+for (const q of ['quota', 'five hour', 'weekly', 'limit']) {
+  await settingsSearch.fill(q)
+  check(`searching settings for “${q}” finds AI keys (the plan's windows) and Limits`, await until(async () => await groupShown('AI keys') && await groupShown('Limits')))
+}
 await api('forecast', { budget: { scope: 'bot:1', amount: null } })
 sql("DELETE FROM settings WHERE key IN ('hold:budget:all', 'budget_wait:all'); DELETE FROM digest_items WHERE routine_id IS NULL")
 check('budgets leave nothing behind', sql("SELECT count(*) FROM settings WHERE key LIKE '%budget%'") === '0')
@@ -1321,6 +1333,8 @@ check('both cancellations are recorded', await until(async () => sql(`SELECT cou
   check('⌘K: "run …" runs it as Run now does', await until(async () => Number(sql(`SELECT count(*) FROM runs WHERE routine_id=${zRoutine.id}`)) > runsBefore, 15000))
   await p.waitForTimeout(1500)
   if (await p.locator('.ask-box').count()) await p.locator('.ask-box').getByRole('button').first().click()
+  await open('quota')
+  check('⌘K: the plan’s words find AI keys and Limits', await until(async () => { const t = await p.locator('.palette [role=group][aria-label="Settings"]').innerText().catch(() => ''); return t.includes('AI keys') && t.includes('Limits') }, 3000))
   await open('zqxv nothing')
   check('⌘K: says when nothing is found', await until(() => p.getByText('Nothing found for “zqxv nothing”.').isVisible(), 4000))
   await box.press('Escape')

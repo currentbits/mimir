@@ -18,7 +18,7 @@ export type Rule = { tool: string; description: string; action: 'always' | 'allo
 
 /** Words a setting goes by besides its own text, so a search finds it ("token" → AI keys, "2fa"…). */
 export const SETTING_WORDS: Record<string, string> = {
-  'AI keys': 'api key token openai openrouter xai grok anthropic model provider chatgpt sign in plan',
+  'AI keys': 'api key token openai openrouter xai grok anthropic model provider chatgpt sign in plan subscription quota five hour weekly usage limit window share left',
   'Email': 'mail imap smtp gmail icloud fastmail inbox app password send draft',
   'Calendar': 'caldav icloud fastmail nextcloud events schedule google outlook microsoft',
   'Read your calendar': 'google outlook microsoft 365 events schedule sign in add events',
@@ -26,7 +26,7 @@ export const SETTING_WORDS: Record<string, string> = {
   'Web search': 'brave searxng google internet search engine x twitter tweets posts bearer token',
   'Scanned PDFs': 'ocr scan local model ollama dots.ocr vision photos pages private',
   'Daily digest': 'quiet hours notifications summary weekly review do not disturb',
-  'Limits': 'cap budget monthly month dollars money tokens cost usage limit cheaper model haiku',
+  'Limits': 'cap budget monthly month dollars money tokens cost usage limit plan subscription quota five hour weekly cheaper model haiku',
   'Usage forecast': 'budget monthly forecast projection history trend tokens per routine bot account channel cap estimate month spend spent this month warning',
   'Replies': 'fresh start quiet spell stop reply nothing happens stall time limit',
   'Permissions': 'allow ask deny approve rules tools safety always',
@@ -531,7 +531,7 @@ function LimitsSettings() {
   return (
     <>
     <Group title="Limits" note={msg ?? 'What runs on its own (routines, hand-offs between bots, goals’ follow-ups, the memory tidy-up) may use in a day and in a month. When one is reached it waits, until midnight for a daily cap and until the 1st for a monthly budget, or until you let it go on in Needs you, which also tells you at 50, 75 and 90% of a monthly budget. Your own messages are always answered; people you share a bot with wait. Monthly budgets for each bot and routine are under This month below.'}>
-      {field('day', 'All bots together', 'Everything, every bot.', m && <MonthBudget scope="all" b={m.all} priced={m.priced} name="all bots together" onSaved={fc.onSaved} />)}
+      {field('day', 'All bots together', 'Everything, every bot.', m && <MonthBudget scope="all" b={m.all} priced={m.priced} listPrice={m.list_price} name="all bots together" onSaved={fc.onSaved} />)}
       {field('bot', 'Each bot', 'Replies included; only what it runs on its own waits.')}
       {field('routine', 'Each routine', 'One routine’s runs.')}
       {field('person', 'Each person', 'Replies to one guest or family member, in their own chat and a family group together. Over it they get a short note, and Needs you asks whether to allow more today.')}

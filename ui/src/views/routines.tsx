@@ -582,7 +582,7 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
                     {r.only_when && <div className="hint selectable">Only when {r.only_when}</div>}
                     {(r.cron === 'webhook' || r.cron.startsWith('github:')) && <WebhookAddress chatId={chatId} id={r.id} />}
                     <RoutineHealth s={stats.data?.find(x => x.id === r.id)} onReset={() => invoke('reset_watch_noise', { chatId, id: r.id }).then(stats.reload, e => setErr(String(e)))} />
-                    {costText(costs.data?.[r.id]) && <div className="hint" data-testid={`routine-cost-${r.id}`}>{costText(costs.data?.[r.id])}</div>}
+                    {costText(costs.data?.[r.id], false) && <div className="hint" data-testid={`routine-cost-${r.id}`}>{costText(costs.data?.[r.id], false)}</div>}
                     {rehearsal?.id === r.id && (rehearsal.r ? <RehearsalResult r={rehearsal.r} onClose={() => setRehearsal(null)} /> : <p className="hint">Rehearsing… it runs for real on what a real run would get (its meeting, the latest matching email, the watched page), but anything it would send or change is only described.</p>)}
                   </div>
                   <div className="routine-actions">

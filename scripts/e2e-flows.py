@@ -427,13 +427,17 @@ check("budget: this month counts the bot's runs against its budget", part["token
 token = api("chat_token_add", {"botId": search_id, "name": "Budget check"})
 def chat_api(text):
     r = urllib.request.Request(API.replace("/api/", "/v1/chat/completions"), json.dumps({"messages": [{"role": "user", "content": text}]}).encode(), {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    return json.loads(urllib.request.urlopen(r, timeout=120).read())["choices"][0]["message"]["content"]
-said = chat_api("hello from the speaker")
+    try:
+        return 200, json.loads(urllib.request.urlopen(r, timeout=120).read())["choices"][0]["message"]["content"]
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())["error"]["message"]
+status, said = chat_api("hello from the speaker")
 held = [h for h in api("inbox")["holds"] if h["key"] == f"hold:budget:bot:{search_id}"]
-check("budget: a chat API token waits at the bot's monthly budget", "this month's share" in said, said)
+check("budget: a chat API token waits at the bot's monthly budget, with a 429 a program can tell", status == 429 and "this month's share" in said, (status, said))
 check("budget: Needs you asks, with where the budget stands", held and held[0]["budget"]["amount"] == 10, held)
 api("hold_clear", {"key": f"hold:budget:bot:{search_id}"})
-check("budget: Go on this month lets it answer again", "this month's share" not in chat_api("hello again"))
+status, said = chat_api("hello again")
+check("budget: Go on this month lets it answer again", status == 200 and "this month's share" not in said, (status, said))
 check("budget: and lifted only that hold", not [h for h in api("inbox")["holds"] if h["key"].startswith("hold:budget:")])
 api("forecast", {"budget": {"scope": f"bot:{search_id}", "amount": None}})
 api("chat_token_delete", {"id": next(t["id"] for t in api("chat_tokens") if t["name"] == "Budget check")})

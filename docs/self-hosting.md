@@ -192,7 +192,8 @@ away. Mimir keeps the conversation itself: only the last user message of each re
 history is ignored. `"stream": true` gets the whole
 reply as one chunk once it's done. Anything the bot needs approved waits in Needs you as usual, so set up such a bot
 with the tools it needs allowed. The token is shown once and only its hash is kept; delete it there to cut the app off,
-and deleting a bot deletes its tokens.
+and deleting a bot deletes its tokens. When the bot is at a monthly budget (see [Routines](routines.md#monthly-budgets)),
+a request gets `429` with the reason as the error message, until the 1st or until you let it go on.
 
 ## Moving from the desktop app
 

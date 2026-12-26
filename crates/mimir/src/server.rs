@@ -108,6 +108,11 @@ async fn chat_completions(State(app): State<App>, Extension(ChatBot(bot, chat)):
     if text.trim().is_empty() {
         return oai_error(StatusCode::BAD_REQUEST, "no user message to answer");
     }
+    // Whoever holds the token isn't necessarily the person: at the bot's monthly budget they wait, like a guest, told
+    // the way the API tells other limits (429), so a program can tell.
+    if let Ok(true) = app.host.db.budget_reached(bot, mimir_core::db::now()) {
+        return oai_error(StatusCode::TOO_MANY_REQUESTS, mimir_core::say::tr("I've used this month's share, sorry. I'm back on the 1st, or sooner if the person who runs me allows more."));
+    }
     let reply = match app.host.call("send_local", &json!({"bot_id": bot, "chat_id": chat, "text": text})).await {
         Ok(Value::String(s)) => s,
         Ok(v) => v.to_string(),
@@ -391,6 +396,28 @@ mod tests {
         assert_eq!(r.json::<Value>().await.unwrap(), json!({"done": "allowed"}));
         assert_eq!(db.approval_status(id).unwrap(), "approved");
         assert_eq!(send("application/json", Some("same-origin"), body(sig)).await.json::<Value>().await.unwrap(), json!({"done": "answered"}));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn at_its_monthly_budget_the_chat_api_answers_429_with_the_reason() {
+        let home = std::env::temp_dir().join(format!("mimir-api-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let db = Db::open(&home.join("mimir.db")).unwrap();
+        let host = Arc::new(Host::new(db.clone(), home.clone(), Arc::new(DbSecrets(db.clone())), tokio::runtime::Handle::current(), "server"));
+        let token = host.call("chat_token_add", &json!({"bot_id": 1, "name": "Speaker"})).await.unwrap().as_str().unwrap().to_string();
+        let run = db.run_start(1, 0, "message", None, "test").unwrap();
+        db.run_finish(run, Ok(&mimir_core::db::Usage { tokens_in: 50, ..Default::default() })).unwrap();
+        db.budget_set(&mimir_core::db::Scope::Bot(1), Some(mimir_core::db::Budget { unit: mimir_core::db::Unit::Tokens, amount: 10.0 })).unwrap();
+        let push = Arc::new(crate::web_push::Push::new(db.clone(), "admin-token-for-this-test-only"));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/chat/completions", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, routes(App { host, token: Arc::new("admin-token-for-this-test-only".into()), push })).await });
+        let r = reqwest::Client::new().post(&url).bearer_auth(&token).json(&json!({"messages": [{"role": "user", "content": "hi"}]})).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(r.json::<Value>().await.unwrap()["error"]["message"].as_str().unwrap().contains("this month's share"));
+        assert!(db.hold("hold:budget:bot:1").unwrap().is_some(), "and Needs you asks");
         let _ = std::fs::remove_dir_all(&home);
     }
 
