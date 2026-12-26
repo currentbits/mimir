@@ -21,6 +21,24 @@ const UNREAD_SHOWN: usize = 3;
 /// How far back its results are looked at: by time, not count, so one that runs every hour is asked about too.
 const LOOK_DAYS: i64 = UNREAD_DAYS + 15;
 
+/// Needs you's last answer, per open database: (database, `unread_print`, when, the routines).
+type Cached = (std::sync::Weak<Mutex<Connection>>, String, i64, Vec<Unread>);
+static CACHE: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
+/// Worked out again at least this often (seconds): a result turns 30 days old without anything changing.
+const CACHE_FOR: i64 = 600;
+
+// Tests change runs behind its back: there it's on only where a test asks for it.
+#[cfg(test)]
+thread_local! { static CACHE_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+#[cfg(test)]
+fn cache_on() -> bool {
+    CACHE_ON.with(|c| c.get())
+}
+#[cfg(not(test))]
+fn cache_on() -> bool {
+    true
+}
+
 /// A routine whose results nobody opens: Needs you asks Keep, Pause or Move to digest.
 #[derive(Debug, Clone, Serialize)]
 pub struct Unread {
@@ -133,8 +151,37 @@ impl Db {
     /// Routines whose results nobody has opened in UNREAD_DAYS, with at least UNREAD_MIN of them sent while the person
     /// was around (they showed a sign somewhere within a day after), most unread first. Only repeating routines that
     /// message the person right away, in their own chats; none while they're away, and none within KEEP_DAYS of Keep.
+    /// Needs you asks for it on every poll (every 2 s): it's worked out again only when something it rests on changed
+    /// (a run or a read, a routine, Keep, an edit, a failure count, away) or CACHE_FOR has passed. A button still checks
+    /// afresh (`unread_answer`).
     pub fn routines_unread(&self, now: i64) -> Result<Vec<Unread>> {
-        Ok(self.unread_all(now)?.into_iter().take(UNREAD_SHOWN).collect())
+        let print = self.unread_print()?;
+        let me = Arc::downgrade(&self.0);
+        if cache_on() {
+            let mut cache = CACHE.lock().unwrap();
+            cache.retain(|(w, ..)| w.strong_count() > 0);
+            if let Some((.., v)) = cache.iter().find(|(w, p, at, _)| w.ptr_eq(&me) && *p == print && (now - at).abs() < CACHE_FOR) {
+                return Ok(v.clone());
+            }
+        }
+        let v: Vec<Unread> = self.unread_all(now)?.into_iter().take(UNREAD_SHOWN).collect();
+        let mut cache = CACHE.lock().unwrap();
+        cache.retain(|(w, ..)| w.strong_count() > 0 && !w.ptr_eq(&me));
+        cache.push((me, print, now, v.clone()));
+        Ok(v)
+    }
+
+    /// What `unread_all` rests on, in a few cheap lookups (indexes, the routines, a few settings).
+    fn unread_print(&self) -> Result<String> {
+        let c = self.c();
+        let (run, read): (i64, i64) = c.query_row("SELECT (SELECT coalesce(max(id), 0) FROM runs), (SELECT coalesce(max(read_at), 0) FROM runs WHERE read_at > 0)", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let routines: String = c.query_row("SELECT coalesce(group_concat(id || '/' || chat_id || '/' || paused || '/' || delivery || '/' || cron || '/' || length(prompt), ','), '') FROM routines", [], |r| r.get(0))?;
+        let settings: String = c.query_row(
+            "SELECT coalesce(group_concat(key || '=' || value, ','), '') FROM settings WHERE key GLOB 'unread_*' OR key GLOB 'routine-fails:*' OR key IN ('away_since', ?1)",
+            [SEEN_KEY],
+            |r| r.get(0),
+        )?;
+        Ok(format!("{run}|{read}|{routines}|{settings}"))
     }
 
     fn unread_all(&self, now: i64) -> Result<Vec<Unread>> {
@@ -142,19 +189,20 @@ impl Db {
             return Ok(vec![]);
         }
         let routines = self.routines_where(&format!("paused = 0 AND once = 0 AND followup = 0 AND goal_id IS NULL AND delivery = 'now' AND {OWN}"), [])?;
+        // Any of their results opened lately (an old one in Activity, too): one look, in the index of reads.
+        let read_lately: std::collections::HashSet<i64> = {
+            let c = self.c();
+            let mut st = c.prepare("SELECT DISTINCT routine_id FROM runs WHERE read_at > ?1 AND routine_id IS NOT NULL")?;
+            st.query_map([now - UNREAD_DAYS * 86_400], |x| x.get(0))?.collect::<Result<_, _>>()?
+        };
         let mut streaks = vec![];
         // One that's failing lately says so first (Needs you, its suggestions): whether it's read can wait.
-        for r in routines.into_iter().filter(|r| r.fails == 0) {
+        for r in routines.into_iter().filter(|r| r.fails == 0 && !read_lately.contains(&r.id)) {
             if self.unread_kept(r.id, now)? {
                 continue;
             }
             let from = (now - LOOK_DAYS * 86_400).max(self.unread_since(r.id)?);
             let c = self.c();
-            // Any of its results opened lately (an old one in Activity, too).
-            let read_lately: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE routine_id=?1 AND read_at > ?2)", params![r.id, now - UNREAD_DAYS * 86_400], |x| x.get(0))?;
-            if read_lately {
-                continue;
-            }
             // Newest first, up to the newest one read.
             let mut st = c.prepare(&format!("SELECT coalesce(ended_at, started_at), read_at, delivered = 'in the app' FROM runs WHERE routine_id=?1 AND chat_id=?2 AND trigger='routine' AND started_at >= ?3 AND {} ORDER BY started_at DESC, id DESC", reached()))?;
             let rows: Vec<(i64, i64, bool)> = st.query_map(params![r.id, r.chat_id, from], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)))?.collect::<Result<_, _>>()?;
@@ -529,6 +577,38 @@ mod tests {
         db.c().execute("INSERT INTO chats(chat_id, title, channel, owner) VALUES (12, 'me', 'discord', 'u1')", []).unwrap();
         assert!(db.chat_paired_by("discord", "u1").unwrap());
         assert!(!db.chat_paired_by("discord", "u2").unwrap() && !db.chat_paired_by("telegram", "u1").unwrap() && !db.chat_paired_by("discord", "").unwrap());
+    }
+
+    #[test]
+    fn needs_you_polling_works_it_out_again_only_when_something_changed() {
+        let db = open("cache");
+        CACHE_ON.with(|c| c.set(true));
+        let r = ignored(&db, 35);
+        let t = now();
+        assert_eq!(db.routines_unread(t).unwrap().len(), 1);
+        // Nothing it rests on changed: the same answer, not worked out again.
+        db.c().execute("UPDATE runs SET read_at = NULL WHERE routine_id=?1", [r]).unwrap();
+        assert_eq!(db.routines_unread(t).unwrap().len(), 1, "kept");
+        assert!(db.routines_unread(t + CACHE_FOR).unwrap().is_empty(), "worked out again after a while");
+        db.c().execute("UPDATE runs SET read_at = 0 WHERE routine_id=?1", [r]).unwrap();
+        assert!(db.routines_unread(t + CACHE_FOR).unwrap().is_empty(), "kept again");
+        // A read, a Keep, an edit, a failure count or away: at once.
+        let last = db.c().query_row("SELECT max(id) FROM runs WHERE routine_id=?1", [r], |x| x.get::<_, i64>(0)).unwrap();
+        db.run_read(0, last, t).unwrap();
+        assert!(db.routines_unread(t).unwrap().is_empty(), "read");
+        db.c().execute("UPDATE runs SET read_at = 0 WHERE id=?1", [last]).unwrap();
+        assert_eq!(db.routines_unread(t).unwrap().len(), 1);
+        db.set_setting(&format!("routine-fails:{r}"), "2").unwrap();
+        assert!(db.routines_unread(t).unwrap().is_empty(), "failing");
+        db.c().execute("DELETE FROM settings WHERE key=?1", [format!("routine-fails:{r}")]).unwrap();
+        let x = db.routine(r).unwrap().unwrap();
+        db.routine_update(0, r, &x.cron, &x.prompt, x.quiet, true, None).unwrap();
+        assert!(db.routines_unread(t).unwrap().is_empty(), "paused");
+        db.routine_update(0, r, &x.cron, &x.prompt, x.quiet, false, None).unwrap();
+        assert_eq!(db.routines_unread(t).unwrap().len(), 1);
+        db.set_setting("away_since", &t.to_string()).unwrap();
+        assert!(db.routines_unread(t).unwrap().is_empty(), "away");
+        CACHE_ON.with(|c| c.set(false));
     }
 
     #[test]
