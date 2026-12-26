@@ -68,6 +68,9 @@ impl Chart {
         if labels.is_empty() || labels.len() > MAX_ROWS {
             bail!("give 1 to {MAX_ROWS} labels (sum up or pick a longer step for more)");
         }
+        if let Some(last) = labels.last().filter(|l| labels.len() > 1 && is_total(l)) {
+            bail!("leave out the \"{last}\" row: it would tower over the rest. Say it in words");
+        }
         let given = args["series"].as_array().context("give one to four series")?;
         if given.is_empty() || given.len() > MAX_SERIES {
             bail!("give 1 to {MAX_SERIES} series (make a second chart for more)");
@@ -149,7 +152,7 @@ impl Chart {
     /// One line for apps and people that can't see the picture: the title and the main numbers.
     pub fn summary(&self) -> String {
         use crate::say::trf;
-        let v = |n: f64| value(n, &self.unit);
+        let v = |n: f64| self.value(n);
         let unit = if self.unit.is_empty() { String::new() } else { format!(" ({})", self.unit) };
         let parts: Vec<String> = self
             .series
@@ -184,6 +187,66 @@ impl Chart {
             .collect();
         format!("📊 {}{unit}: {}", self.title, parts.join("; "))
     }
+
+    /// Every number, for a bot's own history: what it drew, in words it wouldn't copy as a chart by hand.
+    fn numbers(&self) -> String {
+        let unit = if self.unit.is_empty() { String::new() } else { format!(" ({})", self.unit) };
+        let series: Vec<String> = self
+            .series
+            .iter()
+            .map(|s| {
+                let pts: Vec<String> = s.values.iter().zip(&self.labels).filter_map(|(v, l)| v.map(|v| format!("{l} {}", raw(v)))).collect();
+                format!("{}: {}", s.name, pts.join(", "))
+            })
+            .collect();
+        format!("📊 {}{unit}, drawn with the chart tool. {}.", self.title, series.join(". "))
+    }
+
+    /// A value as the chart writes it: with as many decimals as it takes to tell its numbers apart.
+    fn value(&self, n: f64) -> String {
+        value_at(n, &self.unit, places(self.series.iter().flat_map(|s| s.values.iter().flatten().copied())))
+    }
+}
+
+/// A last row that adds up or averages the others: as a bar it would dwarf them. The same words as TOTAL in ui/src/chart.core.ts.
+fn is_total(label: &str) -> bool {
+    let l = label.trim().trim_end_matches(':').to_lowercase();
+    let l = l.strip_prefix("grand ").unwrap_or(&l);
+    let l = l.strip_prefix("sub").unwrap_or(l);
+    ["total", "totals", "totaal", "sum", "som", "average", "avg", "mean", "gemiddeld", "gemiddelde"].contains(&l) || l.starts_with("total ") || l.starts_with("totaal ")
+}
+
+/// The fewest decimals (up to 6) that keep a chart's different numbers different: 100.001 and 100.003 aren't both 100.
+fn places(vals: impl Iterator<Item = f64>) -> usize {
+    let mut v: Vec<f64> = vals.collect();
+    v.sort_by(f64::total_cmp);
+    v.dedup();
+    (0..=6).find(|d| v.windows(2).all(|w| (w[0] * 10f64.powi(*d)).round() != (w[1] * 10f64.powi(*d)).round())).unwrap_or(6) as usize
+}
+
+/// Where each label sits in time, for a line whose labels are all dates written alike (2026, 2026-03 or 2026-03-01)
+/// and in order: a month's gap then looks like one. None otherwise (evenly spaced). As `timeline` in ui/src/chart.core.ts.
+fn timeline(labels: &[String]) -> Option<Vec<f64>> {
+    let day = |l: &str| -> Option<(usize, f64)> {
+        let parts: Vec<&str> = l.split('-').collect();
+        if parts.len() > 3 || parts[0].len() != 4 || parts[1..].iter().any(|p| p.len() != 2) || !l.chars().all(|c| c.is_ascii_digit() || c == '-') {
+            return None;
+        }
+        let num = |i: usize| parts.get(i).map_or(Some(1), |p| p.parse::<i64>().ok());
+        let (y, m, d) = (num(0)?, num(1)?, num(2)?);
+        ((1..=12).contains(&m) && (1..=31).contains(&d)).then_some((parts.len(), days(y, m, d) as f64))
+    };
+    let t: Vec<(usize, f64)> = labels.iter().map(|l| day(l.trim())).collect::<Option<_>>()?;
+    (t.len() > 1 && t.iter().all(|x| x.0 == t[0].0) && t.windows(2).all(|w| w[1].1 > w[0].1)).then(|| t.iter().map(|x| x.1).collect())
+}
+
+/// Days since 1970-01-01 of a date (Howard Hinnant's days_from_civil).
+fn days(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
 }
 
 fn extreme(pts: &[(usize, f64)], high: bool) -> (usize, f64) {
@@ -234,27 +297,36 @@ fn grouped(n: f64, decimals: usize) -> String {
 }
 
 /// A value as a person reads it: €1,234.50, 0.0042 kg, 12%. Two decimals at most from 1 up, three significant digits below.
-pub fn value(n: f64, unit: &str) -> String {
+#[cfg(test)]
+fn value(n: f64, unit: &str) -> String {
+    value_at(n, unit, 0)
+}
+
+/// `value`, with at least `places` decimals (when its chart needs them to tell its numbers apart).
+fn value_at(n: f64, unit: &str, places: usize) -> String {
     let a = n.abs();
     let money = unit_first(unit) || (unit.len() == 3 && unit.chars().all(|c| c.is_ascii_uppercase()));
     let decimals = if n.fract() == 0.0 || (a >= 1000.0 && !money) { 0 } else if a >= 1.0 { 2 } else { (2 - a.log10().floor() as i32).clamp(0, 12) as usize };
+    let decimals = decimals.max(places);
     let s = grouped(n, decimals);
     // Money keeps its cents: $15.50, not $15.5.
     let s = if s.contains('.') && !(money && a >= 1.0) { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
     with_unit(s, unit)
 }
 
-/// An axis tick: whole numbers in full under 10,000, then 10K, 2.5M, 1B; as many decimals as the step needs.
+/// An axis tick: whole numbers in full under 10,000, then 10K, 2.5M, 1B; as many decimals as the step needs. Numbers
+/// close together far from zero (an odometer) stay in full: 1,000,002.5 km, not 1.0000025M km.
 fn tick(n: f64, step: f64, top: f64, unit: &str) -> String {
+    // The fewest decimals that write the step exactly: every tick is a multiple of it.
+    let decimals = |s: f64| (0..12).find(|d| ((s * 10f64.powi(*d)).round() - s * 10f64.powi(*d)).abs() < 1e-6).unwrap_or(12) as usize;
     let (div, suffix) = match top.abs() {
         a if a >= 1e9 => (1e9, "B"),
         a if a >= 1e6 => (1e6, "M"),
         a if a >= 1e4 => (1e3, "K"),
         _ => (1.0, ""),
     };
-    // The fewest decimals that write the step exactly: every tick is a multiple of it.
-    let s = step / div;
-    let decimals = (0..12).find(|d| ((s * 10f64.powi(*d)).round() - s * 10f64.powi(*d)).abs() < 1e-6).unwrap_or(12) as usize;
+    let (div, suffix) = if decimals(step / div) > 2 { (1.0, "") } else { (div, suffix) };
+    let decimals = decimals(step / div);
     if n == 0.0 {
         return with_unit("0".into(), unit);
     }
@@ -276,49 +348,78 @@ fn ticks(lo: f64, hi: f64, count: usize) -> (Vec<f64>, f64) {
     ((a..=b).map(|i| i as f64 * step).collect(), step)
 }
 
-/// Each chart block in a message, for a chat app: the line of text that takes its place, and its picture (None if it
-/// couldn't be drawn, which leaves its numbers as a table instead, under its title).
-pub fn for_chat(text: &str) -> (String, Vec<Vec<u8>>) {
+/// A text with each chart block in it replaced by what `f` makes of it (from the chart and the block's lines), and any
+/// other chart line's mark by 📊.
+fn rewrite(text: &str, mut f: impl FnMut(&Chart, &[&str]) -> Vec<String>) -> String {
+    if !text.contains(MARK) {
+        return text.to_string();
+    }
     let lines: Vec<&str> = text.lines().collect();
-    let (mut out, mut pics) = (vec![], vec![]);
+    let mut out = vec![];
     let mut i = 0;
     while i < lines.len() {
         match lines[i].trim_start().starts_with(MARK).then(|| Chart::parse(&lines[i..])).flatten() {
             Some((c, used)) => {
-                match png(&c) {
-                    Ok(p) => {
-                        out.push(c.summary());
-                        pics.push(p);
-                    }
-                    Err(e) => {
-                        eprintln!("chart: couldn't draw it ({e:#}); its numbers go as text");
-                        out.push(format!("📊 {}", c.title));
-                        out.extend(lines[i + 1..i + used].iter().map(|l| l.to_string()));
-                    }
-                }
+                out.extend(f(&c, &lines[i..i + used]));
                 i += used;
             }
             None => {
-                out.push(lines[i].to_string());
+                out.push(plain(lines[i]));
                 i += 1;
             }
         }
     }
-    (if pics.is_empty() && out.len() == lines.len() { text.to_string() } else { out.join("\n") }, pics)
+    out.join("\n")
 }
 
-/// A reply's text with each chart line as "📊 Title", for places that show it as plain text (webhooks, search).
+/// Each chart block in a message, for a chat app: the line of text that takes its place, and its picture (with `draw`
+/// off, for an app that takes no pictures, only the line). A picture that can't be drawn leaves its numbers as a table.
+pub fn for_chat(text: &str, draw: bool) -> (String, Vec<Vec<u8>>) {
+    let mut pics = vec![];
+    let text = rewrite(text, |c, lines| match draw.then(|| png(c)) {
+        None => vec![c.summary()],
+        Some(Ok(p)) => {
+            pics.push(p);
+            vec![c.summary()]
+        }
+        Some(Err(e)) => {
+            eprintln!("chart: couldn't draw it ({e:#}); its numbers go as text");
+            std::iter::once(format!("📊 {}", c.title)).chain(lines[1..].iter().map(|l| l.to_string())).collect()
+        }
+    });
+    (text, pics)
+}
+
+/// A text with each chart as its one line (title and main numbers): for anything shown short or cut to a length (a
+/// phone's notification, a webhook, the digest, the run log), so a cut never lands inside a chart's numbers.
+pub fn words(text: &str) -> String {
+    rewrite(text, |c, _| vec![c.summary()])
+}
+
+/// A text with each chart as all its numbers in words: for what a bot is given of its own (or another bot's) replies.
+pub fn for_bot(text: &str) -> String {
+    rewrite(text, |c, _| vec![c.numbers()])
+}
+
+/// A text with each chart line's mark as 📊, its numbers left as a table: for a reply kept or copied as Markdown.
 pub fn plain(text: &str) -> String {
-    if !text.contains(MARK) {
-        return text.to_string();
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(i) = rest.find(MARK) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + MARK.len()..];
+        match after.find("]]").filter(|j| !after[..*j].contains('\n')) {
+            Some(j) => {
+                out.push('📊');
+                rest = &after[j + 2..];
+            }
+            None => {
+                out.push_str(MARK);
+                rest = after;
+            }
+        }
     }
-    text.lines()
-        .map(|l| match l.trim_start().strip_prefix(MARK).and_then(|r| r.split_once("]]")) {
-            Some((_, title)) => format!("📊 {}", title.trim()),
-            None => l.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    out.push_str(rest);
+    out
 }
 
 /// The chart blocks this run's `chart` calls made, kept until the reply is saved (a CLI's tool server runs elsewhere).
@@ -326,21 +427,41 @@ pub fn key(run: i64) -> String {
     format!("charts:{run}")
 }
 
-/// Keep one for this run's reply.
-pub fn keep(db: &crate::db::Db, run: i64, chart: &Chart) -> Result<usize> {
-    let mut all: Vec<String> = db.setting(&key(run))?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-    if all.len() >= 3 {
-        bail!("at most 3 charts with one reply");
-    }
-    all.push(chart.to_block());
-    db.set_setting(&key(run), &serde_json::to_string(&all)?)?;
-    Ok(all.len())
+/// What's kept for a run: whose run it was (chat, bot, when it started: run ids can be given out again) and its blocks.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Kept {
+    run: (i64, i64, i64),
+    blocks: Vec<String>,
 }
 
-/// The blocks to put in this run's reply, each after a blank line.
+fn whose(c: &rusqlite::Connection, run: i64) -> Result<Option<(i64, i64, i64)>> {
+    use rusqlite::OptionalExtension;
+    Ok(c.query_row("SELECT chat_id, bot_id, started_at FROM runs WHERE id=?1 AND status='running'", [run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?)
+}
+
+/// Keep one for this run's reply, in one go: two charts drawn at once (a CLI's tool server) both stay.
+pub fn keep(db: &crate::db::Db, run: i64, chart: &Chart) -> Result<usize> {
+    use rusqlite::OptionalExtension;
+    let mut c = db.c();
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let who = whose(&tx, run)?.context("a chart goes with a reply; there's none to put it in")?;
+    let was: Option<String> = tx.query_row("SELECT value FROM settings WHERE key=?1", [key(run)], |r| r.get(0)).optional()?;
+    // Another run's under the same id (one a crash cut off) is dropped, never shown under this reply.
+    let mut kept = was.and_then(|v| serde_json::from_str::<Kept>(&v).ok()).filter(|k| k.run == who).unwrap_or(Kept { run: who, blocks: vec![] });
+    if kept.blocks.len() >= 3 {
+        bail!("at most 3 charts with one reply");
+    }
+    kept.blocks.push(chart.to_block());
+    tx.execute("INSERT INTO settings(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", rusqlite::params![key(run), serde_json::to_string(&kept)?])?;
+    tx.commit()?;
+    Ok(kept.blocks.len())
+}
+
+/// The blocks to put in this run's reply, each after a blank line: only those kept for this very run.
 pub fn blocks(db: &crate::db::Db, run: i64) -> String {
-    let all: Vec<String> = db.setting(&key(run)).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-    all.iter().map(|b| format!("\n\n{b}")).collect()
+    let Ok(Some(who)) = whose(&db.c(), run) else { return String::new() };
+    let kept: Option<Kept> = db.setting(&key(run)).ok().flatten().and_then(|v| serde_json::from_str(&v).ok());
+    kept.filter(|k| k.run == who).map(|k| k.blocks.iter().map(|b| format!("\n\n{b}")).collect()).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- the picture
@@ -410,6 +531,13 @@ impl Text<'_> {
         let kept: String = s.chars().filter(|c| c.is_whitespace() || self.face.glyph_index(*c).is_some()).collect();
         let (all, ok) = (s.chars().filter(|c| !c.is_whitespace()).count(), kept.chars().filter(|c| !c.is_whitespace()).count());
         (ok > 0 && ok * 2 >= all).then(|| kept.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
+    /// The `i`th name or label as drawn: numbered ("no. 3") when it's in a script the font lacks (Arabic, Hebrew,
+    /// Chinese…), which would otherwise come out as empty boxes or, right to left, in the wrong order. The line of text
+    /// sent with the picture keeps the words.
+    fn shown(&self, s: &str, i: usize) -> String {
+        self.drawable(s).unwrap_or_else(|| crate::say::trf("no. {n}", &[("n", &(i + 1).to_string())]))
     }
 
     fn width(&self, s: &str, size: f32) -> f32 {
@@ -536,7 +664,7 @@ pub fn png(c: &Chart) -> Result<Vec<u8>> {
         t.draw(&mut px, &t.fit(&title, title_size, W - 2.0 * pad), (pad, top + title_size * 0.8), title_size, INK, Align::Start);
         top += title_size * 1.5;
     }
-    let names: Vec<String> = c.series.iter().enumerate().map(|(i, s)| t.drawable(&s.name).unwrap_or_else(|| format!("{}", i + 1))).collect();
+    let names: Vec<String> = c.series.iter().enumerate().map(|(i, s)| t.shown(&s.name, i)).collect();
     if c.series.len() > 1 {
         let mut x = pad;
         for (i, n) in names.iter().enumerate() {
@@ -562,9 +690,9 @@ pub fn png(c: &Chart) -> Result<Vec<u8>> {
     let tick_text: Vec<String> = ts.iter().map(|v| tick(*v, step, reach, &c.unit)).collect();
     let left = pad + tick_text.iter().map(|s| t.width(s, size)).fold(0.0, f32::max) + 10.0 * S;
     let n = c.labels.len();
-    let labels: Vec<String> = c.labels.iter().enumerate().map(|(i, l)| t.drawable(l).map(|l| t.fit(&l, size, 110.0 * S)).unwrap_or_else(|| format!("{}", i + 1))).collect();
+    let labels: Vec<String> = c.labels.iter().enumerate().map(|(i, l)| t.fit(&t.shown(l, i), size, 110.0 * S)).collect();
     // Room at the right for the values at the lines' ends.
-    let end_room = if c.kind == Kind::Line { c.series.iter().filter_map(|s| s.values.iter().rev().flatten().next()).map(|v| t.width(&value(*v, &c.unit), size)).fold(0.0, f32::max) + 14.0 * S } else { 0.0 };
+    let end_room = if c.kind == Kind::Line { c.series.iter().filter_map(|s| s.values.iter().rev().flatten().next()).map(|v| t.width(&c.value(*v), size)).fold(0.0, f32::max) + 14.0 * S } else { 0.0 };
     let (x0, x1, y0, y1) = (left, W - pad - end_room, top + size * 0.6, H - pad - size * 1.6);
     if x1 - x0 < 60.0 * S || y1 - y0 < 60.0 * S {
         bail!("no room to draw it");
@@ -582,10 +710,13 @@ pub fn png(c: &Chart) -> Result<Vec<u8>> {
 
     // Where each label sits, and which ones fit side by side (always the first; the last too where there's room).
     let slot = (x1 - x0) / n as f32;
-    let x_of = |i: usize| match c.kind {
-        Kind::Bar => x0 + slot * (i as f32 + 0.5),
-        Kind::Line if n == 1 => (x0 + x1) / 2.0,
-        Kind::Line => x0 + (x1 - x0) * i as f32 / (n - 1) as f32,
+    // A line's dates sit where they fall in time.
+    let when = if c.kind == Kind::Line { timeline(&c.labels) } else { None };
+    let x_of = |i: usize| match (c.kind, &when) {
+        (Kind::Bar, _) => x0 + slot * (i as f32 + 0.5),
+        (Kind::Line, Some(t)) => x0 + (x1 - x0) * ((t[i] - t[0]) / (t[n - 1] - t[0])) as f32,
+        (Kind::Line, None) if n == 1 => (x0 + x1) / 2.0,
+        (Kind::Line, None) => x0 + (x1 - x0) * i as f32 / (n - 1) as f32,
     };
     let widths: Vec<f32> = labels.iter().map(|l| t.width(l, size)).collect();
     for (i, x) in thin(&(0..n).map(x_of).collect::<Vec<_>>(), &widths, 0.0, W, 8.0 * S) {
@@ -634,7 +765,7 @@ pub fn png(c: &Chart) -> Result<Vec<u8>> {
                         }
                     }
                     if tips {
-                        let label = value(v, &c.unit);
+                        let label = c.value(v);
                         if t.width(&label, size) < slot - 4.0 * S {
                             let ty = if v >= 0.0 { a - 6.0 * S } else { b + size * 1.05 };
                             t.draw(&mut px, &label, (x + bw / 2.0, ty), size, INK, Align::Middle);
@@ -672,7 +803,7 @@ pub fn png(c: &Chart) -> Result<Vec<u8>> {
                         dot(&mut px, j, x_of(i), y_of(v), if last { 4.5 * S } else { 3.5 * S }, SERIES[j]);
                     }
                     if last {
-                        ends.push((y_of(v), value(v, &c.unit)));
+                        ends.push((y_of(v), c.value(v)));
                     }
                 }
             }
@@ -731,9 +862,9 @@ mod tests {
         assert_eq!(Chart::from_args(&a).unwrap().title.chars().count(), MAX_TITLE);
         // A block over the limits (written by hand into a reply) is only text: never drawn.
         let rows: String = (0..101).map(|i| format!("| d{i} | {i} |\n")).collect();
-        let (text, pics) = for_chat(&format!("[[chart:line]] Big\n| | n |\n|---|---|\n{rows}"));
-        assert!(pics.is_empty() && text.starts_with("[[chart:line]] Big"));
-        let (_, pics) = for_chat("[[chart:line]] Bad\n| | n |\n|---|---|\n| a | 1e400 |\n| b | 2 |");
+        let (text, pics) = for_chat(&format!("[[chart:line]] Big\n| | n |\n|---|---|\n{rows}"), true);
+        assert!(pics.is_empty() && text.starts_with("📊 Big\n"), "{text}");
+        let (_, pics) = for_chat("[[chart:line]] Bad\n| | n |\n|---|---|\n| a | 1e400 |\n| b | 2 |", true);
         assert!(pics.is_empty(), "a number out of range isn't drawn");
     }
 
@@ -741,14 +872,14 @@ mod tests {
     fn a_chat_app_gets_a_picture_and_one_line_in_place_of_the_block() {
         let c = Chart::from_args(&json!({"title": "Coffee price", "kind": "line", "unit": "$", "labels": ["Mon", "Tue", "Wed", "Thu"],
             "series": [{"name": "Beans", "values": [12, 15.5, null, 9]}]})).unwrap();
-        let (text, pics) = for_chat(&format!("Prices this week.\n\n{}\n\nCheapest on Thursday.", c.to_block()));
+        let (text, pics) = for_chat(&format!("Prices this week.\n\n{}\n\nCheapest on Thursday.", c.to_block()), true);
         assert_eq!(text, "Prices this week.\n\n📊 Coffee price ($): $12 → $9 (Mon–Thu), high $15.50 (Tue), low $9 (Thu)\n\nCheapest on Thursday.");
         assert_eq!(pics.len(), 1);
         assert!(pics[0].starts_with(b"\x89PNG"), "a PNG");
         let img = image::load_from_memory(&pics[0]).unwrap();
         assert_eq!((img.width(), img.height()), (1200, 720));
         // Text without a chart passes through as it is.
-        assert_eq!(for_chat("Just words.\n| a | b |"), ("Just words.\n| a | b |".to_string(), vec![]));
+        assert_eq!(for_chat("Just words.\n| a | b |", true), ("Just words.\n| a | b |".to_string(), vec![]));
         assert_eq!(plain(&c.to_block()).lines().next(), Some("📊 Coffee price"));
     }
 
@@ -766,6 +897,10 @@ mod tests {
             json!({"title": "Tiny", "kind": "line", "unit": "kg", "labels": ["a", "b", "c"], "series": [{"values": [0.00012, 0.00034, 0.0002]}]}),
             json!({"title": "Lots of words in a very long label indeed", "kind": "bar", "labels": ["A label that goes on and on and on", "Zürich, Ελλάδα, Москва", "東京都"], "series": [{"name": "東京", "values": [1, 2, 3]}, {"name": "Ünïcödé", "values": [3, 2, 1]}, {"name": "c", "values": [1, 1, 1]}, {"name": "d", "values": [2, 2, 2]}]}),
             json!({"title": "東京の天気", "kind": "line", "labels": ["a", "b", "c"], "series": [{"values": [null, 2, null]}]}),
+            json!({"title": "Odometer", "kind": "line", "unit": "km", "labels": ["a", "b", "c", "d"], "series": [{"values": [1000001, 1000004, 1000007, 1000010]}]}),
+            json!({"title": "Tiny spread", "kind": "line", "unit": "€", "labels": ["a", "b", "c"], "series": [{"values": [100.001, 100.002, 100.003]}]}),
+            json!({"title": "Right to left", "kind": "bar", "labels": ["שלום", "القاهرة", "Ελλάδα"], "series": [{"values": [1, 2, 3]}]}),
+            json!({"title": "Weight, uneven days", "kind": "line", "unit": "kg", "labels": ["2026-01-01", "2026-01-02", "2026-01-03", "2026-02-15", "2026-03-01"], "series": [{"values": [80.2, 80.0, 79.9, 78.4, 78.1]}]}),
         ];
         // MIMIR_CHART_DUMP=<folder> keeps the pictures, to look at them.
         let dump = std::env::var("MIMIR_CHART_DUMP").ok();
@@ -798,6 +933,73 @@ mod tests {
         assert_eq!(t.drawable("Zürich Ελλάδα Москва Đà Nẵng").as_deref(), Some("Zürich Ελλάδα Москва Đà Nẵng"));
         assert_eq!(t.drawable("東京"), None, "no empty boxes: the caller draws something else");
         assert_eq!(t.drawable("Tokyo 東").as_deref(), Some("Tokyo"));
+        // Right to left, or a script it lacks: numbered so it reads as a position, never a lone "1".
+        assert_eq!((t.shown("שלום", 0), t.shown("القاهرة", 1), t.shown("Ελλάδα", 2)), ("no. 1".to_string(), "no. 2".to_string(), "Ελλάδα".to_string()));
+    }
+
+    #[test]
+    fn the_font_goes_by_a_name_of_its_own() {
+        // The licence reserves its original name: none of the names a system shows may use it.
+        let face = ttf_parser::Face::parse(FONT, 0).unwrap();
+        let names: Vec<(u16, String)> = face.names().into_iter().filter_map(|n| Some((n.name_id, n.to_string()?))).collect();
+        assert!(names.iter().any(|(id, n)| *id == 1 && n == "Mimir Chart Sans"), "{names:?}");
+        assert!(names.iter().filter(|(id, _)| [1, 3, 4, 6, 16, 17].contains(id)).all(|(_, n)| !n.contains("Liberation")), "{names:?}");
+    }
+
+    #[test]
+    fn numbers_close_together_stay_told_apart() {
+        // Far from zero, a narrow range: the axis in full, and every value with the decimals that tell them apart.
+        let (ts, step) = ticks(1_000_000.0, 1_000_010.0, 5);
+        let odo: Vec<String> = ts.iter().map(|v| tick(*v, step, 1_000_010.0, "km")).collect();
+        assert_eq!(odo.first().map(String::as_str), Some("1,000,000.0 km"), "{odo:?}");
+        assert!(odo.iter().all(|t| !t.contains('M')), "{odo:?}");
+        assert_eq!(tick(25000.0, 5000.0, 25000.0, "$"), "$25K", "round steps still shorten");
+        let c = Chart::from_args(&json!({"title": "Tiny spread", "kind": "line", "unit": "€", "labels": ["a", "b", "c"], "series": [{"values": [100.001, 100.002, 100.003]}]})).unwrap();
+        assert_eq!(c.summary(), "📊 Tiny spread (€): €100.001 → €100.003 (a–c), high €100.003 (c), low €100.001 (a)");
+        let c = Chart::from_args(&json!({"title": "Odometer", "kind": "line", "unit": "km", "labels": ["a", "b"], "series": [{"values": [1000000, 1000010]}]})).unwrap();
+        assert!(c.summary().contains("1,000,000 km → 1,000,010 km"), "{}", c.summary());
+    }
+
+    #[test]
+    fn dates_with_gaps_sit_where_they_fall_in_time() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(timeline(&l(&["2026-01-01", "2026-01-02", "2026-01-31"])), Some(vec![20454.0, 20455.0, 20484.0]));
+        assert_eq!(timeline(&l(&["2020", "2021", "2025"])).map(|t| ((t[1] - t[0]) / (t[2] - t[0]) * 100.0).round()), Some(20.0));
+        assert_eq!(timeline(&l(&["2026-01", "2026-03"])).map(|t| t[1] - t[0]), Some(59.0));
+        for not in [&["Mon", "Tue"][..], &["2026-01-02", "2026-01-01"], &["2026", "2026-02"], &["2026-13", "2027-01"], &["2026-01-01"]] {
+            assert_eq!(timeline(&l(not)), None, "{not:?}");
+        }
+    }
+
+    #[test]
+    fn a_total_row_is_left_out_of_a_chart() {
+        for total in ["Total", "**Totaal**", "Sum", "Subtotal", "Gemiddelde", "Average", "Grand total", "Total:"] {
+            let mut a = spend();
+            a["labels"][2] = json!(total);
+            assert!(Chart::from_args(&a).unwrap_err().to_string().contains("leave out"), "{total}");
+        }
+        let mut a = spend();
+        a["labels"][0] = json!("Total");
+        assert!(Chart::from_args(&a).is_ok(), "only a last row adds up the others");
+        assert!(!is_total("Totally new") && !is_total("Summer"));
+    }
+
+    #[test]
+    fn a_chart_reads_as_words_wherever_it_is_shown_short() {
+        let c = Chart::from_args(&json!({"title": "Coffee", "kind": "bar", "unit": "$", "labels": ["Mon", "Tue", "Wed"], "series": [{"values": [3, null, 4.5]}]})).unwrap();
+        let reply = format!("Here.\n\n{}\n\nMore.", c.to_block());
+        assert_eq!(words(&reply), "Here.\n\n📊 Coffee ($): Wed $4.50, Mon $3\n\nMore.");
+        assert_eq!(for_bot(&reply), "Here.\n\n📊 Coffee ($), drawn with the chart tool. Series 1: Mon 3, Wed 4.5.\n\nMore.");
+        assert!(plain(&reply).starts_with("Here.\n\n📊 Coffee\n|  | Series 1 |"), "{}", plain(&reply));
+        // Cut anywhere, the words never hold a chart line or half a table.
+        for n in 1..words(&reply).chars().count() {
+            let cut = crate::tools::truncate(&words(&reply), n);
+            assert!(!cut.contains(MARK) && !cut.contains('|'), "{cut}");
+        }
+        // A chart line out of its block (a fragment, a search excerpt) loses its mark too.
+        assert_eq!(plain("…ok [[chart:line:€]] Prices"), "…ok 📊 Prices");
+        assert_eq!(words("[[chart:pie]] Not one"), "📊 Not one");
+        assert_eq!(plain("a [[chart: never closed"), "a [[chart: never closed");
     }
 
     #[test]

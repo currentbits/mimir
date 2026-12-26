@@ -764,7 +764,8 @@ impl Db {
     }
 
     pub fn run_reply(&self, id: i64, text: &str) -> Result<()> {
-        self.c().execute("UPDATE runs SET reply=?2 WHERE id=?1", params![id, crate::tools::truncate(text, 4000)])?;
+        // Each chart as its one line: the run log is cut to a length, and read short (a phone, Today, the briefing).
+        self.c().execute("UPDATE runs SET reply=?2 WHERE id=?1", params![id, crate::tools::truncate(&crate::chart::words(text), 4000)])?;
         Ok(())
     }
 
@@ -844,7 +845,7 @@ impl Db {
     pub fn delegation_done(&self, id: i64, reply: &str, failed: bool, tainted: bool) -> Result<()> {
         self.c().execute(
             "UPDATE delegations SET status='done', reply=?2, failed=?3, tainted = tainted OR ?4 WHERE id=?1 AND status='running'",
-            params![id, crate::tools::truncate(reply, 8000), failed, tainted],
+            params![id, crate::tools::truncate(&crate::chart::for_bot(reply), 8000), failed, tainted],
         )?;
         Ok(())
     }

@@ -305,6 +305,47 @@ await p.keyboard.press('Escape')
 await chartMsg.getByRole('button', { name: 'Table', exact: true }).click()
 check('its numbers are a table a tap away', await chartMsg.locator('.cmp-scroll tbody tr').count() === 5 && (await chartMsg.locator('.cmp-scroll tbody tr').first().innerText()).includes('€320'))
 await chartMsg.getByRole('button', { name: 'Chart', exact: true }).click()
+{
+  // On a 320 px phone: the chart fits its bubble, and Copy and CSV stay together beside the switch.
+  const pctx = await b.newContext({ viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true })
+  const ph = await pctx.newPage()
+  ph.on('pageerror', e => errs.push('phone chart: ' + e.message))
+  await ph.addInitScript(() => { localStorage.setItem('mimir.token', 'testtoken-abcdefghijklmnop'); localStorage.setItem('mimir.onboarded', '1') })
+  await ph.goto(`${SERVER}/#bot-1`)
+  const m = ph.locator('.msg-bot').filter({ hasText: 'Spending per month' }).last()
+  await until(() => m.locator('.chart-plot svg').isVisible())
+  await m.scrollIntoViewIfNeeded()
+  const acts = await m.locator('.cmp-act').evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().top)))
+  check('on a 320 px phone the chart fits, Copy and CSV on one line', acts.length === 2 && acts[0] === acts[1]
+    && await m.locator('.cmp').evaluate(e => e.scrollWidth <= e.clientWidth + 1 && e.getBoundingClientRect().right <= innerWidth)
+    && await ph.evaluate(() => document.documentElement.scrollWidth <= innerWidth), JSON.stringify(acts))
+  await pctx.close()
+}
+{
+  // What a chart is drawn from, as pure functions (Node runs the TypeScript as it is).
+  const c = await import('../ui/src/chart.core.ts')
+  const table = (...rows) => c.fromTable(rows.map(r => r.split('|').map(x => x.trim())))
+  const vals = t => JSON.stringify(t?.series.map(s => s.values))
+  check('€1.250 beside €980,00 is 1250: the column says which mark is decimal', vals(table('Maand|Uitgaven', 'Jan|€1.250', 'Feb|€980,00', 'Mar|€1.100')) === '[[1250,980,1100]]'
+    && vals(table('Month|Spent', 'Jan|1.25', 'Feb|1.250', 'Mar|1.10')) === '[[1.25,1.25,1.1]]')
+  check('and with nothing to settle it, no chart', table('Maand|Uitgaven', 'Jan|€1.250', 'Feb|€1.100', 'Mar|€1.300') === null)
+  const k = await import('../ui/src/comparison.core.ts')
+  check('sorting reads the column the same way', k.sortRows([['€1.250'], ['€980,00'], ['€1.100']], { col: 0, dir: 'asc' }, ['number'], [k.decimalOf(['€1.250', '€980,00', '€1.100'])]).join() === '1,2,0')
+  check('a last row of totals stays out of the chart', vals(table('Cat|Amount', 'Rent|$900', 'Food|$300', 'Fun|$100', '**Total**|$1300')) === '[[900,300,100]]'
+    && table('Cat|Amount', 'Rent|$900', 'Food|$300', 'Gemiddelde|$600') === null)
+  check('phone numbers, order IDs, years, postcodes and versions are no chart', [
+    ['Name|Phone number', 'a|06 1234 5678', 'b|06 2345 6789', 'c|06 3456 7890'], ['Name|Order ID', 'a|1001', 'b|1002', 'c|1003'],
+    ['Firm|Year founded', 'a|1990', 'b|2001', 'c|2010'], ['Huis|Postcode', 'a|1234', 'b|2345', 'c|3456'], ['App|Versie', 'a|1.2.3', 'b|1.3.0', 'c|2.0.1'],
+    ['Agent|Badge', 'a|007', 'b|012', 'c|003'], ['App|Build', 'a|1.2.3', 'b|1.3.0', 'c|2.0.1'],
+  ].every(rows => table(...rows) === null) && vals(table('Name|Cost per year', 'a|5', 'b|6', 'c|7')) === '[[5,6,7]]')
+  const uneven = table('Date|Price', '2026-01-01|5', '2026-01-02|6', '2026-03-01|7')
+  check('dates with gaps sit where they fall in time', uneven?.kind === 'line' && uneven.at?.length === 3
+    && JSON.stringify(c.timeline(['2026-01-01', '2026-01-02', '2026-01-31'])) === '[20454,20455,20484]' && c.timeline(['Mon', 'Tue']) === null)
+  const tiny = { kind: 'line', title: '', unit: '€', labels: ['a', 'b', 'c'], series: [{ name: 'x', values: [100.001, 100.002, 100.003] }] }
+  check('numbers close together keep the decimals that tell them apart', c.describe(tiny).includes('From €100.001 to €100.003')
+    && c.tick(1000000, 2.5, 1000010, 'km') === '1,000,000.0 km' && c.tick(25000, 5000, 25000, '$') === '$25K')
+  check('a chart copies as its title over its table', c.chartPlain('Here.\n\n[[chart:bar:€]] Spending\n| | x |') === 'Here.\n\n📊 Spending\n| | x |')
+}
 
 // "@Search …" from Ada's own chat: your message stays on screen while Search answers, then Search's chat opens
 await say('@Search SLOW about meta tags'); await p.waitForTimeout(700)

@@ -444,7 +444,7 @@ fn project_user(bots: &[Bot], prompt: &str, handoff: Option<&Handoff>) -> String
     match handoff {
         Some((from, answer)) => {
             let name = bots.iter().find(|b| b.id == *from).map_or_else(|| format!("bot #{from}"), |b| b.name.clone());
-            format!("<handoff from=\"{}\">\n{}\n</handoff>\n\n{prompt}", name.replace('"', "'"), crate::tools::truncate(answer, HANDOFF_MAX))
+            format!("<handoff from=\"{}\">\n{}\n</handoff>\n\n{prompt}", name.replace('"', "'"), crate::tools::truncate(&crate::chart::for_bot(answer), HANDOFF_MAX))
         }
         None => prompt.to_string(),
     }

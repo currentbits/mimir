@@ -1120,7 +1120,7 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             if own {
                 return Ok(format!("{}{files}", own_chat_answer(&ctx.db, target, &reply)?));
             }
-            format!("{} replied (its answer is also kept in its own chat):\n{}{files}", target.name, truncate(&reply, 6000))
+            format!("{} replied (its answer is also kept in its own chat):\n{}{files}", target.name, truncate(&crate::chart::for_bot(&reply), 6000))
         }
         _ => bail!("unknown tool {name}"),
     })
@@ -1171,7 +1171,7 @@ pub(crate) fn own_chat_answer(db: &Db, target: &crate::db::Bot, reply: &str) -> 
     Ok(format!(
         "{} did it in its own chat, where its whole answer is kept: {link}\nTell the person in one line, with that link; don't repeat its answer. It starts:\n{}",
         target.name,
-        truncate(reply, 600)
+        truncate(&crate::chart::for_bot(reply), 600)
     ))
 }
 

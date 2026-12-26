@@ -1154,24 +1154,111 @@ mod tests {
     #[tokio::test]
     async fn a_quiet_check_may_draw_a_chart_without_an_ask_even_after_outside_content() {
         let (db, spend) = chart_db("quiet");
-        let mut ctx = ToolCtx::new(db.clone(), 1, 0).with_run(Some(42));
+        let run = db.run_start(1, 0, "routine", None, "test").unwrap();
+        let mut ctx = ToolCtx::new(db.clone(), 1, 0).with_run(Some(run));
         (ctx.read_only, ctx.unattended) = (true, true);
         ctx.taint();
         assert!(usable(&ctx, "chart"), "a quiet check may draw one");
         let r = call(&ctx, "chart", &spend).await.unwrap();
         assert!(r.starts_with("It goes under your reply"), "{r}");
         assert!(db.approvals_pending().unwrap().is_empty(), "it only reads: no ask");
-        assert!(crate::chart::blocks(&db, 42).starts_with("\n\n[[chart:bar:€]] Spending\n"));
+        assert!(crate::chart::blocks(&db, run).starts_with("\n\n[[chart:bar:€]] Spending\n"));
     }
 
     #[tokio::test]
     async fn a_chart_is_kept_beside_the_reply_only_until_its_run_ends() {
         let (db, spend) = chart_db("kept");
-        let ctx = ToolCtx::new(db.clone(), 1, 0).with_run(Some(43));
+        let run = db.run_start(1, 0, "message", None, "test").unwrap();
+        let ctx = ToolCtx::new(db.clone(), 1, 0).with_run(Some(run));
         call(&ctx, "chart", &spend).await.unwrap();
-        assert!(!crate::chart::blocks(&db, 43).is_empty());
-        db.run_finish(43, Err("done")).unwrap();
-        assert_eq!(crate::chart::blocks(&db, 43), "", "nothing kept beside the reply once its run is over");
+        assert!(!crate::chart::blocks(&db, run).is_empty());
+        db.run_finish(run, Err("done")).unwrap();
+        assert_eq!(crate::chart::blocks(&db, run), "", "nothing kept beside the reply once its run is over");
+    }
+
+    #[tokio::test]
+    async fn a_chart_never_turns_up_under_another_runs_reply() {
+        let (db, spend) = chart_db("reused");
+        let kept = |run: i64| db.setting(&crate::chart::key(run)).unwrap().is_some();
+        let draw = |chat: i64, run: i64| call_owned(ToolCtx::new(db.clone(), 1, chat).with_run(Some(run)), spend.clone());
+        // A guest's run, stopped before its reply was saved, then that chat cleared: its chart goes with it.
+        let guest = db.run_start(1, 7, "message", None, "test").unwrap();
+        draw(7, guest).await.unwrap();
+        db.c().execute("UPDATE runs SET status='error', error='Stopped by you' WHERE id=?1", [guest]).unwrap();
+        db.chat_history_clear(7).unwrap();
+        assert!(!kept(guest), "cleared with the chat");
+        // And if one is left anyway (any other way its run went), the next run given its id doesn't show it.
+        let gone = db.run_start(1, 7, "message", None, "test").unwrap();
+        draw(7, gone).await.unwrap();
+        db.c().execute("DELETE FROM runs WHERE id=?1", [gone]).unwrap();
+        let mine = db.run_start(1, 0, "message", None, "test").unwrap();
+        assert_eq!(mine, gone, "run ids are given out again");
+        assert_eq!(crate::chart::blocks(&db, mine), "", "not under the owner's reply");
+        draw(0, mine).await.unwrap();
+        assert_eq!(crate::chart::blocks(&db, mine).matches("[[chart:").count(), 1, "only its own");
+        // A run Mimir's restart cut off: closed out, and its chart cleared.
+        db.close_interrupted().unwrap();
+        assert!(!kept(mine));
+        // A deleted bot's runs take theirs.
+        let mut b = db.bots().unwrap()[0].clone();
+        b.id = 0;
+        b.name = "Other".into();
+        let other = db.bot_save(&b).unwrap();
+        let theirs = db.run_start(other, 0, "message", None, "test").unwrap();
+        call(&ToolCtx::new(db.clone(), other, 0).with_run(Some(theirs)), "chart", &spend).await.unwrap();
+        db.bot_delete(other).unwrap();
+        assert!(!kept(theirs), "deleted with its bot");
+    }
+
+    #[test]
+    fn a_chart_is_its_one_line_wherever_a_reply_is_cut_or_passed_on() {
+        let (db, spend) = chart_db("short");
+        let text = format!("Here.\n\n{}", crate::chart::Chart::from_args(&spend).unwrap().to_block());
+        // The run log: cut to a length, read short (a phone's notification, Today, the briefing).
+        let run = db.run_start(1, 0, "message", None, "test").unwrap();
+        db.run_reply(run, &text).unwrap();
+        let logged: String = db.c().query_row("SELECT reply FROM runs WHERE id=?1", [run], |r| r.get(0)).unwrap();
+        assert_eq!(logged, "Here.\n\n📊 Spending (€): Mar €3, Feb €2, Jan €1");
+        // The bot's own history: the numbers in words, never a chart line to copy by hand.
+        db.log(1, 0, "user", "hi", None).unwrap();
+        db.log(1, 0, "assistant", &text, Some(run)).unwrap();
+        let said = &db.recent(1, 0, 5).unwrap()[1].1;
+        assert!(said.contains("📊 Spending (€), drawn with the chart tool. Series 1: Jan 1, Feb 2, Mar 3.") && !said.contains("[[chart:"), "{said}");
+        // A webhook's text.
+        db.set_setting("webhook_out_events", "reply_sent").unwrap();
+        db.set_setting("webhook_out_text", "on").unwrap();
+        let (_, body) = crate::hooks::body(&db, 1, 0, &crate::hooks::Event::Reply { text: &text }).unwrap();
+        assert!(body.contains("📊 Spending (€): Mar €3") && !body.contains("[[chart:") && !body.contains("| Jan |"), "{body}");
+    }
+
+    async fn call_owned(ctx: ToolCtx, args: Value) -> Result<String> {
+        call(&ctx, "chart", &args).await
+    }
+
+    #[test]
+    fn two_charts_drawn_at_once_are_both_kept() {
+        // A CLI's tool server answers parallel calls side by side, each with its own connection.
+        let (db, spend) = chart_db("parallel");
+        let path = std::env::temp_dir().join(format!("mimir-chart-parallel-{}.db", std::process::id()));
+        let chart = crate::chart::Chart::from_args(&spend).unwrap();
+        for _ in 0..40 {
+            let run = db.run_start(1, 0, "message", None, "test").unwrap();
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(3));
+            let both: Vec<_> = (0..3)
+                .map(|_| {
+                    let (db, gate, chart) = (Db::open(&path).unwrap(), gate.clone(), chart.clone());
+                    std::thread::spawn(move || {
+                        gate.wait();
+                        crate::chart::keep(&db, run, &chart).unwrap()
+                    })
+                })
+                .collect();
+            for t in both {
+                t.join().unwrap();
+            }
+            assert_eq!(crate::chart::blocks(&db, run).matches("[[chart:").count(), 3, "none lost");
+            db.run_finish(run, Err("done")).unwrap();
+        }
     }
 
     #[tokio::test]

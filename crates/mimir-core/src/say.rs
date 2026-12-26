@@ -339,6 +339,7 @@ static NL: &[(&str, &str)] = &[
     ("“{title}” was already changed or forgotten.", "“{title}” was al aangepast of vergeten."),
     ("high {v} ({at})", "hoogste {v} ({at})"),
     ("low {v} ({at})", "laagste {v} ({at})"),
+    ("no. {n}", "nr. {n}"),
 ];
 
 #[cfg(test)]

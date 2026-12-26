@@ -171,6 +171,8 @@ r = send(1, "draw a CHART of my spending")
 said = q("SELECT content FROM messages WHERE role='assistant' ORDER BY id DESC LIMIT 1")[0][0]
 check("chart: the reply carries the chart's numbers as a table", "\n\n[[chart:line:€]] Spending per month\n|  | Groceries | Eating out |\n|---|---|---|\n| Jan | 320 | 80 |" in said and "| Apr |  | 95 |" in said, said)
 check("chart: nothing is kept beside the reply", not q("SELECT key FROM settings WHERE key LIKE 'charts:%'"))
+logged = q("SELECT reply FROM runs WHERE reply LIKE '%Spending per month%' ORDER BY id DESC LIMIT 1")[0][0]
+check("chart: the run log, read short (a phone, Today), has its one line", "📊 Spending per month (€): Groceries €320 → €310" in logged and "[[chart:" not in logged and "| Jan |" not in logged, logged)
 
 # Asking for a change to part of a card or file: only that part changes, whatever the bot writes; Undo puts it back.
 def fingerprint(t):

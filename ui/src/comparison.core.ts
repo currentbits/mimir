@@ -40,27 +40,77 @@ export const isBlank = (text: string) => BLANK.test(text.trim())
 const FREE = /^(free|included|\$?0(\.0+)?)$/i
 const SCALE: Record<string, number> = { k: 1e3, m: 1e6, mm: 1e6, b: 1e9, bn: 1e9, t: 1e12 }
 
+const LEAD = /^(?:(?:from|up to|about|approx\.?|ca\.?|under|over|starting at)\s+)?[~≈<>≤≥+]?\s*(?:[A-Z]{3}\s?|[$€£¥₹₩₽₺₪฿₫]|[A-Z]{1,2}\$)?\s*([-−]?)\s*(\d[\d.,\s']*)(?:\s*(k|mm|m|bn|b|t)\b)?/i
+
+/** The mark between whole numbers and decimals: "1,299.50" or "1.299,50". */
+export type Mark = '.' | ','
+
+/**
+ * What the marks in a number's digits say about which one is decimal: '.' or ',' for sure; 'either' when a lone mark
+ * has exactly three digits after it (1.250 is 1250 in Dutch and 1.25 in English); null when there's none to go by;
+ * 'bad' when it isn't written as an amount is (1.2.3, 06 1234 5678, 007).
+ */
+function marksOf(raw: string): Mark | 'either' | 'bad' | null {
+  let d = raw.trim().replace(/[.,]$/, '')
+  if (/[\s']/.test(d)) {
+    // Spaces (or apostrophes) only group thousands: 1 250 000, 12'500.
+    if (!/^\d{1,3}(?:[\s']\d{3})+(?:[.,]\d+)?$/.test(d)) return 'bad'
+    d = d.replace(/[\s']/g, '')
+  }
+  if (/^0\d/.test(d)) return 'bad'
+  const dots = d.split('.').length - 1, commas = d.split(',').length - 1
+  if (dots && commas) {
+    // Whichever comes last is the decimal one, once, after whole numbers grouped by the other: 1,299.50, 1.299,50.
+    const dec: Mark = d.lastIndexOf(',') > d.lastIndexOf('.') ? ',' : '.'
+    const group = dec === ',' ? '\\.' : ','
+    return new RegExp(`^\\d{1,3}(?:${group}\\d{3})+\\${dec}\\d+$`).test(d) ? dec : 'bad'
+  }
+  if (dots > 1 || commas > 1) {
+    // Only grouping: 1.250.000 (Dutch), 12,000,000.
+    const m = dots ? '\\.' : ','
+    return new RegExp(`^\\d{1,3}(?:${m}\\d{3})+$`).test(d) ? (dots ? ',' : '.') : 'bad'
+  }
+  if (!dots && !commas) return null
+  const [before, after] = d.split(/[.,]/)
+  return after.length === 3 && before.length <= 3 && before !== '0' ? 'either' : (dots ? '.' : ',')
+}
+
+/**
+ * The decimal mark a column's numbers use: settled by any cell that says (€1.250,50 or €980,00: comma; 1.25: dot).
+ * null when no cell has a mark that could mean either; undefined when it can't be told (only 1.250s, or cells that
+ * disagree), so a number in it can't be read for sure.
+ */
+export function decimalOf(cells: string[]): Mark | null | undefined {
+  let sure: Mark | null = null, either = false
+  for (const c of cells) {
+    const m = c.trim().match(LEAD)
+    if (!m || FREE.test(c.trim())) continue
+    const k = marksOf(m[2])
+    if (k === '.' || k === ',') {
+      if (sure && sure !== k) return undefined
+      sure = k
+    } else if (k === 'either') either = true
+  }
+  return sure ?? (either ? undefined : null)
+}
+
 /**
  * The number a cell leads with, as a person reads it: "$1,299", "€1.299,00", "1.2k", "≈ 45%", "4.5/5", "$10–20"
- * (its low end), "Free" (0). Null when the cell isn't a number.
+ * (its low end), "Free" (0). Null when the cell isn't a number. `mark`, the column's decimal mark (decimalOf), settles a
+ * lone mark before three digits; without it, 1,299 groups thousands and 1.250 is a decimal.
  */
-export function numberOf(text: string): number | null {
+export function numberOf(text: string, mark?: Mark | null): number | null {
   const t = text.trim()
   if (FREE.test(t)) return 0
   // Up to a few marks may lead: a currency symbol or code, "~", "≈", "<", "from", "up to".
-  const m = t.match(/^(?:(?:from|up to|about|approx\.?|ca\.?|under|over|starting at)\s+)?[~≈<>≤≥+]?\s*(?:[A-Z]{3}\s?|[$€£¥₹₩₽₺₪฿₫]|[A-Z]{1,2}\$)?\s*([-−]?)\s*(\d[\d.,\s']*)(?:\s*(k|mm|m|bn|b|t)\b)?/i)
+  const m = t.match(LEAD)
   if (!m) return null
+  const kind = marksOf(m[2])
+  if (kind === 'bad') return null
+  // Unsettled, as before: 1,299 groups thousands, 1.250 is a decimal (both: the dot is decimal).
+  const dec: Mark | null = kind === 'either' ? mark ?? '.' : kind
   let digits = m[2].replace(/[\s']/g, '').replace(/[.,]$/, '')
-  const lastDot = digits.lastIndexOf('.'), lastComma = digits.lastIndexOf(',')
-  if (lastDot >= 0 && lastComma >= 0) {
-    // Whichever mark comes last is the decimal one: 1,299.50 or 1.299,50.
-    digits = lastComma > lastDot ? digits.replace(/\./g, '').replace(',', '.') : digits.replace(/,/g, '')
-  } else if (lastComma >= 0) {
-    // 1,299 and 12,000,000 group thousands; 4,5 is a decimal.
-    digits = /^\d{1,3}(,\d{3})+$/.test(digits) ? digits.replace(/,/g, '') : digits.replace(',', '.')
-  } else if ((digits.match(/\./g) ?? []).length > 1) {
-    digits = /^\d{1,3}(\.\d{3})+$/.test(digits) ? digits.replace(/\./g, '') : digits.slice(0, digits.indexOf('.', digits.indexOf('.') + 1))
-  }
+  digits = dec === ',' ? digits.replace(/\./g, '').replace(',', '.') : digits.replace(/,/g, '')
   const n = Number(digits)
   if (!Number.isFinite(n)) return null
   const scale = m[3] ? SCALE[m[3].toLowerCase()] ?? 1 : 1
@@ -96,16 +146,18 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'bas
 
 /**
  * Row indexes in display order. Blank cells, and cells a number/date column can't read, sink to the bottom in
- * both directions; ties keep the order the reply gave (the sort is stable).
+ * both directions; ties keep the order the reply gave (the sort is stable). `marks`: each column's decimalOf.
  */
-export function sortRows(rows: string[][], sort: Sort, kinds: ColumnKind[]): number[] {
+export function sortRows(rows: string[][], sort: Sort, kinds: ColumnKind[], marks: (Mark | null | undefined)[] = []): number[] {
   const order = rows.map((_, i) => i)
   if (!sort) return order
   const kind = kinds[sort.col] ?? 'text'
+  // A column that says which mark is decimal (€980,00 beside €1.250) sorts by it.
+  const mark = marks[sort.col]
   const key = (i: number): number | string | null => {
     const text = plain(rows[i][sort.col] ?? '')
     if (isBlank(text)) return null
-    return kind === 'number' ? numberOf(text) : kind === 'date' ? dateOf(text) : text
+    return kind === 'number' ? numberOf(text, mark) : kind === 'date' ? dateOf(text) : text
   }
   const keys = order.map(key)
   const sign = sort.dir === 'asc' ? 1 : -1

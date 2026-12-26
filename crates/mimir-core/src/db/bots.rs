@@ -152,6 +152,7 @@ impl Db {
         self.c().execute_batch(&format!(
             "DELETE FROM tool_calls WHERE run_id IN (SELECT id FROM runs WHERE bot_id={id}); DELETE FROM tool_cards WHERE bot_id={id};
              UPDATE approvals SET status='expired' WHERE status='pending' AND (bot_id={id} OR run_id IN (SELECT id FROM runs WHERE bot_id={id}));
+             DELETE FROM settings WHERE key IN (SELECT 'charts:' || id FROM runs WHERE bot_id={id});
              DELETE FROM runs WHERE bot_id={id}; DELETE FROM messages WHERE bot_id={id};
              DELETE FROM signals WHERE bot_id={id}; DELETE FROM cases WHERE bot_id={id}; DELETE FROM digest_items WHERE bot_id={id}; DELETE FROM cards WHERE bot_id={id}; DELETE FROM kept WHERE bot_id={id}; DELETE FROM grants WHERE bot_id={id};
              DELETE FROM settings WHERE key IN (
@@ -254,6 +255,8 @@ impl Db {
         for sql in [
             "DELETE FROM tool_calls WHERE chat_id=?1",
             "DELETE FROM tool_cards WHERE chat_id=?1",
+            // With its run: a chart kept for it would turn up under a later reply given the same run id.
+            "DELETE FROM settings WHERE key IN (SELECT 'charts:' || id FROM runs WHERE chat_id=?1 AND status != 'running')",
             "DELETE FROM runs WHERE chat_id=?1 AND status != 'running'",
             "DELETE FROM signals WHERE chat_id=?1",
             "DELETE FROM cases WHERE chat_id=?1",

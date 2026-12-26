@@ -752,6 +752,9 @@ impl Db {
         // Ended about when the last reply's watch noted the time (`live::guard`), never before it started.
         let alive: i64 = self.setting(crate::live::ALIVE_AT)?.and_then(|v| v.parse().ok()).unwrap_or(0);
         self.c().execute("UPDATE runs SET status='error', error='interrupted', ended_at=max(started_at, min(?1, ?2)) WHERE status='running'", [alive, now()])?;
+        // Charts kept for a reply that never came (run ids are given out again): only a running run's tools add to
+        // them, so those of any run that isn't running go.
+        self.c().execute("DELETE FROM settings WHERE key LIKE 'charts:%' AND key NOT IN (SELECT 'charts:' || id FROM runs WHERE status='running')", [])?;
         // A one-off still parked at IDLE (routine_advance) was cut off mid-run. It may have done part of it (sent an
         // email), so it isn't run again on its own: it waits in Needs you for the person to say run it again.
         let cut: Vec<i64> = {

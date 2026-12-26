@@ -4,7 +4,7 @@
 // reader hears a summary; the numbers are a tap away as a table (comparison.tsx).
 import './chart.css'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { describe, thin, tick, ticks, value, type ChartData } from './chart.core'
+import { describe, places, thin, tick, ticks, timeline, value as valueOf, type ChartData } from './chart.core'
 
 const TEXT = 11.5
 let ctx2d: CanvasRenderingContext2D | null | undefined
@@ -50,13 +50,19 @@ export function Chart({ data }: { data: ChartData }) {
   useEffect(() => {
     const el = box.current
     if (!el) return
-    const ro = new ResizeObserver(([e]) => setW(Math.max(200, Math.round(e.contentRect.width))))
+    // As narrow as its bubble gets (a 320 px phone): never wider than the room it has.
+    const ro = new ResizeObserver(([e]) => setW(Math.max(120, Math.round(e.contentRect.width))))
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
 
   const { kind, labels, series, unit } = data
   const n = labels.length
+  // With as many decimals as it takes to tell its numbers apart.
+  const digits = useMemo(() => places(data), [data])
+  const value = (v: number, u: string) => valueOf(v, u, digits)
+  // A line's dates sit where they fall in time.
+  const when = useMemo(() => kind === 'line' ? data.at ?? timeline(labels) : null, [kind, data.at, labels])
   const narrow = w < 420
   const h = narrow ? 190 : 230
   const layout = useMemo(() => {
@@ -68,15 +74,16 @@ export function Chart({ data }: { data: ChartData }) {
     const reach = Math.max(Math.abs(ymin), Math.abs(ymax))
     const tickText = t.ticks.map(v => tick(v, t.step, reach, unit))
     const ends = kind === 'line' ? series.map(s => { const i = s.values.findLastIndex(v => v !== null); return i < 0 ? null : { i, v: s.values[i]! } }) : []
-    const endRoom = kind === 'line' ? Math.max(0, ...ends.map(e => e ? width(value(e.v, unit)) : 0)) + 12 : 4
+    const endRoom = kind === 'line' ? Math.max(0, ...ends.map(e => e ? width(valueOf(e.v, unit, digits)) : 0)) + 12 : 4
     const x0 = Math.max(...tickText.map(width)) + 8, x1 = w - endRoom, y0 = 8, y1 = h - 24
     const slot = (x1 - x0) / n
-    const xOf = (i: number) => kind === 'bar' ? x0 + slot * (i + 0.5) : n === 1 ? (x0 + x1) / 2 : x0 + (x1 - x0) * i / (n - 1)
+    const xOf = (i: number) => kind === 'bar' ? x0 + slot * (i + 0.5) : when ? x0 + (x1 - x0) * (when[i] - when[0]) / (when[n - 1] - when[0])
+      : n === 1 ? (x0 + x1) / 2 : x0 + (x1 - x0) * i / (n - 1)
     const yOf = (v: number) => y1 - (v - ymin) / (ymax - ymin) * (y1 - y0)
     const shownLabels = labels.map(l => fit(l, narrow ? 80 : 110))
     const shown = thin(labels.map((_, i) => xOf(i)), shownLabels.map(width), 0, w)
     return { t, ymin, ymax, tickText, ends, x0, x1, y0, y1, slot, xOf, yOf, shownLabels, shown }
-  }, [series, kind, unit, labels, n, w, h, narrow])
+  }, [series, kind, unit, labels, n, w, h, narrow, when, digits])
   const { t, ymin, ymax, tickText, x0, x1, y0, y1, slot, xOf, yOf, shownLabels, shown } = layout
 
   const k = series.length
@@ -161,8 +168,10 @@ export function Chart({ data }: { data: ChartData }) {
           {kind === 'line' && endsFit && ends.map(e => <text key={e.j} className="chart-value" x={x1 + 8} y={e.y + 4}>{e.text}</text>)}
           {/* Hit areas bigger than the marks: a band per point, the plot's full height. */}
           {labels.map((_, i) => {
-            const half = kind === 'bar' || n === 1 ? slot / 2 : (x1 - x0) / (n - 1) / 2
-            return <rect key={i} className="chart-hit" x={xOf(i) - half} width={half * 2} y={0} height={h}
+            // From halfway to the point before to halfway to the next (dates in time sit unevenly).
+            const from = kind === 'bar' || n === 1 ? xOf(i) - slot / 2 : i === 0 ? 0 : (xOf(i - 1) + xOf(i)) / 2
+            const to = kind === 'bar' || n === 1 ? xOf(i) + slot / 2 : i === n - 1 ? w : (xOf(i) + xOf(i + 1)) / 2
+            return <rect key={i} className="chart-hit" x={from} width={Math.max(0, to - from)} y={0} height={h}
               onPointerEnter={e => { if (e.pointerType === 'mouse') go(i) }} onPointerDown={() => go(at === i ? null : i)} />
           })}
         </svg>

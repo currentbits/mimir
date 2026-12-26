@@ -45,7 +45,8 @@ pub fn body(db: &Db, bot: i64, chat: i64, ev: &Event) -> Option<(String, String)
         "bot": {"id": bot, "name": bot_name}, "chat": {"id": chat, "title": chat_title},
     });
     if with_text {
-        b["text"] = Value::from(crate::tools::truncate(&crate::redact::mask(db, text).text, 4_000));
+        // A chart as its one line: the cut never lands in its numbers, and nobody's sent a chart line.
+        b["text"] = Value::from(crate::tools::truncate(&crate::redact::mask(db, &crate::chart::words(text)).text, 4_000));
     }
     Some((name.into(), b.to_string()))
 }

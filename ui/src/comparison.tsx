@@ -11,7 +11,7 @@ import { Icon, tell } from './ui'
 import { Chart } from './chart'
 import { fromTable, type ChartData } from './chart.core'
 import {
-  FILTER_ROWS, kindOf, matches, nextSort, plain, sortRows, toCsv, toTsv, visibleRows,
+  FILTER_ROWS, decimalOf, kindOf, matches, nextSort, plain, sortRows, toCsv, toTsv, visibleRows,
   type ColumnKind, type Sort,
 } from './comparison.core'
 
@@ -32,6 +32,8 @@ export function ComparisonTable({ rows: all, render, chart: given }: Props) {
   const body = useMemo(() => all.slice(1), [all])
   const width = header.length
   const kinds: ColumnKind[] = useMemo(() => header.map((_, j) => kindOf(body.map(r => plain(r[j] ?? '')))), [header, body])
+  // Which mark is decimal in each column, where its cells say (€980,00 beside €1.250): it sorts by that.
+  const marks = useMemo(() => header.map((_, j) => decimalOf(body.map(r => plain(r[j] ?? '')))), [header, body])
   const names = useMemo(() => header.map((h, j) => plain(h) || `Column ${j + 1}`), [header])
 
   const [sort, setSort] = useState<Sort>(null)
@@ -49,8 +51,8 @@ export function ComparisonTable({ rows: all, render, chart: given }: Props) {
   useEffect(() => () => clearTimeout(timer.current), [])
 
   const showOnly = onlyPicked && picked.size > 0
-  const order = useMemo(() => sortRows(body, sort, kinds)
-    .filter(i => (!showOnly || picked.has(i)) && matches(body[i], query)), [body, sort, kinds, showOnly, picked, query])
+  const order = useMemo(() => sortRows(body, sort, kinds, marks)
+    .filter(i => (!showOnly || picked.has(i)) && matches(body[i], query)), [body, sort, kinds, marks, showOnly, picked, query])
   const narrowed = order.length !== body.length
 
   const announce = (text: string) => setSaid(s => s === text ? text + '\u00A0' : text)
@@ -111,6 +113,8 @@ export function ComparisonTable({ rows: all, render, chart: given }: Props) {
         )}
         <span className="cmp-grow" />
         {!charted && narrowed && <span className="cmp-count">{order.length} of {body.length}</span>}
+        {/* Copy and CSV go together: neither wraps onto a line of its own. */}
+        <span className="cmp-acts">
         <button type="button" className="btn btn-ghost btn-sm cmp-act" onClick={copy} disabled={!order.length}
           title={narrowed ? 'Copy the rows in view, for a spreadsheet' : 'Copy the table, for a spreadsheet'}>
           <Icon name={done === 'copy' ? 'check' : 'copy'} size={13} /><span className="cmp-act-label">{done === 'copy' ? 'Copied' : 'Copy'}</span>
@@ -119,6 +123,7 @@ export function ComparisonTable({ rows: all, render, chart: given }: Props) {
           title={narrowed ? 'Save the rows in view as CSV' : 'Save the table as CSV'}>
           <Icon name={done === 'csv' ? 'check' : 'file'} size={13} /><span className="cmp-act-label">{done === 'csv' ? 'Saved' : 'CSV'}</span>
         </button>
+        </span>
       </div>
       <span id={hint} className="cmp-sr">Press to sort; press again to reverse, a third time for the original order.</span>
       <span className="cmp-sr" role="status" aria-live="polite">{said}</span>

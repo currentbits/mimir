@@ -16,6 +16,7 @@
 
 .cmp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0 0 4px; min-height: 28px; }
 .cmp-grow { flex: 1; }
+.cmp-acts { display: inline-flex; flex: none; gap: 6px; margin-left: auto; }
 .cmp-filter { position: relative; flex: 0 1 200px; min-width: 120px; display: block; }
 .cmp-filter .icon { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--text-3); pointer-events: none; }
 .cmp-filter .input { height: 28px; padding: 4px 8px 4px 28px; font-size: 12.5px; border-radius: 7px; }

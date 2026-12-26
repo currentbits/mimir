@@ -307,18 +307,23 @@ or Dutch so far, by default the computer's language (a server's: its `LANG`). Th
 A table in a reply with three rows or more sorts by any column (prices and numbers as numbers, dates as dates), stars
 rows onto a shortlist, filters a long one, and copies into a spreadsheet or saves as CSV. When it has a column of names
 or dates and one to four columns of amounts in one unit (prices in dollars, percentages), **Table / Chart** above it
-shows those amounts as a chart: a line for dates in order, bars otherwise. The table stays the default, and nothing is
-sent to the AI for it.
+shows those amounts as a chart: a line for dates in order (placed where they fall in time, so a gap looks like one),
+bars otherwise. The table stays the default, and nothing is sent to the AI for it. A chart never guesses: a last row of
+totals or averages is left out of it, a column of phone numbers, IDs, years, postcodes or versions isn't charted, and
+neither is a number that reads two ways (€1.250 is 1250 in Dutch and 1.25 in English) unless another cell in its column
+settles it (€980,00 beside it, or 1.25).
 
 A bot can also draw a chart itself with the `chart` tool (spending by month, a price a check watched, a habit): a line
 or bars, up to four series and 100 points. In the app it shows under the reply with its numbers a tap away as a
 table; Telegram, Slack, Discord, Signal and WhatsApp get a picture of it after the reply, with one line in its place
-that gives the title and the main numbers, for anyone who can't see the picture. If the picture can't be drawn, the
-numbers go as a table instead. A chart is part of its reply: it's in the chat's history, search, export and the
+that gives the title and the main numbers, for anyone who can't see the picture. iMessage can't be sent pictures yet,
+so it gets only that line. If the picture can't be drawn, the numbers go as a table instead. A label in a script the
+picture's font lacks (Arabic, Hebrew, Chinese…) is numbered in it ("no. 2"); the line keeps the words. Wherever a reply
+is shown short or cut to a length (a phone's notification, a webhook, the digest, Today), a chart is that one line. A chart is part of its reply: it's in the chat's history, search, export and the
 Library as long as the reply is, and goes when the reply does. Not in incognito.
 
 Point at a chart (or tap it, or focus it and use the arrow keys) to read each value; a screen reader hears what the
-chart shows first. Each series has its own colour and shape, named in a legend.
+chart shows first. Each series has its own colour, named in a legend; a line's points also have a shape of their own.
 
 ## Photos, voice notes and files
 
