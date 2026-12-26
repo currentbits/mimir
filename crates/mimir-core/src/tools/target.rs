@@ -37,7 +37,7 @@ impl TargetRule {
             ("site", true) => format!("Opening any website outside {p}"),
             ("site", false) => format!("Opening {p}"),
             ("words", _) => format!("Sending anything with “{}” in it", masked(&self.pattern)),
-            ("amount", _) => format!("Amounts over {p} in a tool server's call"),
+            ("amount", _) => format!("Amounts over {p} sent to a tool server"),
             _ if self.exports_only() => format!("Files copied into {}", self.pattern),
             _ => format!("Writing, deleting or copying files in {}", self.pattern),
         }
@@ -48,9 +48,9 @@ impl TargetRule {
         match self.kind.as_str() {
             "email" => "It can't see an email sent through a website's own form.",
             "message" => "It can't see messages in chat apps or on a website. Numbers count as the same when their last 9 digits are.",
-            "site" => "It can't see a site a tool server visits by itself, or what a search lists. While it's set, ChatGPT's and Grok's own web search is off (it opens pages).",
-            "words" => "It can't see text in pictures or PDFs, or the words spelled out, split up or encoded. While it's set, the AI accounts' own web search is off.",
-            "amount" => "It checks fields named like amount, total, price, cost, fee or payment (and a value beside a currency). It can't see an amount typed into a website, and compares the number only, in any currency.",
+            "site" => "It can't see a site a tool server visits by itself, or what a search lists. While it's set, ChatGPT's and Grok's own web search is off.",
+            "words" => "It can't see text in pictures or PDFs, or the words spelled out, split up or encoded. While it's set, every AI account's own web search is off.",
+            "amount" => "It checks what the tool labels as an amount, total, price, cost, fee or payment. It can't see an amount typed into a website, and compares the number only, in any currency.",
             _ if self.exports_only() => "It checks only files copied there from a bot's workspace, as when it was set: add a files rule for the folder to cover every write.",
             _ => "It can't see a tool server that changes files without naming the place, or downloads on the bots' computer.",
         }
@@ -1171,7 +1171,7 @@ mod tests {
         for k in ["payment_id", "amount_id", "date_of_payment", "price_from_date", "amount_to_account_id", "pay_to", "pay_from_account", "account_to_charge", "total_days", "cost_center", "payment_reference", "price_code_to_use"] {
             assert!(hit(&ctx, "pay__transfer", json!({k: "20261226", "amount": 5})).is_none(), "{k}");
         }
-        assert!(target_rules(&db)[0].blind().contains("named like amount"));
+        assert!(target_rules(&db)[0].blind().contains("labels as an amount"));
         assert!(hit(&ctx, "pay__quote", json!({"amount": 5000})).is_some(), "a tool server's read too");
         assert!(set_target_rules(&db, &[rule("amount", "1.000")]).is_err(), "unclear: one or a thousand");
         assert_eq!(set_target_rules(&db, &[rule("amount", "€ 500")]).unwrap()[0].pattern, "500");

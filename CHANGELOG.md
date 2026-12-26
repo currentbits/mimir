@@ -77,7 +77,7 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   columns better too.
 - **Bots can draw charts,** say of spending by month or a price a check watched. In the app the numbers are one tap away;
   Telegram, Slack, Discord, Signal and WhatsApp get a picture with a line of the main numbers.
-- **Group chats with your bots.** Press **+** next to Chats and pick two to five. Start with a bot's name, or type @ and
+- **Group chats with your bots.** Press **+ Group** next to Chats and pick two to five. Start with a bot's name, or type @ and
   pick one, to choose who answers; otherwise the one that spoke last does. A bot can ask another to join. Each message gets
   at most four replies, one at a time, and Stop ends the round. Each bot keeps its own role, tools and approvals.
 

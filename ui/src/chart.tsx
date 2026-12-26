@@ -3,7 +3,7 @@
 // never the only cue), values at the lines' ends. Every point reads on hover, tap and the arrow keys, and a screen
 // reader hears a summary; the numbers are a tap away as a table (comparison.tsx).
 import './chart.css'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { describe, places, thin, tick, ticks, timeline, value as valueOf, type ChartData } from './chart.core'
 
 const TEXT = 11.5
@@ -111,6 +111,14 @@ export function Chart({ data }: { data: ChartData }) {
   // Beside the point, on the side with more room, so it never covers the title, the switch or the legend.
   const tipLeft = at === null || xOf(at) < w / 2
   const tipX = at === null ? 0 : xOf(at) + (tipLeft ? 12 : -12)
+  // Never past the chart's edge, where it would be cut off (a narrow phone): over the point then, but readable.
+  const tip = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = tip.current
+    if (!el) return
+    const own = el.offsetWidth
+    el.style.left = `${tipLeft ? Math.max(0, Math.min(tipX, w - own)) : Math.min(w, Math.max(tipX, own))}px`
+  }, [at, tipX, tipLeft, w])
   return (
     <figure className="chart" ref={box}>
       {k > 1
@@ -176,7 +184,7 @@ export function Chart({ data }: { data: ChartData }) {
           })}
         </svg>
         {at !== null && (
-          <div className={`chart-tip${tipLeft ? '' : ' flip'}`} style={{ left: tipX }} aria-hidden="true">
+          <div className={`chart-tip${tipLeft ? '' : ' flip'}`} ref={tip} aria-hidden="true">
             <b>{labels[at]}</b>
             {series.map((s, j) => (
               <span key={j}>

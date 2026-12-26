@@ -1,8 +1,8 @@
 // Group chats (#341): two to five of your bots in one chat, one answering at a time. Making and changing one (who
 // answers a message is addressed.ts).
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { invoke } from '../api'
-import { ask, Avatar, Icon } from '../ui'
+import { ask, Avatar, focusBack, Icon, keepTab } from '../ui'
 import type { Bot, Member } from '../types'
 import './group.css'
 
@@ -16,6 +16,9 @@ export function GroupDialog({ bots, chatId, name: was = '', members = [], onClos
   const [picked, setPicked] = useState<number[]>(members.filter(m => !m.gone).map(m => m.bot_id).filter(id => bots.some(b => b.id === id)))
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // Opened from a menu, what opened it is gone: the group's own button then.
+  const [opener] = useState(() => document.activeElement)
+  useEffect(() => () => focusBack(opener, '[data-testid="group-pill"]'), [opener])
   const ok = picked.length >= GROUP_MIN && picked.length <= GROUP_MAX
   const toggle = (id: number) => setPicked(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id])
   // In the order of the sidebar: its first bot answers a new group's first message.
@@ -33,7 +36,7 @@ export function GroupDialog({ bots, chatId, name: was = '', members = [], onClos
   return (
     <div className="ask-backdrop group-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}>
       <form className="ask-box group-box" role="dialog" aria-modal="true" aria-labelledby="group-title" data-testid="group-dialog"
-        onSubmit={e => { e.preventDefault(); save() }} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }}>
+        onSubmit={e => { e.preventDefault(); save() }} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } keepTab(e) }}>
         <h2 id="group-title" className="group-title"><Icon name="users" size={16} />{chatId ? 'Group chat' : 'New group chat'}</h2>
         <label className="field-label"><span>Name (optional)</span>
           <input className="input" value={name} maxLength={60} placeholder={bots.filter(b => ordered.includes(b.id)).map(b => b.name).join(', ') || 'Their names'} onChange={e => setName(e.target.value)} autoFocus /></label>

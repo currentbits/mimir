@@ -1,4 +1,4 @@
-import { useContext, useId, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useRef, useState } from 'react'
 import { invoke } from '../api'
 import { amountOf, fullTime, usd } from '../format'
 import { Group, Icon, Segmented } from '../ui'
@@ -148,7 +148,11 @@ export function MonthBudget({ scope, b, priced, listPrice, name, onSaved }: { sc
   const field = useRef<HTMLInputElement>(null)
   const errId = useId()
   const money = priced || b?.unit === 'usd'
+  // Saved by Enter or cleared: the field is made again with the new amount, and focus goes on in it.
+  const back = useRef(false)
+  useEffect(() => { if (!busy && back.current) { back.current = false; field.current?.focus() } }, [busy])
   const set = (amount: number | null, u: Unit = unit) => {
+    if (busy) return
     setBusy(true)
     invoke<Forecast>('forecast', { budget: { scope, unit: u, amount } }).then(f => { setErr(null); onSaved(f) }, e => setErr(String(e))).finally(() => setBusy(false))
   }
@@ -168,18 +172,18 @@ export function MonthBudget({ scope, b, priced, listPrice, name, onSaved }: { sc
       <label className="fc-budget-field">
         <span className="sr-only">Monthly budget for {name}{unit === 'usd' ? ', in dollars' : ', in thousands of tokens'}</span>
         {unit === 'usd' && <span className="hint" aria-hidden="true">$</span>}
-        <input ref={field} key={`${b?.amount ?? 'none'}-${unit}`} className="input mono" type="number" inputMode="decimal" min={0} step={unit === 'usd' ? 0.01 : 1} disabled={busy}
+        <input ref={field} key={`${b?.amount ?? 'none'}-${unit}`} className="input mono" type="number" inputMode="decimal" min={0} step={unit === 'usd' ? 0.01 : 1} readOnly={busy}
           placeholder="None" defaultValue={shown} aria-invalid={!!err} aria-describedby={err ? errId : undefined} data-testid={`month-budget-${scope}`}
-          onBlur={e => e.target.validity.badInput ? setErr('Enter a number.') : check(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
+          onBlur={e => e.target.validity.badInput ? setErr('Enter a number.') : check(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { back.current = true; e.currentTarget.blur() } }} />
       </label>
       {money
-        ? <select className="select fc-budget-unit" value={unit} disabled={busy} aria-label={`Unit of the monthly budget for ${name}`} data-testid={`month-budget-unit-${scope}`}
+        ? <select className="select fc-budget-unit" value={unit} aria-label={`Unit of the monthly budget for ${name}`} data-testid={`month-budget-unit-${scope}`}
             onChange={e => { const u = e.target.value as Unit; setUnit(u); if (field.current?.value.trim()) check(field.current.value, u) }}>
             <option value="usd">a month</option><option value="tokens">k tokens a month</option>
           </select>
         : <span className="hint" aria-hidden="true">k a month</span>}
       {b && (
-        <button type="button" className="btn btn-sm btn-ghost fc-budget-clear" disabled={busy} onClick={() => set(null)}
+        <button type="button" className="btn btn-sm btn-ghost fc-budget-clear" onClick={() => { back.current = true; set(null) }}
           aria-label={`Remove the monthly budget for ${name}`} data-testid={`month-budget-clear-${scope}`}>
           <Icon name="x" size={13} />
         </button>

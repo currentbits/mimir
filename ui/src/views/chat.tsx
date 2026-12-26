@@ -996,7 +996,7 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
               </Empty>
             ) : group ? (
               bots.length < 2 ? <Empty icon="users" title="This group needs two bots">Add a bot with the group button at the top, so one of them can answer.</Empty>
-              : <Empty icon={<span className="group-faces" aria-hidden="true">{bots.map(b => <Avatar key={b.id} id={b.id} name={b.name} size={36} still />)}</span>} title={bots.length > 3 ? `Talk to these ${bots.length} bots` : `Talk to ${bots.map(b => b.name).join(' and ')}`}>
+              : <Empty icon={<span className="group-faces" aria-hidden="true">{bots.map(b => <Avatar key={b.id} id={b.id} name={b.name} size={36} still />)}</span>} title={bots.length > 3 ? `Talk to these ${bots.length} bots` : `Talk to ${bots.slice(0, -1).map(b => b.name).join(', ')} and ${bots[bots.length - 1]?.name}`}>
                 One answers at a time: the one you name (“{bots[1].name}, …” or @{bots[1].name}) or pick, else the one that spoke last. A bot can bring in another; after four replies it’s your turn.
               </Empty>
             ) : local ? (
@@ -1055,7 +1055,7 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
               <div className="send-failed">
                 <div className="sf-text"><b>{errBot !== null && `${botOf(errBot).name}: `}{f.title}</b>
                   <details className="inbox-raw"><summary>Details</summary><code className="selectable">{err}</code></details></div>
-                {f.fix === 'bot' && openBot && <button className="btn btn-sm" onClick={() => openBot(errBot ?? botId)}>{f.fixLabel}{errBot !== null && ` (${botOf(errBot).name})`}</button>}
+                {f.fix === 'bot' && openBot && <button className="btn btn-sm" onClick={() => openBot(errBot ?? botId)}>{f.fixLabel}</button>}
                 {failed && <button className="btn btn-sm" onClick={() => send(failed)}><Icon name="retry" size={13} />Try again</button>}
               </div>
             )

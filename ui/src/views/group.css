@@ -18,10 +18,10 @@
   .group-check { min-height: 44px; }
 }
 /* The sidebar's way to make one, beside its Chats heading. */
-.rail-label .label-add { display: grid; place-items: center; width: 22px; height: 22px; margin: -4px -4px -4px 0; border: 0; border-radius: 6px; background: none; color: var(--text-3); }
+.rail-label .label-add { display: inline-flex; align-items: center; justify-content: center; gap: 3px; height: 22px; padding: 0 6px; margin: -4px -4px -4px 0; font: inherit; border: 0; border-radius: 6px; background: none; color: var(--text-3); }
 .rail-label .label-add:hover { background: var(--hover); color: var(--text); }
 @media (pointer: coarse) {
-  .rail-label .label-add { width: 44px; height: 44px; margin: -14px -12px -14px 0; }
+  .rail-label .label-add { min-width: 44px; height: 44px; padding: 0 12px; margin: -14px -12px -14px 0; }
 }
 /* Under the app's own confirmations (Clear, Delete), which open on top of it. */
 .group-backdrop { z-index: 99; }

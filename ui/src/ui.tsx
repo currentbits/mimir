@@ -278,26 +278,41 @@ export function askText(text: string, value = '', ok = 'Save'): Promise<string |
   return new Promise(res => (show ? show({ text, ok, danger: false, value, done: res }) : res(window.prompt(text, value))))
 }
 
+/** Tab stays inside a dialog: past its last control comes the first, and back. */
+export function keepTab(e: { key: string; shiftKey: boolean; target: EventTarget; currentTarget: HTMLElement; preventDefault: () => void }) {
+  if (e.key !== 'Tab') return
+  const fields = [...e.currentTarget.querySelectorAll<HTMLElement>('input,button,select,textarea')].filter(f => !(f as HTMLInputElement).disabled)
+  const first = fields[0], last = fields[fields.length - 1]
+  if (e.shiftKey && e.target === first) { e.preventDefault(); last.focus() }
+  if (!e.shiftKey && e.target === last) { e.preventDefault(); first.focus() }
+}
+
+/** After a dialog: focus back on what opened it (else `fallback`), unless something else took it. */
+export function focusBack(opener: Element | null, fallback?: string) {
+  requestAnimationFrame(() => {
+    if (document.activeElement && document.activeElement !== document.body) return
+    const to = opener instanceof HTMLElement && opener !== document.body && opener.isConnected ? opener : fallback ? document.querySelector<HTMLElement>(fallback) : null
+    to?.focus({ preventScroll: true })
+  })
+}
+
 export function AskHost() {
   const [a, setA] = useState<Asking | null>(null)
+  const opener = useRef<Element | null>(null)
   const [val, setVal] = useState('')
   useEffect(() => {
     // A second question while one is open replaces it; the first counts as cancelled (its caller isn't left waiting).
-    show = x => { setVal(x.value ?? ''); setA(old => { old?.done(null); return x }) }
+    show = x => { if (!document.querySelector('.ask-host')) opener.current = document.activeElement; setVal(x.value ?? ''); setA(old => { old?.done(null); return x }) }
     return () => { show = null }
   }, [])
   if (!a) return null
-  const close = (v: string | null) => { setA(null); a.done(v) }
+  const close = (v: string | null) => { setA(null); a.done(v); focusBack(opener.current) }
   return (
-    <div className="ask-backdrop" onMouseDown={e => e.target === e.currentTarget && close(null)}>
+    <div className="ask-backdrop ask-host" onMouseDown={e => e.target === e.currentTarget && close(null)}>
       <form className="ask-box" role="alertdialog" aria-modal="true" aria-label={a.text}
         onSubmit={e => { e.preventDefault(); close(a.value !== undefined ? val : '') }} onKeyDown={e => {
           if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(null) }
-          if (e.key !== 'Tab') return
-          const fields = e.currentTarget.querySelectorAll<HTMLElement>('input,button')
-          const first = fields[0], last = fields[fields.length - 1]
-          if (e.shiftKey && e.target === first) { e.preventDefault(); last.focus() }
-          if (!e.shiftKey && e.target === last) { e.preventDefault(); first.focus() }
+          keepTab(e)
         }}>
         <p>{a.text}</p>
         {a.value !== undefined && <input className="input" autoFocus value={val} onChange={e => setVal(e.target.value)} aria-label={a.text} />}

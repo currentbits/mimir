@@ -764,7 +764,7 @@ function Main() {
           {otherBots.length > 0 && <div className="rail-label">Bots</div>}
           {otherBots.map(botRow)}
           {(otherChats.length > 0 || botList.length >= 2) && <div className="rail-label">Chats
-            {botList.length >= 2 && <button type="button" className="label-add" onClick={() => setGroupEdit({})} aria-label="New group chat" title="New group chat: two to five of your bots together"><Icon name="plus" size={13} /></button>}</div>}
+            {botList.length >= 2 && <button type="button" className="label-add" onClick={() => setGroupEdit({})} aria-label="New group chat" title="New group chat: two to five of your bots together"><Icon name="plus" size={13} /><span>Group</span></button>}</div>}
           {otherChats.map(chatRow)}
           {list.length <= 1 && <p className="rail-hint">Telegram, Slack and Discord chats appear here once you pair them.</p>}
         </div>

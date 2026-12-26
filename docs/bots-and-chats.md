@@ -446,7 +446,7 @@ as your own words.
 
 ## Group chats with several bots
 
-With two or more bots, the **+** next to *Chats* in the sidebar makes a group chat: tick 2 to 5 of your bots and give it
+With two or more bots, **+ Group** next to *Chats* in the sidebar makes a group chat: tick 2 to 5 of your bots and give it
 a name if you like (else it's called after its bots as they are now, "Ada, Scout and Nora"). It sits with your other chats and is yours like
 the app's own chat: it shows in Today, Search, Activity and Library, and has its own memory, files, routines and run
 log. Its name at the top of the chat (or **Change group…** in the chat's menu) renames it, adds or removes a bot, clears
