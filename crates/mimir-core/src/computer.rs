@@ -670,8 +670,11 @@ fn kept() -> std::sync::MutexGuard<'static, Option<Kept>> {
     g
 }
 
-/// Keep what was shown for Try again (replacing any kept before).
+/// Keep what was shown for Try again (replacing any kept before). Not when a new showing has started since: that drops it.
 pub fn teach_keep(bot: i64, chat: i64, steps: Vec<String>) {
+    if teaching().is_some() {
+        return;
+    }
     let id = RECORDINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     *kept() = Some(Kept { bot, chat, steps, until: std::time::Instant::now() + Duration::from_secs(KEEP_SECS), id });
     // Gone after the hour even if nobody comes back to it.
@@ -691,9 +694,26 @@ pub fn teach_retry() -> Option<(i64, i64, Shown)> {
     kept().take().map(|k| (k.bot, k.chat, Shown { steps: k.steps, shots: vec![] }))
 }
 
-/// Whether there are steps to try again.
-pub fn teach_kept() -> bool {
-    kept().is_some()
+/// The bot whose steps are kept to try again, if any are.
+pub fn teach_kept() -> Option<i64> {
+    kept().as_ref().map(|k| k.bot)
+}
+
+/// Keeps the steps for Try again when dropped, unless told not to: also when drafting is cut off on the way (the page
+/// closed, the connection lost).
+pub(crate) struct KeepSteps {
+    pub bot: i64,
+    pub chat: i64,
+    pub steps: Vec<String>,
+    pub keep: bool,
+}
+
+impl Drop for KeepSteps {
+    fn drop(&mut self) {
+        if self.keep {
+            teach_keep(self.bot, self.chat, std::mem::take(&mut self.steps));
+        }
+    }
 }
 
 /// Discard: the recording, if one is going, and any kept steps.
@@ -1427,20 +1447,23 @@ mod tests {
         // Kept steps: for that bot and chat, taken once, without the password; gone on Discard, a new start or after an hour.
         assert!(!steps.join("\n").contains("hunter2"));
         super::teach_keep(2, 7, steps.clone());
-        assert!(super::teach_kept());
+        assert_eq!(super::teach_kept(), Some(2));
         let (bot, chat, again) = super::teach_retry().unwrap();
         assert_eq!((bot, chat, &again.steps, again.shots.len()), (2, 7, &steps, 0));
         assert!(super::teach_retry().is_none());
         super::teach_keep(2, 7, steps.clone());
         super::teach_discard();
-        assert!(!super::teach_kept());
+        assert!(super::teach_kept().is_none());
         super::teach_keep(2, 7, steps.clone());
         super::teach_start();
+        assert!(super::teach_kept().is_none());
+        super::teach_keep(2, 7, steps.clone());
+        assert!(super::teach_kept().is_none(), "an earlier draft failing while you show it again");
         super::teach_discard();
-        assert!(!super::teach_kept());
+        assert!(super::teach_kept().is_none());
         super::teach_keep(2, 7, steps);
         super::held(&super::KEPT).as_mut().unwrap().until = std::time::Instant::now();
-        assert!(!super::teach_kept() && super::teach_retry().is_none(), "an hour on");
+        assert!(super::teach_kept().is_none() && super::teach_retry().is_none(), "an hour on");
         // Left behind by a quit: at start-up only the files Mimir named itself go.
         let ours = [shot("teach-1767000000-0a1b2c3d.jpg"), shot("teach-1-ffffffff.jpg")];
         let others = [shot("teach-notes.jpg"), shot("teach-1-0a1b2c3.jpg"), shot("teach-1-0a1b2c3d.jpg.txt"), shot("photo-5.jpg"), shot("screen-1-0a1b2c3d.jpg")];

@@ -161,8 +161,8 @@ impl Db {
         let c = self.c();
         let mut st = c.prepare(&format!(
             "SELECT id, bot_id, name, description, body, run_id, status, created_at, kind, reason, replaces,
-               (SELECT count(*) FROM skill_uses u JOIN skills v ON v.id = u.skill_id WHERE coalesce(v.line, v.id) = coalesce(skills.line, skills.id)),
-               (SELECT max(u.ts) FROM skill_uses u JOIN skills v ON v.id = u.skill_id WHERE coalesce(v.line, v.id) = coalesce(skills.line, skills.id)), outside
+               (SELECT count(*) FROM skills v CROSS JOIN skill_uses u ON u.skill_id = v.id WHERE coalesce(v.line, v.id) = coalesce(skills.line, skills.id)),
+               (SELECT max(u.ts) FROM skills v CROSS JOIN skill_uses u ON u.skill_id = v.id WHERE coalesce(v.line, v.id) = coalesce(skills.line, skills.id)), outside
              FROM skills WHERE {sql} ORDER BY id"
         ))?;
         let v = st
@@ -227,13 +227,15 @@ impl Db {
         let owner = match &proposal {
             Some(p) if accept && p.kind != "retire" => {
                 let same = self.skills_where("scope=?1 AND status='active' AND lower(name)=lower(?2) AND id != ?3", params![scope, p.name, id])?;
-                // A fix of a skill retired or removed since: applying it would bring the skill back without a word.
-                if p.kind == "patch" && same.is_empty() {
-                    bail!("“{}” isn't in use any more, so this fix can't be applied. Bring the skill back first, or dismiss the fix.", p.name);
-                }
                 let own: Vec<i64> = same.iter().filter(|o| o.bot_id != 0).map(|o| o.bot_id).collect();
                 if p.bot_id != 0 || own.is_empty() {
-                    same.iter().find(|o| o.bot_id == p.bot_id || o.bot_id == 0).map(|o| o.bot_id)
+                    let has = same.iter().find(|o| o.bot_id == p.bot_id || o.bot_id == 0).map(|o| o.bot_id);
+                    // A fix of a skill retired or removed since (another bot's of that name isn't it): applying it would
+                    // bring the skill back without a word.
+                    if p.kind == "patch" && has.is_none() {
+                        bail!("“{}” isn't in use any more, so this fix can't be applied. Bring the skill back first, or dismiss the fix.", p.name);
+                    }
+                    has
                 } else if p.kind == "patch" && own.len() == 1 && !same.iter().any(|o| o.bot_id == 0) {
                     Some(own[0])
                 } else {
@@ -588,7 +590,8 @@ pub(super) fn migrate_skills_v26(c: &Connection) -> Result<()> {
     c.execute_batch(
         "UPDATE skills SET line = (SELECT min(o.id) FROM skills o WHERE o.scope=skills.scope AND o.bot_id=skills.bot_id AND lower(o.name)=lower(skills.name)
            AND o.kind != 'retire' AND o.status IN ('active','removed')) WHERE line IS NULL AND kind != 'retire' AND status IN ('active','removed');
-         CREATE INDEX IF NOT EXISTS skill_uses_skill ON skill_uses(skill_id);",
+         CREATE INDEX IF NOT EXISTS skill_uses_skill ON skill_uses(skill_id);
+         CREATE INDEX IF NOT EXISTS skills_line ON skills(coalesce(line, id));",
     )?;
     Ok(())
 }
@@ -786,6 +789,10 @@ mod tests {
         d.skill_decide(s, v3, true).unwrap();
         let k = d.skills_active(s, 1).unwrap().pop().unwrap();
         assert_eq!((k.id, k.uses, k.last_used), (v3, 2, last));
+        // Read for every reply, so counted through the indexes, never by going over every use.
+        let plan: Vec<String> = d.c().prepare("EXPLAIN QUERY PLAN SELECT (SELECT count(*) FROM skills v CROSS JOIN skill_uses u ON u.skill_id = v.id WHERE coalesce(v.line, v.id) = coalesce(skills.line, skills.id)) FROM skills")
+            .unwrap().query_map([], |r| r.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert!(plan.iter().any(|l| l.contains("skills_line")) && plan.iter().any(|l| l.contains("skill_uses_skill")), "{plan:?}");
         // Each version keeps its own runs as evidence: a run that read an old one isn't the new one's trouble.
         d.log(1, 0, "user", "No, that's wrong", None).unwrap();
         assert!(d.skill_troubles(s, 0, 0).unwrap().iter().all(|t| t.run_id != r2));
@@ -849,6 +856,10 @@ mod tests {
         let e = d.skill_decide(s, fix, true).unwrap_err().to_string();
         assert!(e.contains("isn't in use any more"), "{e}");
         assert!(d.skills_active(s, 1).unwrap().is_empty());
+        // Another bot's skill of that name isn't the one it fixes.
+        let theirs = d.skill_propose(s, 2, "Book padel", "When asked to book padel", "1. Ask the coach", None).unwrap().unwrap();
+        d.skill_decide(s, theirs, true).unwrap();
+        assert!(d.skill_decide(s, fix, true).is_err() && d.skills_active(s, 1).unwrap().is_empty());
         assert!(d.skill_decide(s, fix, false).unwrap(), "it can still be dismissed");
         // A name that makes no "/" command is refused.
         assert!(d.skill_propose(s, 1, "!!!", "When shouting", "1. Shout", None).is_err());
@@ -876,7 +887,7 @@ mod tests {
         Connection::open(&p)
             .unwrap()
             .execute_batch(
-                "DROP INDEX skill_uses_skill; ALTER TABLE skills DROP COLUMN removed_at; ALTER TABLE skills DROP COLUMN restored_at;
+                "DROP INDEX skill_uses_skill; DROP INDEX skills_line; ALTER TABLE skills DROP COLUMN removed_at; ALTER TABLE skills DROP COLUMN restored_at;
                  ALTER TABLE skills DROP COLUMN line; ALTER TABLE skills DROP COLUMN held_since; PRAGMA user_version = 25",
             )
             .unwrap();

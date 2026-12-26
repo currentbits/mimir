@@ -318,14 +318,13 @@ pub(crate) fn skill_md_propose(db: &Db, scope: &str, bot: i64, origin: &str, nam
 }
 
 /// Teach by showing: draft a skill from what you did on the bots' computer (the steps, and a few click screenshots,
-/// deleted when `shown` goes). A proposal, like any taught skill. When the draft fails (the model call, or a reply with
-/// no skill in it), the steps are kept for Try again (`computer::teach_keep`); the screenshots never are.
+/// deleted when `shown` goes). A proposal, like any taught skill. When the draft fails (the model call, a reply with no
+/// skill in it) or is cut off, the steps are kept for Try again (`computer::KeepSteps`); the screenshots never are.
 pub async fn teach_shown(db: &Db, provider: &Provider, bot: i64, chat: i64, mut shown: crate::computer::Shown) -> Result<Option<i64>> {
     let text = format!("A recording of the person doing the task on a computer, step by step:\n{}", shown.steps.join("\n"));
+    let mut again = crate::computer::KeepSteps { bot, chat, steps: std::mem::take(&mut shown.steps), keep: true };
     let r = teach_from(db, provider, bot, chat, "what you showed on the bots' computer", &text, shown.shots.clone()).await;
-    if r.as_ref().is_err_and(|e| e.downcast_ref::<Undrafted>().is_some()) {
-        crate::computer::teach_keep(bot, chat, std::mem::take(&mut shown.steps));
-    }
+    again.keep = r.as_ref().is_err_and(|e| e.downcast_ref::<Undrafted>().is_some());
     r
 }
 
@@ -1281,10 +1280,18 @@ mod tests {
         let (_, _, again) = crate::computer::teach_retry().unwrap();
         let id = teach_shown(&db, &up, 1, 4, again).await.unwrap().unwrap();
         assert_eq!(db.skill_proposal("chat:4", id).unwrap().unwrap().name, "Book a court");
-        assert!(!crate::computer::teach_kept(), "dropped on success");
+        assert!(crate::computer::teach_kept().is_none(), "dropped on success");
+        // Cut off while the AI is still writing (the page was closed): kept, and the screenshot gone.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow = Provider::new("openai", Some("m".into()), Some(format!("http://{}/v1", silent.local_addr().unwrap())), Some("k".into()), home.clone()).unwrap();
+        std::fs::write(&shot, b"jpg").unwrap();
+        let shown = crate::computer::Shown { steps: steps.clone(), shots: vec![shot.clone()] };
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(300), teach_shown(&db, &slow, 1, 4, shown)).await.is_err());
+        assert!(!shot.exists());
+        assert_eq!(crate::computer::teach_retry().unwrap().2.steps, steps);
         let shown = crate::computer::Shown { steps, shots: vec![] };
         assert!(teach_shown(&db, &up, 1, 4, shown).await.unwrap_err().to_string().contains("already waiting"));
-        assert!(!crate::computer::teach_kept(), "trying again wouldn't help");
+        assert!(crate::computer::teach_kept().is_none(), "trying again wouldn't help");
         let _ = std::fs::remove_dir_all(&home);
     }
 

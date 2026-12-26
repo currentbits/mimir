@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '../api'
-import { Avatar, Empty, Icon } from '../ui'
+import { Avatar, Empty, focusBack, Icon } from '../ui'
 import type { Bot, Chat } from '../types'
 
 /** Keys from the browser → xdotool names. Printable characters are typed instead. */
@@ -25,8 +25,8 @@ export function ComputerView({ bots, chats, chatName }: { bots: Bot[]; chats: Ch
     invoke<number | null>('computer_teach', { action, botId: forBot, chatId: forChat }).then(
       id => setTeach(drafting ? { done: id ? 'Drafted. It’s waiting for you in Memory → Skills of that chat.' : 'A version of that skill is already waiting in Memory → Skills.' } : {}),
       e => setTeach({ err: String(e) }))
-      // The buttons pressed may be gone: the outcome takes the focus.
-      .finally(() => { if (drafting) setTimeout(() => said.current?.focus()) })
+      // The button pressed is gone or was switched off: the outcome takes the focus, unless you went on to something else.
+      .finally(() => { if (drafting) setTimeout(() => focusBack(said.current)) })
   }
   const t = shot?.teaching
   const mmss = (n: number) => `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`
