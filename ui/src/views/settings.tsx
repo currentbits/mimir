@@ -7,7 +7,7 @@ import { SignInChatGPT, SignInGrok, ConnectOpenRouter, SignInBrowser } from './a
 import { useLoad, Bots, SECRETS_AT, LOCAL } from '../shared'
 import type { Bot, ComputerStatus, Chat, Account, ToolServer, Grant, Preview } from '../types'
 import { DIRECTORY, type Listed } from '../directory'
-import { UsageForecast } from './forecast'
+import { MonthBudget, UsageForecast, type Forecast } from './forecast'
 import { CloudCalendar } from './cloud-calendar'
 import { WebPush, webPushSignOut } from './web-push'
 import './forms.css'
@@ -18,7 +18,7 @@ export type Rule = { tool: string; description: string; action: 'always' | 'allo
 
 /** Words a setting goes by besides its own text, so a search finds it ("token" → AI keys, "2fa"…). */
 export const SETTING_WORDS: Record<string, string> = {
-  'AI keys': 'api key token openai openrouter xai grok anthropic model provider chatgpt sign in plan',
+  'AI keys': 'api key token openai openrouter xai grok anthropic model provider chatgpt sign in plan subscription quota five hour weekly usage limit window share left',
   'Email': 'mail imap smtp gmail icloud fastmail inbox app password send draft',
   'Calendar': 'caldav icloud fastmail nextcloud events schedule google outlook microsoft',
   'Read your calendar': 'google outlook microsoft 365 events schedule sign in add events',
@@ -26,8 +26,9 @@ export const SETTING_WORDS: Record<string, string> = {
   'Web search': 'brave searxng google internet search engine x twitter tweets posts bearer token',
   'Scanned PDFs': 'ocr scan local model ollama dots.ocr vision photos pages private',
   'Daily digest': 'quiet hours notifications summary weekly review do not disturb',
-  'Limits': 'cap budget tokens cost usage limit plan subscription quota five hour weekly cheaper model haiku',
-  'Usage forecast': 'budget forecast projection history trend tokens per routine cap estimate month spend warning',
+  'Limits': 'cap budget monthly month dollars money tokens cost usage limit plan subscription quota five hour weekly cheaper model haiku',
+  'Usage forecast': 'budget monthly forecast projection history trend tokens per routine bot account channel cap estimate month spend spent this month warning',
+  'Replies': 'fresh start quiet spell stop reply nothing happens stall time limit',
   'Permissions': 'allow ask deny approve rules tools safety always',
   'Active access': 'grant grants revoke always allow task 24 hours expire exceptions don\'t ask me first hands off',
   'What would happen?': 'preview simulate check test permission would ask allow deny outside content sensitive email recipients',
@@ -161,9 +162,10 @@ export function SettingsView({ onComputer, find = '' }: { onComputer: () => void
         {!inDesktop && <WebPush />}
         <MainBotSettings />
         <LimitsSettings />
-        <MoreSettings section="general" names={['Decisions', 'Language']}>
+        <MoreSettings section="general" names={['Decisions', 'Language', 'Replies']}>
           <DecisionsSettings />
           <LanguageSettings />
+          <RepliesSettings />
         </MoreSettings>
         </div>
         <div className="set-cat" data-cat="ai">
@@ -497,39 +499,66 @@ type Windows = { at: number; status: string; windows: { name: string; used: numb
 
 const WINDOW_NAME: Record<string, string> = { five_hour: '5-hour window', seven_day: 'Weekly', seven_day_opus: 'Weekly (Opus)', seven_day_sonnet: 'Weekly (Sonnet)' }
 
-/** Daily caps on what routines may use, and the AI plan's own windows where the AI reports them. */
+/** The forecast, loaded again when `version` changes (a cap saved), and the answer to a change made here meanwhile. */
+function useForecast(version: number) {
+  const st = useLoad(() => invoke<Forecast>('forecast', {}), [version], 60000)
+  const [saved, setResult] = useState<{ data: Forecast; base: Forecast | null; version: number } | null>(null)
+  const f = saved && saved.version === version && saved.base === st.data ? saved.data : st.data
+  return { f, error: st.error, onSaved: (data: Forecast) => setResult({ data, base: st.data, version }) }
+}
+
 const KIND_NAME: Record<string, string> = { claude: 'Claude', codex: 'ChatGPT / Codex', grok: 'Grok', api: 'API key' }
 
+/** Daily caps and monthly budgets on what runs on its own, as one table, and the lighter model for routines. The
+ *  forecast below loads again against each cap saved. */
 function LimitsSettings() {
   const [caps, setCaps] = useState<Caps | null>(null)
-  const [win, setWin] = useState<Windows | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [models, setModels] = useState<{ kind: string; model: string }[]>([])
-  const [fresh, setFresh] = useState<number | null>(null)
-  const [stall, setStall] = useState<number | null>(null)
-  // Each cap saved: the forecast below loads again against it.
   const [capsSaved, setCapsSaved] = useState(0)
+  const fc = useForecast(capsSaved)
   useEffect(() => {
     invoke<{ kind: string; model: string }[]>('routine_model').then(setModels, () => {})
     invoke<Caps>('caps').then(setCaps, () => {})
-    invoke<Windows | null>('ai_windows').then(setWin, () => {})
+  }, [])
+  const save = (k: keyof Caps, v: string) => invoke<Caps>('caps', { [k]: v.trim() ? Math.max(0, Math.round(Number(v) * 1000)) : 0 }).then(c => { setCaps(c); setMsg(null); setCapsSaved(n => n + 1) }, e => setMsg(String(e)))
+  const day = (k: keyof Caps, title: string) => caps && <span className="limit-cap"><input className="input mono" type="number" min={0} step={10} aria-label={`${title}: daily cap, in thousands of tokens`} placeholder="No cap" style={{ width: 84 }}
+    defaultValue={caps[k] ? caps[k]! / 1000 : ''} onBlur={e => save(k, e.target.value)} /><span className="hint">k a day</span></span>
+  const field = (k: keyof Caps, title: string, desc: string, month?: ReactNode) => (
+    <Row icon={<Icon name="activity" size={15} />} title={title} desc={desc}>{month ? <span className="limit-caps">{day(k, title)}{month}</span> : day(k, title)}</Row>
+  )
+  const m = fc.f?.month
+  return (
+    <>
+    <Group title="Limits" note={msg ?? 'What runs on its own (routines, hand-offs between bots, goals’ follow-ups, the memory tidy-up) may use in a day and in a month. When one is reached it waits, until midnight for a daily cap and until the 1st for a monthly budget, or until you let it go on in Needs you, which also tells you at 50, 75 and 90% of a monthly budget. Your own messages are always answered; people you share a bot with wait. Monthly budgets for each bot and routine are under This month below.'}>
+      {field('day', 'All bots together', 'Everything, every bot.', m && <MonthBudget scope="all" b={m.all} priced={m.priced} listPrice={m.list_price} name="all bots together" onSaved={fc.onSaved} />)}
+      {field('bot', 'Each bot', 'Replies included; only what it runs on its own waits.')}
+      {field('routine', 'Each routine', 'One routine’s runs.')}
+      {field('person', 'Each person', 'Replies to one guest or family member, in their own chat and a family group together. Over it they get a short note, and Needs you asks whether to allow more today.')}
+      {models.map(m => (
+        <Row key={m.kind} icon={<Icon name="wand" size={15} />} title={models.length > 1 ? `Model for routines (${KIND_NAME[m.kind] ?? m.kind})` : 'Model for routines'}
+          desc="A lighter model of the same account (e.g. haiku, gpt-5-mini) makes every routine and each chat’s summary line cheaper, and your plan's windows last longer. Rehearse a routine to see if it's good enough. Blank: the bot's own model.">
+          <input className="input" style={{ width: 170 }} placeholder="Same as the bot" aria-label={`Model for routines (${m.kind})`} defaultValue={m.model}
+            onBlur={e => e.target.value.trim() !== m.model && invoke<{ kind: string; model: string }[]>('routine_model', { kind: m.kind, model: e.target.value }).then(v => { setModels(v); setMsg(null) }, er => setMsg(String(er)))} />
+        </Row>
+      ))}
+    </Group>
+    <UsageForecast f={fc.f} error={fc.error} onSaved={fc.onSaved} />
+    </>
+  )
+}
+
+/** When a long reply is stopped, and when a quiet chat starts afresh: moved here from Limits, which is about spending. */
+function RepliesSettings() {
+  const [msg, setMsg] = useState<string | null>(null)
+  const [fresh, setFresh] = useState<number | null>(null)
+  const [stall, setStall] = useState<number | null>(null)
+  useEffect(() => {
     invoke<number>('fresh_after_hours').then(setFresh, () => {})
     invoke<number>('stall_secs').then(setStall, () => {})
   }, [])
-  const save = (k: keyof Caps, v: string) => invoke<Caps>('caps', { [k]: v.trim() ? Math.max(0, Math.round(Number(v) * 1000)) : 0 }).then(c => { setCaps(c); setMsg(null); setCapsSaved(n => n + 1) }, e => setMsg(String(e)))
-  const field = (k: keyof Caps, title: string, desc: string) => (
-    <Row icon={<Icon name="activity" size={15} />} title={title} desc={desc}>
-      {caps && <><input className="input mono" type="number" min={0} step={10} aria-label={title} placeholder="No cap" style={{ width: 96 }}
-        defaultValue={caps[k] ? caps[k]! / 1000 : ''} onBlur={e => save(k, e.target.value)} /><span className="hint">k tokens a day</span></>}
-    </Row>
-  )
   return (
-    <>
-    <Group title="Limits" note={msg ?? 'Caps on what routines and the people you share bots with use in a day. After a run reaches a cap, the next routine waits until midnight or until you allow more in the Inbox. A cap never stops a reply to your own message. Tokens read back from the AI’s cache count a tenth, as they’re billed; each routine shows what it uses on average.'}>
-      {field('routine', 'Each routine', 'What one routine may use in a day.')}
-      {field('bot', 'Each bot', 'What one bot may use in a day, replies included; only its routines pause.')}
-      {field('day', 'All bots together', 'Everything, every bot, in a day.')}
-      {field('person', 'Each person', 'What replies to one guest or family member may use in a day, in their own chat and a family group together. Over it they get a short note, and Needs you asks whether to allow more today.')}
+    <Group title="Replies" note={msg ?? undefined}>
       <Row icon={<Icon name="clock" size={15} />} title="Fresh start after a quiet spell"
         desc="When a Telegram, Slack or Discord chat has been quiet this long, the next message starts a new conversation with a short note on where you left off. Each reply re-sends less. 0: never.">
         {fresh !== null && <><input className="input mono" type="number" min={0} max={720} aria-label="Fresh start after" style={{ width: 72 }} defaultValue={fresh}
@@ -542,20 +571,7 @@ function LimitsSettings() {
           {[...new Set([0, 300, 600, 900, 1800, stall])].sort((a, b) => a - b).map(v => <option key={v} value={v}>{v === 0 ? 'Off' : v < 60 ? `${v} s` : `${Math.round(v / 60)} min`}</option>)}
         </select>}
       </Row>
-      {models.map(m => (
-        <Row key={m.kind} icon={<Icon name="wand" size={15} />} title={models.length > 1 ? `Model for routines (${KIND_NAME[m.kind] ?? m.kind})` : 'Model for routines'}
-          desc="A lighter model of the same account (e.g. haiku, gpt-5-mini) makes every routine cheaper, and your plan's windows last longer. Rehearse a routine to see if it's good enough. Blank: the bot's own model.">
-          <input className="input" style={{ width: 170 }} placeholder="Same as the bot" aria-label={`Model for routines (${m.kind})`} defaultValue={m.model}
-            onBlur={e => e.target.value.trim() !== m.model && invoke<{ kind: string; model: string }[]>('routine_model', { kind: m.kind, model: e.target.value }).then(v => { setModels(v); setMsg(null) }, er => setMsg(String(er)))} />
-        </Row>
-      ))}
-      {win && win.windows.length > 0 && (
-        <Row icon={<Icon name="clock" size={15} />} title="Your Claude plan"
-          desc={`${win.windows.map(w => `${WINDOW_NAME[w.name] ?? w.name.replace(/_/g, ' ')}: ${Math.round(w.used * 100)}% used, resets ${fullTime(w.resets_at)}`).join(' · ')}. As Claude Code reported it ${ago(win.at)}; when a window is used up, routines wait until it resets.`} />
-      )}
     </Group>
-    <UsageForecast version={capsSaved} />
-    </>
   )
 }
 
@@ -642,6 +658,8 @@ function ApiKeySettings() {
   const [err, setErr] = useState<string | null>(null)
   const load = () => invoke<Record<string, boolean>>('api_keys').then(h => setHas(h ?? {}), e => setErr(String(e)))
   useEffect(() => { load() }, [])
+  // How much of the Claude plan's windows is used: only Claude Code reports it (no other account tells Mimir).
+  const win = useLoad(() => invoke<Windows | null>('ai_windows'), [], 60000).data
   const save = (kind: string, k: string) => invoke('set_api_key', { kind, key: k }).then(() => { load(); loadGrok() })
     .then(() => { setKey(''); setOpen(null); setErr(null); setMsg({ ...msg, [kind]: k ? 'Key saved' : 'Key removed' }) }, e => setErr(String(e)))
   return (
@@ -656,6 +674,10 @@ function ApiKeySettings() {
           <button className="btn btn-sm btn-ghost btn-danger" onClick={() => invoke('chatgpt_sign_out').then(loadGrok, e => setErr(String(e)))}>Sign out</button>
         </>)
       })()}
+      {win && win.windows.length > 0 && (
+        <Row icon={<Icon name="clock" size={15} />} title="Claude plan"
+          desc={`${win.windows.map(w => `${WINDOW_NAME[w.name] ?? w.name.replace(/_/g, ' ')}: ${Math.round(w.used * 100)}% used, resets ${fullTime(w.resets_at)}`).join(' · ')}. As Claude Code reported it ${ago(win.at)}; when a window is used up, routines wait until it resets.`} />
+      )}
       <Row icon={<Icon name="user" size={15} />} title="Grok subscription"
         desc={!grok ? 'Checking…' : !grok.installed ? 'Install Grok Build to use your SuperGrok or X Premium+ plan' : grok.signed_in ? 'Signed in for Mimir' : 'Not signed in'}>
         {grok?.installed && !grok.signed_in && <SignInGrok onDone={loadGrok} />}

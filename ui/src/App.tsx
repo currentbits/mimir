@@ -820,7 +820,7 @@ function Main() {
             {view === 'library' && <LibraryView initial={itemOf(focus)} chat={focus?.startsWith('chat:') ? Number(focus.slice(5)) : undefined} bots={botList} openChat={openChat} talkTo={talkTo}
               chatName={id => chatName(list.find(c => c.chat_id === id) ?? { chat_id: id, title: '', memories: 0, channel: 'local' })}
               onFocus={f => { const p = nav.previous(); if (p && spotKey(p) === spotKey({ ...spot, focus: f })) nav.back(); else setFocus(f) }} />}
-            {view === 'inbox' && <InboxView key={inboxN} focus={focus} loadError={inbox.error} data={inbox.data} troubled={troubled} reload={inbox.reload} chats={list} chatName={chatName} openBot={openBot} openChat={openChat} openSettings={() => go('settings')} />}
+            {view === 'inbox' && <InboxView key={inboxN} focus={focus} loadError={inbox.error} data={inbox.data} troubled={troubled} reload={inbox.reload} chats={list} chatName={chatName} openBot={openBot} openChat={openChat} openSettings={q => q ? openSettings(q) : go('settings')} />}
             {view === 'more' && (
               <div className="more-page">
                 <div className="page-head"><h1 className="display">More</h1></div>

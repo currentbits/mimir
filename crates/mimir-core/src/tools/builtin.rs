@@ -1076,6 +1076,10 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             if ctx.db.paused(target.id, crate::db::now())?.is_some() {
                 bail!("{} is paused by the user; do the task yourself or say it has to wait", target.name);
             }
+            // Work that runs on its own doesn't start a helper at its monthly budget (it waits until the 1st).
+            if ctx.unattended && !ctx.rehearsing() && ctx.db.budget_reached(target.id, crate::db::now())? {
+                bail!("{} reached its monthly budget; do the task yourself or say it has to wait", target.name);
+            }
             // Its own chat is the person's app chat: what it reads and writes there may only flow back to another chat of
             // theirs alone. A rehearsal posts nothing, so it runs the usual way.
             let own = args["in_own_chat"].as_bool() == Some(true) && !ctx.rehearsing();

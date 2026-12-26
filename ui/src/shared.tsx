@@ -1,7 +1,7 @@
 import { createContext, useCallback, useEffect, useRef, useState } from 'react'
 import { inDesktop, keystore, remoteServer } from './api'
 import { EXTRAS, EYES, SHAPES, traits } from './face-core'
-import { fullTime, pigment, PIGMENTS, schedule, type Look } from './format'
+import { costText, fullTime, pigment, PIGMENTS, schedule, type Look } from './format'
 import { Markdown } from './markdown'
 import { Avatar, Icon, type Presence } from './ui'
 import type { Rehearsed, Routine, Run, Status } from './types'
@@ -59,6 +59,7 @@ export function RehearsalResult({ r, onClose }: { r: Rehearsed; onClose: () => v
         ? <div><span className="field-label">It would have</span><ul>{r.would.map((w, i) => <li key={i} className="selectable">{w}</li>)}</ul></div>
         : <span className="hint">It wouldn’t change or send anything.</span>}
       {r.looked.length > 0 && <span className="hint">It looked at: {r.looked.join(' · ')}</span>}
+      {costText(r.cost) && <span className="hint" data-testid="rehearsal-cost">{costText(r.cost)}.</span>}
       <div><span className="field-label">What it would say</span><div className="selectable"><Markdown text={r.reply.trim() || 'Nothing needed your attention.'} /></div></div>
     </div>
   )

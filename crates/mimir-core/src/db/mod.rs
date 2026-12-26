@@ -13,6 +13,7 @@ use std::time::Duration;
 mod approvals;
 mod bots;
 mod briefing;
+mod budget;
 mod cards;
 mod tool_cards;
 mod chats;
@@ -37,6 +38,7 @@ mod tasks;
 mod projects;
 
 pub use approvals::*;
+pub use budget::{Budget, BudgetGo, BudgetUse, Crossed, Over, Projection, Scope, Spent, Unit, amount as budget_amount, money};
 pub use bots::*;
 pub use cards::*;
 pub use tool_cards::*;
@@ -71,7 +73,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 24;
+pub(crate) const VERSION: i64 = 25;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -280,6 +282,9 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 24 {
         cards::migrate_library(c)?;
+    }
+    if v < 25 {
+        budget::migrate_spent_kept(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {

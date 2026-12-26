@@ -134,9 +134,7 @@ pub fn next_fire_in<Z: TimeZone>(expr: &str, after: i64, tz: &Z) -> Result<i64> 
     if crate::calendar::trigger(expr)?.is_some() || crate::events::on(expr)?.is_some() {
         return Ok(IDLE);
     }
-    let expr = expr.trim();
-    let full = if expr.split_whitespace().count() == 5 { format!("0 {expr}") } else { expr.to_string() };
-    let schedule = cron::Schedule::from_str(&full).map_err(|e| anyhow::anyhow!("bad cron '{expr}': {e}"))?;
+    let schedule = schedule_of(expr)?;
     let after = tz.timestamp_opt(after, 0).single().map_or_else(now, |d| d.timestamp());
     let wall = tz.timestamp_opt(after, 0).single().map(|d| d.naive_local()).context("time out of range")?;
     // The wall clock, with UTC standing in for "no zone": cron then steps through wall times only.
@@ -152,6 +150,24 @@ pub fn next_fire_in<Z: TimeZone>(expr: &str, after: i64, tz: &Z) -> Result<i64> 
         }
     }
     bail!("cron '{expr}' never fires")
+}
+
+fn schedule_of(expr: &str) -> Result<cron::Schedule> {
+    let expr = expr.trim();
+    let full = if expr.split_whitespace().count() == 5 { format!("0 {expr}") } else { expr.to_string() };
+    cron::Schedule::from_str(&full).map_err(|e| anyhow::anyhow!("bad cron '{expr}': {e}"))
+}
+
+/// How many times a schedule fires after `from` up to `until`, at most `most`: read once, on the wall clock (a clock
+/// change moves a run, it doesn't add or drop one). 0 for an event or calendar trigger.
+pub fn fires_between(expr: &str, from: i64, until: i64, most: usize) -> Result<usize> {
+    if crate::calendar::trigger(expr)?.is_some() || crate::events::on(expr)?.is_some() {
+        return Ok(0);
+    }
+    let schedule = schedule_of(expr)?;
+    let wall = |t: i64| Local.timestamp_opt(t, 0).earliest().map(|d| d.naive_local()).context("time out of range");
+    let (from, until) = (wall(from)?, wall(until)?);
+    Ok(schedule.after(&chrono::Utc.from_utc_datetime(&from)).take_while(|t| t.naive_utc() <= until).take(most).count())
 }
 
 /// Two schedules start a routine the same way: the same event rule or calendar trigger (however it's spaced), or the
@@ -210,6 +226,12 @@ pub const UNCHANGED: &str = "unchanged";
 /// (id, chat, routine, text, from a run that read outside content)
 /// A hold that hasn't ended: (its key, the bot, the routine if it's one routine's, the hold).
 pub type HoldRow = (String, i64, Option<i64>, Hold);
+
+/// Whether a hold keeps this routine waiting: its own, its bot's, or all bots' monthly budget (a person's allowance
+/// holds only their replies).
+pub(crate) fn hold_covers((key, bot, routine, _): &HoldRow, r: &Routine) -> bool {
+    !key.starts_with("hold:person:") && (key == "hold:budget:all" || (*bot == r.bot_id && routine.is_none_or(|id| id == r.id)))
+}
 pub type DigestItem = (i64, i64, Option<i64>, String, bool);
 
 /// A new routine's id: past any the run log still names, so a deleted routine's results (in another chat, maybe)
@@ -222,6 +244,7 @@ fn fresh_id(c: &rusqlite::Connection, id: i64) -> Result<()> {
     // A routine deleted along with its bot leaves these behind: a new routine on its id starts with no budget of its
     // own, no "let it go on today" and no hold.
     c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)", [routine_cap_key(id), format!("cap_waived:own:{id}"), format!("cap_waived:routine:{id}"), format!("hold:routine:{id}")])?;
+    c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4, ?5)", Scope::Routine(id).keys())?;
     Ok(())
 }
 
@@ -259,7 +282,7 @@ fn phone_key(id: i64) -> String {
 pub fn failing_key(id: i64) -> String {
     format!("hold:failing:{id}")
 }
-const NEW_ID: &str = "(SELECT max(coalesce((SELECT max(id) FROM routines), 0), coalesce((SELECT max(routine_id) FROM runs), 0)) + 1)";
+const NEW_ID: &str = "(SELECT max(coalesce((SELECT max(id) FROM routines), 0), coalesce((SELECT max(routine_id) FROM runs), 0), coalesce((SELECT max(routine_id) FROM spent_kept), 0)) + 1)";
 
 impl Routine {
     /// Not a stored routine: what a rehearsal runs as (a one-off, results only in the run log).
@@ -989,6 +1012,15 @@ impl Db {
                 continue;
             }
             let rest = k.strip_prefix("hold:").unwrap_or_default();
+            // A monthly budget's (budget.rs): all bots' shows as bot 0.
+            let rest = match rest.strip_prefix("budget:") {
+                Some("all") => {
+                    out.push((k, 0, None, h));
+                    continue;
+                }
+                Some(b) => b.strip_prefix("bot:").unwrap_or(b),
+                None => rest,
+            };
             if let Some(id) = rest.strip_prefix("routine:").or_else(|| rest.strip_prefix("failing:")).and_then(|i| i.parse().ok()) {
                 let bot: Option<i64> = self.c().query_row("SELECT bot_id FROM routines WHERE id=?1", [id], |r| r.get(0)).optional()?;
                 if let Some(bot) = bot {
@@ -1113,6 +1145,12 @@ impl Db {
         Ok(())
     }
 
+    /// Mimir's own line in the next digest (a monthly budget's alert): no routine, never outside content.
+    pub fn digest_note(&self, bot: i64, chat: i64, text: &str) -> Result<()> {
+        self.c().execute("INSERT INTO digest_items(bot_id, chat_id, routine_id, text, ts, tainted) VALUES (?1,?2,NULL,?3,?4,0)", params![bot, chat, text, now()])?;
+        Ok(())
+    }
+
     /// A bot's unsent digest items, oldest first.
     pub fn digest_pending(&self, bot: i64) -> Result<Vec<DigestItem>> {
         let c = self.c();
@@ -1211,6 +1249,7 @@ impl Db {
             ])?;
             tx.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [routine_cap_key(id), format!("cap_waived:own:{}", id), format!("cap_waived:routine:{id}")])?;
             tx.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [fails_key(id), failing_key(id), phone_key(id)])?;
+            tx.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4, ?5)", Scope::Routine(id).keys())?;
             tx.execute("DELETE FROM routine_events WHERE routine_id=?1", [id])?;
         }
         tx.commit()?;

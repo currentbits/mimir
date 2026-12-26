@@ -1,12 +1,12 @@
 import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { inDesktop, invoke, remoteServer } from '../api'
-import { ahead, fullDay, fullTime, IDLE, schedule, tok, untilText, usd } from '../format'
+import { ahead, costText, fullDay, fullTime, IDLE, schedule, tok, untilText, usd } from '../format'
 import { ask, Avatar, Empty, Icon, Switch } from '../ui'
 import { RulePreview } from './whynow'
 import { dueOf, SaveTask, titleOf } from './capture'
 import { Menu, Paused, pausedText } from './chat'
 import { RUN_DOT, skillSlug, useLoad, Bots, when, RehearsalResult, LOCAL } from '../shared'
-import type { Run, Delivery, Bot, Skill, Routine, Rehearsed, Chat } from '../types'
+import type { Run, Delivery, Bot, Skill, Routine, Rehearsed, Chat, Projection } from '../types'
 import { adviseRoutines, RoutineAdvice, type Advice, type RoutinePatch, type RoutineStats } from './routine-advice'
 import { WorkflowGallery, WorkflowSetup, type Workflow, type WorkflowDraft } from './workflows'
 import './forms.css'
@@ -417,6 +417,7 @@ function DraftBanner({ kicker, title, children, testId, onBack, back }: { kicker
 export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number; bots: Bot[]; initialRoutine?: number }) {
   const rows = useLoad(() => invoke<Routine[]>('routines', { chatId }), [chatId])
   const stats = useLoad(() => invoke<RoutineStats[]>('routine_stats', { chatId }), [chatId], 30000)
+  const costs = useLoad(() => invoke<Record<string, Projection>>('routine_costs', { chatId }), [chatId], 60000)
   const botOf = useContext(Bots)
   const pausedOf = useContext(Paused)
   const [err, setErr] = useState<string | null>(null)
@@ -581,6 +582,7 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
                     {r.only_when && <div className="hint selectable">Only when {r.only_when}</div>}
                     {(r.cron === 'webhook' || r.cron.startsWith('github:')) && <WebhookAddress chatId={chatId} id={r.id} />}
                     <RoutineHealth s={stats.data?.find(x => x.id === r.id)} onReset={() => invoke('reset_watch_noise', { chatId, id: r.id }).then(stats.reload, e => setErr(String(e)))} />
+                    {costText(costs.data?.[r.id], false) && <div className="hint" data-testid={`routine-cost-${r.id}`}>{costText(costs.data?.[r.id], false)}</div>}
                     {rehearsal?.id === r.id && (rehearsal.r ? <RehearsalResult r={rehearsal.r} onClose={() => setRehearsal(null)} /> : <p className="hint">Rehearsing… it runs for real on what a real run would get (its meeting, the latest matching email, the watched page), but anything it would send or change is only described.</p>)}
                   </div>
                   <div className="routine-actions">
