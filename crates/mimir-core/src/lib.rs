@@ -330,7 +330,9 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
         // (their own fresh sessions), though a delegate inherits its caller's taint in ask_bot.
         ctx.sticky = matches!(trigger, Trigger::Message(_));
         // In a group chat, what one bot read counts for every bot that answers there after it.
-        if ctx.sticky && (ctx.db.conv_tainted(ctx.bot_id, ctx.conv)? || (ctx.group.is_some() && ctx.db.group_tainted(ctx.conv)?)) {
+        // (Any turn there: a comment, a report back or a routine too, not only a round's replies.)
+        let in_group = host::is_group_chat(ctx.conv);
+        if (ctx.sticky && ctx.db.conv_tainted(ctx.bot_id, ctx.conv)?) || (in_group && ctx.db.group_tainted(ctx.conv)?) {
             ctx.pre_taint();
         }
         if ctx.sticky
@@ -338,7 +340,7 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
         {
             ctx.restore_private(&kept);
         }
-        if ctx.sticky && ctx.group.is_some() {
+        if in_group {
             ctx.db.group_private(ctx.conv)?.iter().for_each(|kept| ctx.restore_private(kept));
         }
         // A routine a bot made after reading outside content: its prompt may be someone else's words, every time it runs.
@@ -1066,7 +1068,8 @@ fn slide_text(xml: &str, notes: bool) -> anyhow::Result<(String, bool)> {
 }
 
 fn file_name(name: &str) -> String {
-    name.chars().filter(|c| !matches!(c, '"' | '<' | '>' | '[' | ']' | '\n')).take(120).collect()
+    // One line, whatever line break it came with (a group chat labels each line by who said it).
+    name.chars().filter(|c| !matches!(c, '"' | '<' | '>' | '[' | ']' | '\u{2028}' | '\u{2029}') && !c.is_control()).take(120).collect()
 }
 
 /// The message a bot gets for a scanned document whose pages go with it as photos.

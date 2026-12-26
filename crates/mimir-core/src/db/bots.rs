@@ -282,7 +282,7 @@ impl Db {
         let c = self.c();
         let mut out = serde_json::Map::new();
         out.insert("exported_at".into(), serde_json::json!(now()));
-        for table in ["entries", "messages", "meetings", "meeting_lines", "skills", "routines", "chats", "bots", "suggestions", "tasks", "projects", "project_replies"] {
+        for table in ["entries", "messages", "meetings", "meeting_lines", "skills", "routines", "chats", "bots", "suggestions", "tasks", "projects", "project_replies", "group_bots"] {
             let mut st = c.prepare(&format!("SELECT * FROM {table}"))?;
             let cols: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
             let rows: Vec<serde_json::Value> = st

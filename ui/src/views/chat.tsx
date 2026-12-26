@@ -415,7 +415,10 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
   const [pick, setPick] = useState<number | null>(null)
   const named = group ? addressed(text, bots) : []
   const lastBot = group ? (log.data ?? []).findLast(m => m.role === 'assistant' && bots.some(b => b.id === m.bot_id))?.bot_id : undefined
-  const answers = named.length ? named : [pick !== null && bots.some(b => b.id === pick) ? pick : lastBot ?? bots[0]?.id ?? picked]
+  const picks = pick !== null && bots.some(b => b.id === pick)
+  const answers = named.length ? named : [picks ? pick : lastBot ?? bots[0]?.id ?? picked]
+  // Why that one, for the message box (a reply you stopped counts as having spoken).
+  const why = named.length ? 'named' : picks ? 'you picked' : lastBot !== undefined ? 'spoke last' : 'first in the group'
   const botId = group ? answers[0] : picked
   const setBotId = (id: number) => { if (group) setPick(id); else { setOwn(id); onBot?.(id) } }
   const [pending, setPending] = useState<string | null>(null)
@@ -445,6 +448,8 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
   // What the working bot is doing with the bots' computer (using it, waiting for it), for the strip under its steps.
   const [computer, setComputer] = useState<ComputerNow | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  // In a group, the bot whose reply failed: the error's fix opens that one, not the one the picker shows now.
+  const [errBot, setErrBot] = useState<number | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   // Dictated words go in at the cursor, with a space either side where needed; never sent by themselves. Where the
   // cursor goes after them is placed once the box has them. (A phone's keyboard isn't brought up for it.)
@@ -759,7 +764,7 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
     setTo(to); setSentHere(true)
     const shown = photos.length ? `📷 ${t || 'Photo'}` : doc ? `${t || '(I sent you a file.)'}\n\n[Attached: ${doc.name}. Its text follows` : t
     const attached = photos, file = doc
-    setText(''); setPhotos([]); setDoc(null); setPending(shown); setErr(null); setFailed(null); atBottom.current = true
+    setText(''); setPhotos([]); setDoc(null); setPending(shown); setErr(null); setErrBot(null); setFailed(null); atBottom.current = true
     const images = await Promise.all(attached.map(p => invoke<string>('save_media', { data: p.data, ext: p.ext }))).catch(e => { setErr(String(e)); return null })
     if (!images) { setPending(null); return }
     // The file's text goes with the message, marked as outside content (the conversation is marked too).
@@ -769,20 +774,31 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
     if (read === null) { setPending(null); return }
     const [message, pages] = typeof read === 'string' ? [read, []] : [read.text, read.images]
     // A group's round: the bots answer one at a time; at its limit, who was still to answer is named.
+    // A reply in it that failed ends the round and names that bot; Try again only while your message isn't saved (the
+    // first reply saves it), so it's never there twice.
     const sent = group
-      ? invoke<{ replies: number; waiting: string[] }>('send_group', { chatId: chat.chat_id, text: message, botId: addressed(t, bots).length ? undefined : to, images: [...images, ...pages] })
-        .then(r => { if (r.waiting.length) note(`That’s ${r.replies} replies in a row, so the bots stopped there. Ask ${r.waiting.join(' or ')} if you want ${r.waiting.length === 1 ? 'its' : 'their'} answer too.`, 8000) })
+      ? invoke<{ replies: number; waiting: string[]; failed: { bot_id: number; name: string; error: string } | null }>('send_group', { chatId: chat.chat_id, text: message, botId: addressed(t, bots).length ? undefined : to, images: [...images, ...pages] })
+        .then(r => {
+          if (r.failed) { setErr(`${r.failed.name} couldn’t answer, so the bots stopped there: ${r.failed.error}`); setErrBot(r.failed.bot_id); if (!r.replies) setFailed(t) }
+          else if (r.waiting.length) note(`That’s ${r.replies} replies in a row, so the bots stopped there. Ask ${r.waiting.join(' or ')} if you want ${r.waiting.length === 1 ? 'its' : 'their'} answer too.`, 8000)
+        })
       : invoke<string>('send_local', { botId: to, text: message, images: [...images, ...pages] })
+    // Your own Stop: in a group the round says exactly "stopped" (any other error is a failure to show).
+    const stopped = (e: unknown) => group ? /^(Error: )?stopped$/.test(String(e)) : /stopped/i.test(String(e))
     sent
       // Cut off by Mimir (its time limit, nothing happening): the thread has what it wrote and why, so no error and no
       // surprised face (that's for your own Stop).
-      .then(() => flash('happy'), e => { if (/^(Error: )?cut off:/.test(String(e))) return; if (/stopped/i.test(String(e))) flash('surprised', 900); else { setErr(String(e)); setFailed(t) } })
+      .then(() => flash('happy'), e => { if (/^(Error: )?cut off:/.test(String(e))) return; if (stopped(e)) flash('surprised', 900); else { setErr(String(e)); setFailed(t) } })
       // Swap the pending bubbles for the saved messages in one frame: no flash in between.
       .finally(() => { ownSend.current = true; log.reload().finally(() => { setPending(null); setTo(null); setPick(null) }); conv.reload(); onTurn(); if (only && to !== botId) onBot?.(to) })
   }
   // "@Na…" completes to a bot's name: at the start of the message, or anywhere in a group's.
   const frag = incognito || bots.length < 2 ? null : group ? mentionAt(text) : /^@[^\s]*$/.test(text) ? text.slice(1) : null
   const mentionHits = frag === null ? [] : bots.filter(b => b.name.toLowerCase().startsWith(frag.toLowerCase()) && (!group || b.name.toLowerCase() !== frag.toLowerCase()))
+  // The name the arrow keys are on (Enter or Tab fills it in); back to the first as you type.
+  const [hitAt, setHitAt] = useState({ frag: null as string | null, i: 0 })
+  const hit = hitAt.frag === frag ? hitAt.i : 0
+  const onHit = mentionHits[Math.min(hit, mentionHits.length - 1)]
   const complete = (b: Bot) => {
     if (group) setText(t => `${t.slice(0, t.length - (frag?.length ?? 0) - 1)}@${b.name} `)
     else { setText(`@${b.name} `); if (!only) setBotId(b.id) }
@@ -976,8 +992,8 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
               </Empty>
             ) : group ? (
               bots.length < 2 ? <Empty icon="users" title="This group needs two bots">Add a bot with the group button at the top, so one of them can answer.</Empty>
-              : <Empty icon={<span className="group-faces" aria-hidden="true">{bots.map(b => <Avatar key={b.id} id={b.id} name={b.name} size={44} still />)}</span>} title={`Talk to ${bots.map(b => b.name).join(', ')}`}>
-                One answers at a time: start with a name (“{bots[1].name}, …”) or write @{bots[1].name}, or pick one below; otherwise the one that spoke last answers. A bot can bring in another. After four replies it’s your turn again.
+              : <Empty icon={<span className="group-faces" aria-hidden="true">{bots.map(b => <Avatar key={b.id} id={b.id} name={b.name} size={36} still />)}</span>} title={bots.length > 3 ? `Talk to these ${bots.length} bots` : `Talk to ${bots.map(b => b.name).join(' and ')}`}>
+                One answers at a time: the one you name (“{bots[1].name}, …” or @{bots[1].name}) or pick, else the one that spoke last. A bot can bring in another; after four replies it’s your turn.
               </Empty>
             ) : local ? (
               <Empty icon={<Avatar id={me.id} name={me.name} size={72} alive beat={text.length} mood={text.trim() ? 'listening' : 'idle'} />} title={`Say hello to ${me.name}`} actions={<div className="starters">{STARTERS.map(s => <button key={s} className="starter" onClick={() => send(s)}>{s}</button>)}</div>}>
@@ -1033,9 +1049,9 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
             const f = failure(err)
             return (
               <div className="send-failed">
-                <div className="sf-text"><b>{f.title}</b>
+                <div className="sf-text"><b>{errBot !== null && `${botOf(errBot).name}: `}{f.title}</b>
                   <details className="inbox-raw"><summary>Details</summary><code className="selectable">{err}</code></details></div>
-                {f.fix === 'bot' && openBot && <button className="btn btn-sm" onClick={() => openBot(botId)}>{f.fixLabel}</button>}
+                {f.fix === 'bot' && openBot && <button className="btn btn-sm" onClick={() => openBot(errBot ?? botId)}>{f.fixLabel}{errBot !== null && ` (${botOf(errBot).name})`}</button>}
                 {failed && <button className="btn btn-sm" onClick={() => send(failed)}><Icon name="retry" size={13} />Try again</button>}
               </div>
             )
@@ -1090,9 +1106,9 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
                 </div>
               )}
               {mentionHits.length > 0 && (
-                <div className="mention-pick" role="listbox" aria-label="Message which bot?">
+                <div className="mention-pick" role="listbox" id="mention-list" aria-label="Message which bot?">
                   {mentionHits.map(b => (
-                    <button key={b.id} type="button" role="option" aria-selected={false} onClick={() => complete(b)}>
+                    <button key={b.id} id={`mention-${b.id}`} type="button" role="option" aria-selected={b === onHit} className={b === onHit ? 'on' : undefined} onClick={() => complete(b)}>
                       <Avatar id={b.id} name={b.name} size={18} still />{b.name}
                     </button>
                   ))}
@@ -1128,13 +1144,15 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
                       onChange={e => { if (e.target.files) addPhotos([...e.target.files]); e.target.value = '' }} />
                   </>
                 )}
-                <textarea ref={box} rows={1} placeholder={incognito ? `Message ${me.name} incognito` : working ? 'Add to what you asked, or change it' : group ? `Message ${chat.title || 'the group'}: ${me.name} answers` : `Message ${me.name}`} value={text} onChange={e => setText(e.target.value)} disabled={working && !steerable} autoFocus
+                <textarea ref={box} rows={1} placeholder={incognito ? `Message ${me.name} incognito` : working ? 'Add to what you asked, or change it' : group ? `${me.name} answers (${why})` : `Message ${me.name}`} value={text} onChange={e => setText(e.target.value)} disabled={working && !steerable} autoFocus
+                  aria-autocomplete="list" aria-controls={onHit ? 'mention-list' : undefined} aria-activedescendant={onHit ? `mention-${onHit.id}` : undefined}
                   onPaste={e => { if (incognito) return; const imgs = [...e.clipboardData.files].filter(f => f.type.startsWith('image/')); if (imgs.length) { e.preventDefault(); addPhotos(imgs) } }}
                   onKeyUp={talk.keys.onKeyUp} onBlur={talk.keys.onBlur}
                   onKeyDown={e => {
                     talk.keys.onKeyDown(e)
                     if (e.key === 'Tab' && skillHits[0]) { e.preventDefault(); setText(`/${skillSlug(skillHits[0].name)} `); return }
-                    if (e.key === 'Tab' && !e.shiftKey && mentionHits[0]) { e.preventDefault(); complete(mentionHits[0]); return }
+                    if (onHit && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setHitAt({ frag, i: (hit + (e.key === 'ArrowDown' ? 1 : mentionHits.length - 1)) % mentionHits.length }); return }
+                    if (onHit && ((e.key === 'Tab' && !e.shiftKey) || (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing))) { e.preventDefault(); complete(onHit); return }
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() }
                   }} />
                 {inDesktop && !working && (

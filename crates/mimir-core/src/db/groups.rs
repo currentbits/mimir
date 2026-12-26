@@ -8,6 +8,9 @@ use super::*;
 pub const GROUP_MAX: usize = 5;
 pub const GROUP_MIN: usize = 2;
 
+/// How often a round under way says it still is (`Db::group_round_take`); three missed and its hold has lapsed.
+pub const ROUND_BEAT: u64 = 20;
+
 /// A bot in a group. One that left (taken out, or deleted) is kept with its name, so its old messages still say who wrote
 /// them.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -26,16 +29,31 @@ pub(super) fn migrate_groups(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// The name given to a group, tidied: "" for none (it's called after its bots when shown, `Db::group_title`).
+fn tidy_name(name: &str) -> Result<String> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.chars().count() > 60 {
+        bail!("a group's name can be up to 60 characters");
+    }
+    Ok(name)
+}
+
 impl Db {
     /// A new group chat with these bots (two to five of yours, in this order) and an optional name. Yours alone: only you
     /// and your bots are in it, so it's a private chat of yours (no guest, nothing to send to). Returns its id.
     pub fn group_create(&self, name: &str, bots: &[i64]) -> Result<i64> {
         let bots = self.group_check(bots)?;
-        let title = self.group_title(name, &bots)?;
+        let title = tidy_name(name)?;
         let mut c = self.c();
         let tx = c.transaction()?;
-        let base = crate::host::GROUP_CHATS;
-        let id: i64 = tx.query_row("SELECT max(?1, coalesce(max(chat_id) + 1, ?1)) FROM chats WHERE chat_id >= ?1 AND chat_id < ?1 + 1000000000000000", [base], |r| r.get(0))?;
+        // Never a deleted group's id again: an allowance or a session that outlived it can't come back with it.
+        let id: i64 = tx.query_row(
+            "SELECT max(?1, coalesce((SELECT max(chat_id) + 1 FROM chats WHERE chat_id >= ?1 AND chat_id < ?2), ?1),
+               coalesce((SELECT CAST(value AS INTEGER) + 1 FROM settings WHERE key='group_last_id'), ?1))",
+            [crate::host::GROUP_CHATS, crate::host::API_CHATS],
+            |r| r.get(0),
+        )?;
+        tx.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('group_last_id', ?1)", [id.to_string()])?;
         tx.execute("INSERT INTO chats(chat_id, title, channel, dm, guest) VALUES (?1, ?2, 'group', 1, 0)", params![id, title])?;
         for (pos, b) in bots.iter().enumerate() {
             tx.execute("INSERT INTO group_bots(chat_id, bot_id, pos) VALUES (?1, ?2, ?3)", params![id, b, pos as i64])?;
@@ -51,7 +69,7 @@ impl Db {
             bail!("that isn't a group chat");
         }
         let bots = self.group_check(bots)?;
-        let title = self.group_title(name, &bots)?;
+        let title = tidy_name(name)?;
         let names: Vec<(i64, String)> = self.bots()?.into_iter().map(|b| (b.id, b.name)).collect();
         let mut c = self.c();
         let tx = c.transaction()?;
@@ -86,20 +104,54 @@ impl Db {
         Ok(seen)
     }
 
-    /// The name you gave it, else its bots' names ("Scout, Nora and Ada").
-    fn group_title(&self, name: &str, bots: &[i64]) -> Result<String> {
-        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        if name.chars().count() > 60 {
-            bail!("a group's name can be up to 60 characters");
-        }
+    /// A group's name as shown: the one you gave it, else its bots' names now ("Scout, Nora and Ada"), so it never goes
+    /// stale when one is renamed or taken out.
+    pub fn group_title(&self, chat: i64) -> Result<String> {
+        let name = self.c().query_row("SELECT title FROM chats WHERE chat_id=?1", [chat], |r| r.get::<_, Option<String>>(0)).optional()?.flatten().unwrap_or_default();
         if !name.is_empty() {
             return Ok(name);
         }
-        let names: Vec<String> = bots.iter().map(|b| self.bot(*b).map(|b| b.name)).collect::<Result<_>>()?;
+        let names: Vec<String> = self.group_present(chat)?.into_iter().map(|m| m.1).collect();
         Ok(match names.split_last() {
             Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
             _ => names.join(""),
         })
+    }
+
+    /// The name a group was given ("" for none: it's called after its bots).
+    pub fn group_name(&self, chat: i64) -> Result<String> {
+        Ok(self.c().query_row("SELECT coalesce(title, '') FROM chats WHERE chat_id=?1", [chat], |r| r.get(0)).optional()?.unwrap_or_default())
+    }
+
+    /// Start a round in a group, held in the database: false while another holds it (in this Mimir or another one on
+    /// the same database, like the desktop app beside a server). A hold not kept fresh for three beats has lapsed (its
+    /// Mimir stopped mid-round).
+    pub fn group_round_take(&self, chat: i64) -> Result<bool> {
+        let n = self.c().execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value
+               WHERE CAST(settings.value AS INTEGER) < ?3",
+            params![format!("group_round:{chat}"), now().to_string(), now() - 3 * ROUND_BEAT as i64],
+        )?;
+        Ok(n == 1)
+    }
+
+    pub fn group_round_beat(&self, chat: i64) -> Result<()> {
+        self.c().execute("UPDATE settings SET value=?2 WHERE key=?1", params![format!("group_round:{chat}"), now().to_string()])?;
+        Ok(())
+    }
+
+    pub fn group_round_end(&self, chat: i64) -> Result<()> {
+        self.c().execute("DELETE FROM settings WHERE key=?1", [format!("group_round:{chat}")])?;
+        Ok(())
+    }
+
+    /// Whether the bots are answering in a group now (a round holds it): a comment or a report back waits for them.
+    pub fn group_round_on(&self, chat: i64) -> Result<bool> {
+        Ok(self
+            .c()
+            .query_row("SELECT 1 FROM settings WHERE key=?1 AND CAST(value AS INTEGER) >= ?2", params![format!("group_round:{chat}"), now() - 3 * ROUND_BEAT as i64], |_| Ok(()))
+            .optional()?
+            .is_some())
     }
 
     /// A group chat of the app's (paired: one that was deleted is no longer one).
@@ -338,5 +390,78 @@ mod tests {
         drop(d);
         // Safe to run again.
         migrate_groups(&Connection::open(&p).unwrap()).unwrap();
+    }
+
+    /// Review of #341: a group without a name of its own is called after its bots as they are now; the name you give
+    /// stays; who is in it goes out with an export.
+    #[test]
+    fn a_groups_name_follows_its_bots() {
+        let d = db();
+        let (a, b, c) = (bot(&d, "Scout"), bot(&d, "Nora"), bot(&d, "Ada"));
+        let g = d.group_create("", &[a, b, c]).unwrap();
+        d.bot_save(&Bot { name: "Nora B".into(), ..d.bot(b).unwrap() }).unwrap();
+        d.group_update(g, "  ", &[a, b]).unwrap();
+        assert_eq!(d.chat_title(g).unwrap(), "Scout and Nora B");
+        assert_eq!(d.chats().unwrap().iter().find(|x| x.chat_id == g).unwrap().title, "Scout and Nora B");
+        assert_eq!(d.group_name(g).unwrap(), "", "nothing stored to go stale");
+        d.group_update(g, "Trip", &[a, b]).unwrap();
+        assert_eq!((d.chat_title(g).unwrap().as_str(), d.group_name(g).unwrap().as_str()), ("Trip", "Trip"));
+        let all = d.export_all().unwrap();
+        assert_eq!(all["group_bots"].as_array().unwrap().iter().filter(|r| r["chat_id"] == g).count(), 3, "Ada too, as one who left");
+    }
+
+    /// Review of #341: neither a deleted bot's id (its words in a group stay) nor a deleted group's (an allowance in it
+    /// could outlive it) comes back.
+    #[test]
+    fn ids_are_never_reused() {
+        let d = db();
+        let (a, b, c) = (bot(&d, "Scout"), bot(&d, "Nora"), bot(&d, "Ada"));
+        let g = d.group_create("", &[a, b, c]).unwrap();
+        d.log(c, g, "assistant", "Ada: I booked the venue", None).unwrap();
+        d.bot_delete(c).unwrap();
+        assert_ne!(bot(&d, "Eve"), c, "a new bot would take the deleted one's words");
+        let g2 = d.group_create("", &[a, b]).unwrap();
+        d.grant_add(a, g2, "web_fetch", None, None, 3600, None).unwrap();
+        d.group_delete(g2).unwrap();
+        let g3 = d.group_create("Other", &[a, b]).unwrap();
+        assert!(g3 > g2 && d.grant_live(a, g3, "web_fetch", None, None).unwrap().is_none());
+    }
+
+    /// Review of #341: a restart in the middle of a round's second reply says so in the group, without the person's
+    /// message again (the first reply saved it).
+    #[test]
+    fn a_restart_during_a_later_reply_says_so() {
+        let p = std::env::temp_dir().join(format!("mimir-groups-restart-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let (a, b, g) = {
+            let d = Db::open(&p).unwrap();
+            let (a, b) = (bot(&d, "Scout"), bot(&d, "Nora"));
+            let g = d.group_create("", &[a, b]).unwrap();
+            let r1 = d.run_start_message(a, g, g, "test", Some("hello both"), None).unwrap();
+            d.log(a, g, "user", "hello both", None).unwrap();
+            d.log(a, g, "assistant", "Scout here, asking Nora", Some(r1)).unwrap();
+            d.run_start_message(b, g, g, "test", None, None).unwrap();
+            (a, b, g)
+        };
+        let d = Db::open(&p).unwrap();
+        d.close_interrupted().unwrap();
+        let said: Vec<(i64, String)> = d.messages(g, 10).unwrap().into_iter().map(|m| (m.bot_id, m.role)).collect();
+        assert_eq!(said, vec![(a, "user".into()), (a, "assistant".into()), (b, "assistant".into())]);
+        let note = d.messages(g, 10).unwrap().pop().unwrap();
+        assert!(note.content.contains("Mimir restarted before I finished") && note.retry.is_none(), "{note:?}");
+    }
+
+    /// Review of #341: the bots answering in a group hold it in the database (another Mimir on it can't start there
+    /// meanwhile); a hold not kept fresh lapses.
+    #[test]
+    fn a_round_holds_its_group() {
+        let d = db();
+        let g = d.group_create("", &[bot(&d, "Scout"), bot(&d, "Nora")]).unwrap();
+        assert!(!d.group_round_on(g).unwrap() && d.group_round_take(g).unwrap());
+        assert!(d.group_round_on(g).unwrap() && !d.group_round_take(g).unwrap(), "held");
+        d.set_setting(&format!("group_round:{g}"), &(now() - 200).to_string()).unwrap();
+        assert!(!d.group_round_on(g).unwrap() && d.group_round_take(g).unwrap(), "lapsed: its Mimir stopped mid-round");
+        d.group_round_end(g).unwrap();
+        assert!(!d.group_round_on(g).unwrap());
     }
 }

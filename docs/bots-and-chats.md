@@ -424,7 +424,7 @@ as your own words.
 ## Group chats with several bots
 
 With two or more bots, the **+** next to *Chats* in the sidebar makes a group chat: tick 2 to 5 of your bots and give it
-a name if you like (else it's called after them, "Ada, Scout and Nora"). It sits with your other chats and is yours like
+a name if you like (else it's called after its bots as they are now, "Ada, Scout and Nora"). It sits with your other chats and is yours like
 the app's own chat: it shows in Today, Search, Activity and Library, and has its own memory, files, routines and run
 log. Its name at the top of the chat (or **Change group…** in the chat's menu) renames it, adds or removes a bot, clears
 the conversation, or deletes the group, saying first what goes with it (your bots stay). A bot you delete leaves its
@@ -432,9 +432,10 @@ groups; what it said there stays readable, under its name. A group left with few
 until you add one.
 
 **Who answers.** One bot speaks at a time. A bot you name answers: "Scout, …" at the start of your message, or "@Scout"
-anywhere. Name several with @ and they answer in that order. Name nobody and the bot that spoke last answers; at the
-start, the first bot. Just mentioning a bot ("Scout said…") doesn't count. Above the message box, the picker always
-shows who will answer, and lets you pick another; typing @ offers the bots' names (Tab or a tap fills one in).
+anywhere. Name several with @ and they answer in that order. Name nobody and the bot that spoke last answers (one you
+stopped mid-reply counts); at the start, the first bot. Just mentioning a bot ("Scout said…") doesn't count. Above the message box, the picker always
+shows who will answer and why, and lets you pick another; typing @ offers the bots' names (the arrow keys choose one,
+Enter, Tab or a tap fills it in).
 
 **Bringing another bot in.** The bot answering can ask one other bot of the group to speak next, with a reason (the
 *Bring another bot in* tool, only offered in group chats). The chat shows a quiet line, "Nora asked Scout to join",
@@ -442,14 +443,17 @@ and Scout answers after, as itself.
 
 **No bots talking on by themselves.** Your message gets at most 4 bot replies, one after the other; then it's your turn
 again, and the chat says who was still waiting. **Stop** ends the whole round, not only the reply being written. A
-reply that fails or is cut off ends the round too, and says so. What you send while a bot is answering reaches that
-reply, as in any chat. Routines, handed-over tasks and guests can't start a round.
+reply that fails or is cut off ends the round too, and says which bot it was. What you send while a bot is answering
+reaches that reply, as in any chat. Routines, handed-over tasks and guests can't start a round. While the bots answer, a
+task's report back waits (it never brings in another bot), and while a report is answered the group takes no new
+message.
 
 **Each bot stays itself.** Every bot keeps its own role, AI account, tools, permissions, skills and memories, and its
 own conversation with the AI. When it's its turn it reads what was said since it last spoke (up to about 8,000
 characters, newest first), with each other bot's words marked as that bot's, never as yours: another bot can't
 approve, instruct or speak for you, and only your own message to a bot counts as yours. Approval cards name the bot
-asking, and *Always* on one bot's card never covers another. Once any bot in the group has read something from outside
+asking. An OK for this task, or for 24 hours, covers only the bot you gave it to; *Always* sets the tool's rule for
+every bot, as anywhere else. Once any bot in the group has read something from outside
 (a web page, a file you dropped in), the whole group's conversation counts as outside content until you **Start
 fresh**, and the same goes for private data one of them read. Budgets and the run log count each bot's own runs.
 

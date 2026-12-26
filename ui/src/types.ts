@@ -21,7 +21,8 @@ export type Chat = { chat_id: number; title: string; memories: number; channel: 
 
 /** A bot in a group chat; one that left (taken out or deleted) keeps its name, for what it said there. */
 export type Member = { bot_id: number; name: string; gone: boolean }
-export type GroupInfo = { chat_id: number; members: Member[] }
+/** A group chat: the name you gave it ("" for none: it's called after its bots) and who is or was in it. */
+export type GroupInfo = { chat_id: number; name: string; members: Member[] }
 
 export type Kind = 'convention' | 'knowledge' | 'task'
 

@@ -419,9 +419,10 @@ check("group: one bot isn't a group", "two to five" in refused_group("save_group
 g = api("save_group", {"name": "", "bots": [1, search_id]})
 said = lambda: q("SELECT bot_id, role, content FROM messages WHERE chat_id=? ORDER BY id", g)
 check("group: listed with its bots, as a chat of its own", any(x["chat_id"] == g and [m["name"] for m in x["members"]] == ["Ada", "Search"] for x in api("groups"))
-      and any(c["chat_id"] == g and c["channel"] == "group" and c["title"] == "Ada and Search" and not c["guest"] for c in api("chats")))
+      and any(c["chat_id"] == g and c["channel"] == "group" and c["title"] == "Ada and Search" and not c["guest"] for c in api("chats"))
+      and next(x["name"] for x in api("groups") if x["chat_id"] == g) == "")
 r = api("send_group", {"chatId": g, "text": "hello group"})
-check("group: at the start its first bot answers, once", r == {"replies": 1, "waiting": []} and [(b, role) for b, role, _ in said()] == [(1, "user"), (1, "assistant")], said())
+check("group: at the start its first bot answers, once", r == {"replies": 1, "waiting": [], "failed": None} and [(b, role) for b, role, _ in said()] == [(1, "user"), (1, "assistant")], said())
 api("send_group", {"chatId": g, "text": "@Search and @Ada, hello again"})
 last = said()[2:]
 check("group: the bots named answer one after another, in that order, and your message is saved once",
@@ -437,7 +438,7 @@ cleo = api("save_bot", {"bot": {"id": 0, "name": "Cleo", "persona": "", **fake}}
 api("save_group", {"chatId": g, "name": "Trio", "bots": [1, search_id, cleo]})
 before = len(said())
 r = api("send_group", {"chatId": g, "text": "@Ada BRING Cleo BRING Ada"})
-check("group: at most 4 replies to one message, then it's your turn (who was next is named)", r == {"replies": 4, "waiting": ["Ada"]} and len(said()) - before == 5, (r, said()[before:]))
+check("group: at most 4 replies to one message, then it's your turn (who was next is named)", r == {"replies": 4, "waiting": ["Ada"], "failed": None} and len(said()) - before == 5, (r, said()[before:]))
 check("group: a bot can't be made to answer for a group it isn't in", "isn't a group" in refused_group("send_group", {"chatId": 0, "text": "hi"}))
 api("delete_bot", {"id": cleo})
 members = next(x["members"] for x in api("groups") if x["chat_id"] == g)

@@ -55,7 +55,10 @@ impl Db {
             .collect::<Result<_, _>>()?;
         drop(st);
         drop(c);
-        Ok(rows.into_iter().map(|c| Chat { household: self.in_household(c.chat_id), private: self.chat_private(c.chat_id), ..c }).collect())
+        // A group without a name of its own is called after its bots as they are now.
+        rows.into_iter()
+            .map(|c| Ok(Chat { household: self.in_household(c.chat_id), private: self.chat_private(c.chat_id), title: if c.channel == "group" { self.group_title(c.chat_id)? } else { c.title }, ..c }))
+            .collect()
     }
 
     // ---------- the household ----------
@@ -205,6 +208,9 @@ impl Db {
     /// (9e15+) above Telegram's, so no external id can collide with another.
     /// The person (their id in the messaging app) who paired this chat; "" for chats paired before it was kept.
     pub fn chat_title(&self, chat: i64) -> Result<String> {
+        if crate::host::is_group_chat(chat) {
+            return self.group_title(chat);
+        }
         Ok(self.c().query_row("SELECT title FROM chats WHERE chat_id=?1", [chat], |r| r.get(0)).optional()?.unwrap_or_default())
     }
 

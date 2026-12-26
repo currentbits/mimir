@@ -49,9 +49,9 @@ pub(super) fn usable(ctx: &ToolCtx, tool: &str) -> bool {
         && (!tool.starts_with("computer_") || (crate::computer::usable(&ctx.db) && !ctx.incognito() && ctx.db.chat_private(ctx.chat_id)))
         && (!ctx.read_only || is_read_only(&ctx.db, tool) || QUIET_EXTRA.contains(&tool))
         && (tool != "ask_bot" || ctx.depth == 0)
-        // Only in a group chat's round: a reply to the person, never a routine, a report back, another bot's task or a
-        // rehearsal (none of them starts or adds to a round).
-        && (tool != "bring_in" || (crate::host::is_group_chat(ctx.chat_id) && ctx.depth == 0 && !ctx.unattended && !ctx.rehearsing()))
+        // Only in a group chat's round: a reply to the person, never a comment, a routine, a report back, another bot's
+        // task or a rehearsal (none of them starts or adds to a round).
+        && (tool != "bring_in" || (ctx.group.is_some() && crate::host::is_group_chat(ctx.chat_id) && ctx.depth == 0 && !ctx.unattended && !ctx.rehearsing()))
         // A goal is the chat's: kept by the bot the person talks to, never incognito (nothing there lasts).
         && (!tool.starts_with("goal_") || (ctx.depth == 0 && !ctx.incognito()))
         // A file goes with the reply to the person: not from a task handed over by another bot, nor incognito (it's kept

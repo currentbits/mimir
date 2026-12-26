@@ -740,7 +740,11 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             let run = ctx.run_id.context("bring_in works in a reply to the person")?;
             let want = s(args, "bot")?.trim().trim_start_matches('@').to_lowercase();
             let present = ctx.db.group_present(ctx.chat_id)?;
-            let Some((id, name)) = present.iter().find(|(_, n)| n.to_lowercase() == want) else {
+            // Its whole name, or its first name when no other bot here has that one ("Ledger" for "Ledger Lindqvist").
+            let first = |n: &str| n.split_whitespace().next().unwrap_or("").to_lowercase();
+            let by_first: Vec<_> = present.iter().filter(|(_, n)| first(n) == want).collect();
+            let found = present.iter().find(|(_, n)| n.to_lowercase() == want).or(if by_first.len() == 1 { Some(by_first[0]) } else { None });
+            let Some((id, name)) = found else {
                 bail!("there's no bot called {} in this group; in it: {}", s(args, "bot")?.trim(), present.iter().map(|m| m.1.as_str()).collect::<Vec<_>>().join(", "));
             };
             if *id == ctx.bot_id {

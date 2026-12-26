@@ -2457,6 +2457,14 @@ impl Core {
             });
         }
         for d in self.db.delegations(self.bot, "done")? {
+            // A group chat's report waits while its bots answer there, and holds it meanwhile (no round starts during it).
+            let _hold = match crate::host::is_group_chat(d.chat_id) {
+                true => match crate::group::Hold::take(&self.db, d.chat_id)? {
+                    Some(h) => Some(h),
+                    None => continue,
+                },
+                false => None,
+            };
             // Marked first: told at most once (a crash mid-report leaves the helper's answer in the run log).
             self.db.delegation_status(d.id, "told")?;
             let from = self.db.bot(d.to_bot).map(|b| b.name).unwrap_or_else(|_| "Another bot".into());

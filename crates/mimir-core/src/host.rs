@@ -290,7 +290,7 @@ fn set_chat_tokens(db: &Db, t: &[ChatToken]) -> Result<()> {
 
 /// Chat API chats: one per token, ids from a range no other chat uses (Telegram's are below 2^52, topics from 8e15,
 /// other apps from 9e15). A token id is 12 hex digits, so they fit.
-const API_CHATS: i64 = 7_000_000_000_000_000;
+pub const API_CHATS: i64 = 7_000_000_000_000_000;
 
 /// The bot a chat API token reaches, if it's one of ours (and the bot still exists), and the token's own chat. Not
 /// the built-in chat, and not a private one: whoever holds a token (or talks to the speaker that uses it) isn't
@@ -539,10 +539,11 @@ impl Host {
         }
         let mut queue: std::collections::VecDeque<(i64, Option<(i64, String)>)> = crate::group::who_answers(&self.db, chat, &text, pick)?.into_iter().map(|b| (b, None)).collect();
         let round = Arc::new(Round::default());
+        let busy = || anyhow::anyhow!("the bots are still answering here; wait for them or press Stop");
         {
             let mut rounds = self.rounds.lock().unwrap();
             if rounds.contains_key(&chat) {
-                bail!("the bots are still answering here; wait for them or press Stop");
+                return Err(busy());
             }
             rounds.insert(chat, round.clone());
         }
@@ -553,11 +554,19 @@ impl Host {
             }
         }
         let _ends = Ends(self, chat);
+        // Held in the database too: not while a comment or a report back is answered there, nor while another Mimir on
+        // this database (the desktop app beside a server) runs a round in it.
+        let Some(_hold) = crate::group::Hold::take(&self.db, chat)? else { return Err(busy()) };
         let name = |b: i64| self.db.bot(b).map(|b| b.name).unwrap_or_else(|_| format!("Bot {b}"));
         let (mut replies, mut images) = (0, images);
+        let mut failed = None;
         while let Some((bot, by)) = queue.pop_front() {
             if round.stopped.load(SeqCst) {
                 bail!("stopped");
+            }
+            // Taken out of the group meanwhile: it doesn't answer any more.
+            if !self.db.group_present(chat)?.iter().any(|m| m.0 == bot) {
+                continue;
             }
             // The hard limit: whoever is still to answer waits for the person.
             if replies >= crate::group::ROUND_REPLIES {
@@ -601,7 +610,6 @@ impl Host {
                         queue.push_front((id, Some((bot, n["reason"].as_str().unwrap_or("").to_string()))));
                     }
                 }
-                Ok(Err(e)) => bail!("{} couldn't answer, so the bots stopped here: {e:#}", name(bot)),
                 Err(e) if e.is_cancelled() => match watch.ended().await.why {
                     Some(why) => {
                         saved.await??;
@@ -609,12 +617,23 @@ impl Host {
                     }
                     None => bail!("stopped"),
                 },
-                Err(e) => bail!("the reply crashed: {e}"),
+                // A reply that failed ends the round, naming that bot (the app shows what went wrong, and offers to try
+                // again only while your message isn't saved yet: that's the first reply's).
+                out => {
+                    let e = match out {
+                        Ok(Err(e)) => format!("{e:#}"),
+                        Err(e) => format!("the reply crashed: {e}"),
+                        Ok(Ok(_)) => unreachable!(),
+                    };
+                    failed = Some(json!({"bot_id": bot, "name": name(bot), "error": e}));
+                    queue.clear();
+                    break;
+                }
             }
         }
         // Still to answer when the limit came: named, so the person can ask them.
         let waiting: Vec<String> = queue.iter().map(|(b, _)| name(*b)).collect();
-        ok(json!({"replies": replies, "waiting": waiting}))
+        ok(json!({"replies": replies, "waiting": waiting, "failed": failed}))
     }
 
     fn finished(&self, key: (i64, i64), task: tokio::task::Id) {
@@ -2514,7 +2533,7 @@ impl Host {
                 }
             }
             // Group chats (db/groups.rs, group.rs): yours alone, made and changed only here, in the app.
-            "groups" => ok(self.db.groups()?.into_iter().map(|(chat, members)| json!({"chat_id": chat, "members": members})).collect::<Vec<_>>()),
+            "groups" => ok(self.db.groups()?.into_iter().map(|(chat, members)| Ok(json!({"chat_id": chat, "name": self.db.group_name(chat)?, "members": members}))).collect::<Result<Vec<_>>>()?),
             "save_group" => {
                 let (name, bots): (String, Vec<i64>) = (arg::<Option<String>>(a, "name")?.unwrap_or_default(), arg(a, "bots")?);
                 match arg::<Option<i64>>(a, "chat_id")? {
@@ -2530,7 +2549,7 @@ impl Host {
                 if !self.db.is_group(chat) {
                     bail!("that isn't a group chat");
                 }
-                if self.rounds.lock().unwrap().contains_key(&chat) {
+                if self.db.group_round_on(chat)? {
                     bail!("the bots are still answering here; stop them first");
                 }
                 for m in self.db.group_members(chat)? {
@@ -3334,21 +3353,19 @@ mod tests {
         host.running.lock().unwrap().clear();
     }
 
-    /// #341: bots in a group chat that keep bringing each other in never talk on by themselves: the person's message gets
-    /// four replies, one at a time, and whoever was to answer next waits for the person, named.
-    #[tokio::test]
-    async fn a_group_round_ends_after_four_replies_one_at_a_time() {
+    /// A fake OpenAI-compatible model for group chats' tests: `answer` gets each request and gives the reply's message (None:
+    /// the model fails) and how long it takes. Also counts the most requests it had at once.
+    async fn fake_model(answer: impl Fn(&Value) -> (Option<Value>, u64) + Send + Sync + 'static) -> (std::net::SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (answer, now, most) = (Arc::new(answer), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        let (n, m) = (now.clone(), most.clone());
+        let m = most.clone();
         tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             while let Ok((mut s, _)) = l.accept().await {
-                let (now, most) = (n.clone(), m.clone());
+                let (answer, now, most) = (answer.clone(), now.clone(), m.clone());
                 tokio::spawn(async move {
-                    most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
                     let mut req = vec![];
                     let mut buf = vec![0u8; 65536];
                     let body = loop {
@@ -3363,54 +3380,206 @@ mod tests {
                             return;
                         }
                     };
-                    // Each bot brings in the other, every time it may; after the tool's answer it says a line.
-                    let v: Value = serde_json::from_str(&body).unwrap();
-                    let msgs = v["messages"].as_array().unwrap();
-                    let (me, other) = if msgs[0]["content"].as_str().unwrap_or("").starts_with("Your name is Ada.") { ("Ada", "Bea") } else { ("Bea", "Ada") };
-                    let offered = v["tools"].as_array().is_some_and(|t| t.iter().any(|t| t["function"]["name"] == "bring_in"));
-                    let msg = if msgs.last().unwrap()["role"] == "tool" || !offered {
-                        json!({"role": "assistant", "content": format!("{me} here.")})
-                    } else {
-                        let args = json!({"bot": other, "reason": "your turn"}).to_string();
-                        json!({"role": "assistant", "content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bring_in", "arguments": args}}]})
-                    };
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+                    let (msg, wait) = answer(&serde_json::from_str(&body).unwrap());
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
                     now.fetch_sub(1, SeqCst);
-                    let body = json!({"choices": [{"message": msg}], "usage": {"prompt_tokens": 3, "completion_tokens": 2}}).to_string();
-                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    let (status, body) = match msg {
+                        Some(m) => ("200 OK", json!({"choices": [{"message": m}], "usage": {"prompt_tokens": 3, "completion_tokens": 2}}).to_string()),
+                        None => ("400 Bad Request", json!({"error": {"message": "the model broke"}}).to_string()),
+                    };
+                    let _ = s.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
                 });
             }
         });
-        let home = Home::new("group-round");
+        (addr, most)
+    }
+
+    /// Who a request to the fake model is from, whether it follows a tool's answer, and the message that brings `who` in.
+    fn asker(v: &Value) -> String {
+        let system = v["messages"][0]["content"].as_str().unwrap_or("");
+        system.strip_prefix("Your name is ").and_then(|s| s.split('.').next()).unwrap_or("").to_string()
+    }
+    fn after_tool(v: &Value) -> bool {
+        v["messages"].as_array().and_then(|m| m.last()).is_some_and(|m| m["role"] == "tool")
+    }
+    fn bring(who: &str) -> Value {
+        let args = json!({"bot": who, "reason": "your turn"}).to_string();
+        json!({"role": "assistant", "content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bring_in", "arguments": args}}]})
+    }
+    fn says(text: &str) -> Value {
+        json!({"role": "assistant", "content": text})
+    }
+
+    /// A host with bots of these names on the fake model, and a group of them.
+    fn group_host(home: &Home, run_from: i64, addr: std::net::SocketAddr, names: &[&str]) -> (Host, Vec<i64>, i64) {
         let host = Host::new(Db::open(&home.0.join("mimir.db")).unwrap(), home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        reserve_run_range(&host.db, run_from);
         let db = host.db.clone();
-        reserve_run_range(&db, 960_000);
-        let bot = |name: &str| db.bot_save(&Bot { id: 0, name: name.into(), provider: "openai".into(), model: "m".into(), base_url: format!("http://{addr}/v1"), tools: String::new(), ..db.bot(1).unwrap() }).unwrap();
-        let (ada, bea) = (bot("Ada"), bot("Bea"));
-        let g = db.group_create("", &[ada, bea]).unwrap();
+        let ids: Vec<i64> = names
+            .iter()
+            .map(|n| db.bot_save(&Bot { id: 0, name: n.to_string(), provider: "openai".into(), model: "m".into(), base_url: format!("http://{addr}/v1"), tools: String::new(), ..db.bot(1).unwrap() }).unwrap())
+            .collect();
+        let g = db.group_create("", &ids).unwrap();
+        (host, ids, g)
+    }
+
+    fn group_runs(db: &Db, g: i64) -> Vec<(i64, Option<String>, bool, String)> {
+        let c = db.c();
+        let mut st = c.prepare("SELECT bot_id, asked, tainted, status FROM runs WHERE chat_id=?1 ORDER BY id").unwrap();
+        st.query_map([g], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(|r| r.unwrap()).collect()
+    }
+
+    /// #341: bots in a group chat that keep bringing each other in never talk on by themselves: the person's message gets
+    /// four replies, one at a time, and whoever was to answer next waits for the person, named.
+    #[tokio::test]
+    async fn a_group_round_ends_after_four_replies_one_at_a_time() {
+        use std::sync::atomic::Ordering::SeqCst;
+        // Each bot brings in the other, every time it may; after the tool's answer it says a line.
+        let (addr, most) = fake_model(|v| {
+            let me = asker(v);
+            let offered = v["tools"].as_array().is_some_and(|t| t.iter().any(|t| t["function"]["name"] == "bring_in"));
+            (Some(if after_tool(v) || !offered { says(&format!("{me} here.")) } else { bring(if me == "Ada" { "Bea" } else { "Ada" }) }), 50)
+        })
+        .await;
+        let home = Home::new("group-round");
+        let (host, ids, g) = group_host(&home, 960_000, addr, &["Ada", "Bea"]);
+        let (db, ada, bea) = (host.db.clone(), ids[0], ids[1]);
         let r = host.call("send_group", &json!({"chat_id": g, "text": "hello both"})).await.unwrap();
-        assert_eq!(r, json!({"replies": 4, "waiting": ["Ada"]}));
+        assert_eq!(r, json!({"replies": 4, "waiting": ["Ada"], "failed": null}));
         assert_eq!(most.load(SeqCst), 1, "one bot at a time");
         let said: Vec<(i64, String)> = db.messages(g, 20).unwrap().into_iter().map(|m| (m.bot_id, m.role)).collect();
         let a = "assistant".to_string();
         assert_eq!(said, vec![(ada, "user".into()), (ada, a.clone()), (bea, a.clone()), (ada, a.clone()), (bea, a)], "the person's message once, then four replies");
-        let runs = || -> Vec<(i64, Option<String>, bool)> {
-            let c = db.c();
-            let mut st = c.prepare("SELECT bot_id, asked, tainted FROM runs WHERE chat_id=?1 ORDER BY id").unwrap();
-            st.query_map([g], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|r| r.unwrap()).collect()
-        };
         // What the person asked is the first bot's alone: a bot brought in answers another bot's request, not theirs.
-        let asked: Vec<_> = runs().into_iter().map(|r| (r.0, r.1)).collect();
+        let asked: Vec<_> = group_runs(&db, g).into_iter().map(|r| (r.0, r.1)).collect();
         assert_eq!(asked, vec![(ada, Some("hello both".into())), (bea, None), (ada, None), (bea, None)]);
         // Once one bot's conversation there has read outside content, every bot answering there has too.
         db.conv_taint(ada, g).unwrap();
         host.call("send_group", &json!({"chat_id": g, "text": "@Bea and you?"})).await.unwrap();
-        assert!(runs()[4..].iter().all(|r| r.2) && runs()[4].0 == bea, "{:?}", runs());
+        let runs = group_runs(&db, g);
+        assert!(runs[4..].iter().all(|r| r.2) && runs[4].0 == bea, "{runs:?}");
         // A round already under way: a second message to the group waits for it (it can't start another).
         host.rounds.lock().unwrap().insert(g, Arc::default());
         assert!(host.call("send_group", &json!({"chat_id": g, "text": "again"})).await.unwrap_err().to_string().contains("still answering"));
         host.rounds.lock().unwrap().clear();
         // Not a group: refused.
         assert!(host.call("send_group", &json!({"chat_id": LOCAL_CHAT, "text": "hi"})).await.unwrap_err().to_string().contains("isn't a group"));
+    }
+
+    /// Review of #341: a reply that fails ends the round and says which bot failed (it isn't taken for your Stop), and
+    /// your message, saved with the first reply, is saved once.
+    #[tokio::test]
+    async fn a_failed_reply_ends_the_round_naming_its_bot() {
+        let (addr, _) = fake_model(|v| match asker(v).as_str() {
+            "Ada" if !after_tool(v) => (Some(bring("Bea")), 0),
+            "Ada" => (Some(says("Ada here.")), 0),
+            _ => (None, 0),
+        })
+        .await;
+        let home = Home::new("group-fail");
+        let (host, ids, g) = group_host(&home, 964_000, addr, &["Ada", "Bea", "Cy"]);
+        let r = host.call("send_group", &json!({"chat_id": g, "text": "@Ada and @Cy, hello"})).await.unwrap();
+        assert_eq!((r["replies"].clone(), r["waiting"].clone(), r["failed"]["bot_id"].clone(), r["failed"]["name"].clone()), (json!(1), json!([]), json!(ids[1]), json!("Bea")), "{r}");
+        assert!(r["failed"]["error"].as_str().unwrap().contains("the model broke"), "{r}");
+        let said: Vec<(i64, String)> = host.db.messages(g, 20).unwrap().into_iter().map(|m| (m.bot_id, m.role)).collect();
+        assert_eq!(said, vec![(ids[0], "user".into()), (ids[0], "assistant".into())], "Cy didn't answer after it, and the message is there once");
+    }
+
+    /// Review of #341: Stop during a round ends all of it, at once, whichever bot it was pressed for (another window may
+    /// still show the one before), and the group works after. 1: Bea, brought in, is slow and Stop names Ada; 2: Ada's
+    /// step after bringing Bea in is slow and Stop names Bea, who then never answers.
+    #[tokio::test]
+    async fn stop_during_a_round_ends_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let (mode, bea_calls) = (Arc::new(AtomicUsize::new(1)), Arc::new(AtomicUsize::new(0)));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (md, bc) = (mode.clone(), bea_calls.clone());
+        let (addr, _) = fake_model(move |v| {
+            let ada = asker(v) == "Ada";
+            if ada && !after_tool(v) {
+                return (Some(bring("Bea")), 0);
+            }
+            if !ada {
+                bc.fetch_add(1, SeqCst);
+            }
+            let slow = (md.load(SeqCst) == 1 && !ada) || (md.load(SeqCst) == 2 && ada);
+            if slow {
+                let _ = tx.send(());
+            }
+            (Some(says(if ada { "Ada here." } else { "Bea here." })), if slow { 4000 } else { 0 })
+        })
+        .await;
+        let home = Home::new("group-stop");
+        let (host, ids, g) = group_host(&home, 968_000, addr, &["Ada", "Bea"]);
+        for m in [1usize, 2] {
+            mode.store(m, SeqCst);
+            let (send, stop) = (json!({"chat_id": g, "text": "@Ada hello both"}), json!({"bot_id": if m == 1 { ids[0] } else { ids[1] }, "chat_id": g}));
+            let (sent, pressed) = tokio::join!(host.call("send_group", &send), async {
+                tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await.expect("the slow request never came");
+                let at = std::time::Instant::now();
+                let _ = host.call("stop", &stop).await;
+                at
+            });
+            assert!(sent.as_ref().unwrap_err().to_string() == "stopped", "mode {m}: {sent:?}");
+            // The slow reply takes 4 s: the round ended well before it would have come.
+            assert!(pressed.elapsed() < std::time::Duration::from_secs(3), "mode {m}: Stop took effect at once");
+            assert!(host.rounds.lock().unwrap().is_empty() && !host.db.group_round_on(g).unwrap(), "round over");
+            if m == 2 {
+                assert_eq!(bea_calls.load(SeqCst), 1, "after Stop on Ada's reply, Bea never answers");
+            }
+            assert!(group_runs(&host.db, g).iter().all(|r| r.3 != "running"), "{:?}", group_runs(&host.db, g));
+        }
+        mode.store(0, SeqCst);
+        assert_eq!(host.call("send_group", &json!({"chat_id": g, "text": "@Bea just you"})).await.unwrap()["replies"], json!(1));
+    }
+
+    /// Review of #341: a bot taken out of the group during a round doesn't answer any more, even one already waiting its turn.
+    #[tokio::test]
+    async fn a_bot_taken_out_mid_round_doesnt_answer() {
+        type Later = Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send>>>>;
+        let take_out: Later = Arc::default();
+        let t = take_out.clone();
+        // Bea is already waiting her turn (named in the message) when she is taken out during Ada's reply.
+        let (addr, _) = fake_model(move |v| match asker(v).as_str() {
+            "Ada" => {
+                if let Some(f) = t.lock().unwrap().as_ref() {
+                    f();
+                }
+                (Some(says("Ada here.")), 0)
+            }
+            me => (Some(says(&format!("{me} here."))), 0),
+        })
+        .await;
+        let home = Home::new("group-out");
+        let (host, ids, g) = group_host(&home, 972_000, addr, &["Ada", "Bea", "Cy"]);
+        let (db, keep) = (host.db.clone(), vec![ids[0], ids[2]]);
+        *take_out.lock().unwrap() = Some(Box::new(move || db.group_update(g, "", &keep).unwrap()));
+        let r = host.call("send_group", &json!({"chat_id": g, "text": "@Ada and @Bea, hi"})).await.unwrap();
+        assert_eq!(r["replies"], json!(1), "{r}");
+        assert!(host.db.messages(g, 20).unwrap().iter().all(|m| m.bot_id != ids[1]));
+    }
+
+    /// Review of #341: while something else holds a group (a round in another Mimir on this database, a report back
+    /// being answered there), no round starts there and it can't be deleted; its hold lets go after. A comment on its card
+    /// is never answered there at all (comment.rs: only your own chats').
+    #[tokio::test]
+    async fn a_held_group_waits() {
+        let (addr, _) = fake_model(|v| (Some(says(&format!("{} here.", asker(v)))), 0)).await;
+        let home = Home::new("group-held");
+        let (host, ids, g) = group_host(&home, 976_000, addr, &["Ada", "Bea"]);
+        let db = host.db.clone();
+        let card = db.card_write(ids[0], g, "Shopping", "oat milk\neggs", false, false).unwrap();
+        let body = db.cards(g).unwrap().into_iter().find(|k| k.id == card.id).unwrap().body;
+        let comment = json!({"item": {"kind": "card", "chat": g, "id": card.id}, "bot_id": ids[0], "start": body.find("oat").unwrap(), "text": "oat",
+            "version": crate::comment::fingerprint(&body), "words": "make it shorter"});
+        let hold = crate::group::Hold::take(&db, g).unwrap().unwrap();
+        assert!(host.call("send_group", &json!({"chat_id": g, "text": "hi"})).await.unwrap_err().to_string().contains("still answering"));
+        let e = host.call("comment", &comment).await.unwrap_err().to_string();
+        assert!(e.contains("not a guest's, a group's"), "{e}");
+        assert!(host.call("delete_group", &json!({"chat_id": g})).await.unwrap_err().to_string().contains("still answering"));
+        drop(hold);
+        assert_eq!(host.call("send_group", &json!({"chat_id": g, "text": "hi"})).await.unwrap()["replies"], json!(1));
+        assert!(!db.group_round_on(g).unwrap(), "let go after the round");
     }
 }

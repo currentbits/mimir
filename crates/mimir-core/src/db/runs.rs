@@ -349,10 +349,12 @@ impl Db {
         let cut: Vec<(i64, i64, i64, i64, String, i64)> = {
             let c = self.c();
             let mut st = c.prepare(
-                "SELECT id, bot_id, chat_id, coalesce(conv, chat_id), said, started_at FROM runs r WHERE status='running' AND trigger='message'
-                   AND parent_run IS NULL AND said IS NOT NULL AND chat_id != ?1 AND NOT EXISTS(SELECT 1 FROM messages WHERE run_id = r.id)",
+                // A group chat's later replies in a round keep no message of their own (the first reply saved it).
+                "SELECT id, bot_id, chat_id, coalesce(conv, chat_id), coalesce(said, ''), started_at FROM runs r WHERE status='running' AND trigger='message'
+                   AND parent_run IS NULL AND (said IS NOT NULL OR (chat_id >= ?2 AND chat_id < ?3)) AND chat_id != ?1
+                   AND NOT EXISTS(SELECT 1 FROM messages WHERE run_id = r.id)",
             )?;
-            st.query_map([crate::INCOGNITO_CHAT], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<Result<_, _>>()?
+            st.query_map([crate::INCOGNITO_CHAT, crate::host::GROUP_CHATS, crate::host::API_CHATS], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<Result<_, _>>()?
         };
         let mut notes = vec![];
         let alive = self.setting(crate::live::ALIVE_AT)?.and_then(|v| v.parse().ok());
@@ -394,7 +396,7 @@ impl Db {
             // Saved already when it stopped, just before its reply: not twice.
             let last: Option<(String, String)> =
                 tx.query_row("SELECT role, content FROM messages WHERE bot_id=?1 AND chat_id=?2 ORDER BY id DESC LIMIT 1", [bot, conv], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-            if last.is_none_or(|(role, content)| role != "user" || content != said) {
+            if !said.is_empty() && last.is_none_or(|(role, content)| role != "user" || content != said) {
                 tx.execute("INSERT INTO messages(bot_id, chat_id, role, content, ts) VALUES (?1,?2,'user',?3,?4)", params![bot, conv, said, started])?;
             }
             // Tied to its run: the app shows what it did under the note, and offers to try again.
