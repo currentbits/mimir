@@ -747,7 +747,7 @@ await bot('Ada').click()
   await p.keyboard.press('Escape'); await bot('Ada').click()
   await tab('Memory').click()
   await p.getByTestId('memory-files-library').click()
-  check("Memory's files open the Library for that chat", await until(async () => (await lib.innerText().catch(() => '')).includes('Only from')) && await row('OK hello Ada.md').isVisible())
+  check("Memory's files open the Library for that chat", await until(async () => (await lib.innerText().catch(() => '')).includes('Only from') && await row('OK hello Ada.md').isVisible()))
   await p.keyboard.press('Escape')
   await bot('Ada').click()
 }
