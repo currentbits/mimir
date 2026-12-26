@@ -134,9 +134,7 @@ pub fn next_fire_in<Z: TimeZone>(expr: &str, after: i64, tz: &Z) -> Result<i64> 
     if crate::calendar::trigger(expr)?.is_some() || crate::events::on(expr)?.is_some() {
         return Ok(IDLE);
     }
-    let expr = expr.trim();
-    let full = if expr.split_whitespace().count() == 5 { format!("0 {expr}") } else { expr.to_string() };
-    let schedule = cron::Schedule::from_str(&full).map_err(|e| anyhow::anyhow!("bad cron '{expr}': {e}"))?;
+    let schedule = schedule_of(expr)?;
     let after = tz.timestamp_opt(after, 0).single().map_or_else(now, |d| d.timestamp());
     let wall = tz.timestamp_opt(after, 0).single().map(|d| d.naive_local()).context("time out of range")?;
     // The wall clock, with UTC standing in for "no zone": cron then steps through wall times only.
@@ -152,6 +150,24 @@ pub fn next_fire_in<Z: TimeZone>(expr: &str, after: i64, tz: &Z) -> Result<i64> 
         }
     }
     bail!("cron '{expr}' never fires")
+}
+
+fn schedule_of(expr: &str) -> Result<cron::Schedule> {
+    let expr = expr.trim();
+    let full = if expr.split_whitespace().count() == 5 { format!("0 {expr}") } else { expr.to_string() };
+    cron::Schedule::from_str(&full).map_err(|e| anyhow::anyhow!("bad cron '{expr}': {e}"))
+}
+
+/// How many times a schedule fires after `from` up to `until`, at most `most`: read once, on the wall clock (a clock
+/// change moves a run, it doesn't add or drop one). 0 for an event or calendar trigger.
+pub fn fires_between(expr: &str, from: i64, until: i64, most: usize) -> Result<usize> {
+    if crate::calendar::trigger(expr)?.is_some() || crate::events::on(expr)?.is_some() {
+        return Ok(0);
+    }
+    let schedule = schedule_of(expr)?;
+    let wall = |t: i64| Local.timestamp_opt(t, 0).earliest().map(|d| d.naive_local()).context("time out of range");
+    let (from, until) = (wall(from)?, wall(until)?);
+    Ok(schedule.after(&chrono::Utc.from_utc_datetime(&from)).take_while(|t| t.naive_utc() <= until).take(most).count())
 }
 
 /// Two schedules start a routine the same way: the same event rule or calendar trigger (however it's spaced), or the

@@ -57,12 +57,12 @@ impl Scope {
         }
     }
 
-    /// Its rows in `SPENT` (`s`), with its id as ?4.
+    /// Its rows in `spent_rows`, with its id as ?4.
     fn filter(&self) -> (&'static str, i64) {
         match self {
             Scope::All => ("?4 = ?4", 0),
-            Scope::Bot(b) => ("s.bot_id = ?4", *b),
-            Scope::Routine(r) => ("s.routine_id = ?4", *r),
+            Scope::Bot(b) => ("bot_id = ?4", *b),
+            Scope::Routine(r) => ("routine_id = ?4", *r),
         }
     }
 
@@ -122,12 +122,16 @@ impl Spent {
     }
 }
 
-/// This month's runs, and what deleted history took with it: ?1..?2 the month, ?3 its YYYY-MM.
-pub(super) const SPENT: &str = "SELECT bot_id, chat_id, routine_id, trigger, provider, (tokens_in + tokens_out - cache_read * 9 / 10) AS tokens,
-        coalesce(cost_usd, 0) AS usd, CASE WHEN (tokens_in + tokens_out - cache_read * 9 / 10) > 0 THEN 1 ELSE 0 END AS runs,
-        CASE WHEN cost_usd IS NULL AND (tokens_in + tokens_out - cache_read * 9 / 10) > 0 THEN 1 ELSE 0 END AS unpriced
-      FROM runs WHERE started_at >= ?1 AND started_at < ?2
-    UNION ALL SELECT bot_id, chat_id, routine_id, trigger, provider, tokens, usd, runs, unpriced FROM spent_kept WHERE month = ?3";
+/// This month's runs, and what deleted history took with it, where `cond` (on bot_id, routine_id; in both halves, so a
+/// routine's uses its index): ?1..?2 the month, ?3 its YYYY-MM.
+pub(super) fn spent_rows(cond: &str) -> String {
+    format!(
+        "SELECT bot_id, chat_id, routine_id, trigger, provider, {WEIGHED} AS tokens, coalesce(cost_usd, 0) AS usd,
+            CASE WHEN {WEIGHED} > 0 THEN 1 ELSE 0 END AS runs, CASE WHEN cost_usd IS NULL AND {WEIGHED} > 0 THEN 1 ELSE 0 END AS unpriced
+          FROM runs WHERE started_at >= ?1 AND started_at < ?2 AND {cond}
+        UNION ALL SELECT bot_id, chat_id, routine_id, trigger, provider, tokens, usd, runs, unpriced FROM spent_kept WHERE month = ?3 AND {cond}"
+    )
+}
 
 /// Version 25: what deleting history (a chat's, or a bot with everything it did) took out of this month's run log,
 /// as totals only, so a budget isn't reset by clearing history. And the run log by time and by routine, which every
@@ -360,7 +364,7 @@ impl Db {
     pub fn spent(&self, s: &Scope, t: i64) -> Result<Spent> {
         let (cond, id) = s.filter();
         Ok(self.c().query_row(
-            &format!("SELECT coalesce(sum(tokens), 0), coalesce(sum(usd), 0), coalesce(sum(runs), 0), coalesce(sum(unpriced), 0) FROM ({SPENT}) s WHERE {cond}"),
+            &format!("SELECT coalesce(sum(tokens), 0), coalesce(sum(usd), 0), coalesce(sum(runs), 0), coalesce(sum(unpriced), 0) FROM ({})", spent_rows(cond)),
             params![month_start(t), month_end(t), month_key(t), id],
             |r| Ok(Spent { tokens: r.get(0)?, usd: r.get(1)?, runs: r.get(2)?, unpriced: r.get(3)? }),
         )?)
@@ -370,7 +374,6 @@ impl Db {
     /// only when they end, so several starting together would otherwise all pass the check).
     fn in_progress(&self, s: &Scope, t: i64, spent: &Spent) -> Result<Spent> {
         let (cond, id) = s.filter();
-        let cond = cond.replace("s.", "");
         let n: i64 = self.c().query_row(
             &format!("SELECT count(*) FROM runs WHERE status='running' AND started_at >= ?1 AND started_at > ?2 AND ?3 = ?3 AND {cond}"),
             params![month_start(t), t - LONGEST, 0, id],
@@ -695,15 +698,8 @@ fn runs_a_month(r: &Routine, t: i64) -> Option<f64> {
     }
     let ends_soon = r.ends > 0 && r.ends < t + 30 * 86400;
     let (until, days) = if ends_soon { (r.ends, 30) } else { (t + 7 * 86400, 7) };
-    let (mut n, mut at) = (0, t);
-    while let Ok(next) = super::routines::next_fire(&r.cron, at) {
-        if next > until || next <= at || n >= 1_500 * days || (r.ends > 0 && next > r.ends) {
-            break;
-        }
-        n += 1;
-        at = next;
-    }
-    Some(if ends_soon { n as f64 } else { n as f64 * 30.0 / 7.0 })
+    let n = super::routines::fires_between(&r.cron, t, until, 1_500 * days).ok()? as f64;
+    Some(if ends_soon { n } else { n * 30.0 / 7.0 })
 }
 
 #[cfg(test)]
@@ -739,9 +735,12 @@ mod tests {
             let d = Db::open(&p)?;
             run(&d, 1, 0, None, 700, Some(0.07));
         }
-        Connection::open(&p)?.execute_batch("DROP TABLE spent_kept; PRAGMA user_version = 24")?;
+        Connection::open(&p)?.execute_batch("DROP TABLE spent_kept; DROP INDEX IF EXISTS runs_started; DROP INDEX IF EXISTS runs_routine; PRAGMA user_version = 24")?;
         let d = Db::open(&p)?;
         assert_eq!(super::super::user_version(&d.c())?, super::super::VERSION);
+        // The run log by time and by routine, which every check before a run reads.
+        let indexes: i64 = d.c().query_row("SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('runs_started', 'runs_routine')", [], |r| r.get(0))?;
+        assert_eq!(indexes, 2);
         assert_eq!(d.spent(&Scope::All, now())?.tokens, 700, "old runs count");
         d.chat_history_clear(0)?;
         assert_eq!(d.spent(&Scope::All, now())?.usd, 0.07, "and are kept when cleared");
@@ -873,8 +872,8 @@ mod tests {
         let db = open("guess");
         let t = now();
         let r = db.routine_create(1, 0, "0 8 * * *", "brief me", false)?;
-        db.budget_set(&Scope::Bot(1), tok(1_000.0))?;
         run(&db, 1, 0, Some(r.id), 600, None);
+        db.budget_set(&Scope::Bot(1), tok(1_000.0))?;
         let going = db.run_start(1, 0, "routine", Some(r.id), "claude -p")?;
         assert!(matches!(db.over_budget(Some(&r), 1, t)?, Some(Over::Soon)));
         assert!(db.budget_check(t)?.is_empty() && db.budget_go(Some(&r), 1, t)? == BudgetGo::Soon);
@@ -1013,6 +1012,10 @@ mod tests {
             time("forecast", &mut || db.forecast(&serde_json::json!({})).map(drop))?,
             time("routine_costs", &mut || db.routines(0)?.iter().try_for_each(|r| db.routine_projection(r, None, t).map(drop)))?,
         ];
+        time("of which runs_a_month", &mut || {
+            routines.iter().for_each(|r| assert!(runs_a_month(r, t).is_some()));
+            Ok(())
+        })?;
         assert!(took.iter().all(|d| d.as_millis() < 2_000), "{took:?}");
         Ok(())
     }

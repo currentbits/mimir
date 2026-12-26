@@ -3683,7 +3683,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn at_a_monthly_budget_hand_offs_wait_and_a_report_comes_back_without_a_run() {
+    async fn a_routine_never_starts_a_helper_at_its_monthly_budget_and_a_hand_off_waits() {
         use crate::db::{Budget, Scope, Unit};
         let p = std::env::temp_dir().join(format!("mimir-later-budget-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&p);
@@ -3707,10 +3707,26 @@ pub(crate) mod tests {
         let core = Arc::new(core_on(&db, &base));
         core.delegations(&[]).await.unwrap();
         assert_eq!(db.delegations(1, "pending").unwrap().len(), 1, "waits for Scout's budget, not lost");
+        assert!(asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_helpers_answer_comes_back_without_a_run_when_the_asker_is_at_its_monthly_budget() {
+        use crate::db::{Budget, Scope, Unit};
+        let p = std::env::temp_dir().join(format!("mimir-report-budget-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = Db::open(&p).unwrap();
+        let (base, asked) = recording_ai().await;
+        let scout = crate::db::Bot { id: 0, name: "Scout".into(), persona: String::new(), provider: "openai".into(), model: "m".into(), base_url: base.clone(), tools: String::new(), look: String::new(), workdir: String::new(), file_write: String::new() };
+        let scout = db.bot_save(&scout).unwrap();
+        let run = db.run_start(1, 0, "message", None, "test").unwrap();
+        db.run_finish(run, Ok(&crate::db::Usage { tokens_in: 50, ..Default::default() })).unwrap();
+        db.budget_set(&Scope::Bot(1), Some(Budget { unit: Unit::Tokens, amount: 10.0 })).unwrap();
+        let core = Arc::new(core_on(&db, &base));
         // The asking bot at its own budget: the helper's answer is told as it came, without a run, and only once.
-        spend(1);
         let d = crate::db::Delegation { bot_id: 1, to_bot: scout, chat_id: 0, task: "x".into(), ..Default::default() };
         let id = db.delegation_add(&d).unwrap();
+        db.delegation_status(id, "running").unwrap();
         db.delegation_done(id, "Three courts near you.", false, false).unwrap();
         core.delegations(&[]).await.unwrap();
         assert!(asked.lock().unwrap().is_empty(), "no AI run");

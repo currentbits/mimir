@@ -7,7 +7,7 @@
 use super::routines::{IDLE, hold_covers, next_fire, routine_cap_key};
 use super::today::OWN_CHATS;
 use super::*;
-use super::budget::{Budget, BudgetUse, Scope, Spent, SPENT, month_end, month_key, month_start};
+use super::budget::{Budget, BudgetUse, Scope, Spent, month_end, month_key, month_start, spent_rows};
 
 /// Days of history shown, today included.
 const HISTORY_DAYS: usize = 14;
@@ -547,9 +547,9 @@ impl Db {
     /// incognito chat's routines are counted, never named.
     fn month_use(&self, t: i64, own: &std::collections::HashSet<i64>) -> Result<MonthUse> {
         let rows: Vec<(i64, i64, Option<i64>, String, Spent)> = {
-            let c = self.c();
+            let (c, rows) = (self.c(), spent_rows("1 = 1"));
             let mut st = c.prepare(&format!(
-                "SELECT s.bot_id, s.chat_id, s.routine_id, s.provider, sum(s.tokens), sum(s.usd), sum(s.runs), sum(s.unpriced) FROM ({SPENT}) s
+                "SELECT s.bot_id, s.chat_id, s.routine_id, s.provider, sum(s.tokens), sum(s.usd), sum(s.runs), sum(s.unpriced) FROM ({rows}) s
                   GROUP BY 1, 2, 3, 4 HAVING sum(s.tokens) > 0 OR sum(s.usd) > 0"
             ))?;
             st.query_map(params![month_start(t), month_end(t), month_key(t)], |r| {
