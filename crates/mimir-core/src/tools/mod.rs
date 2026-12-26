@@ -262,6 +262,10 @@ impl ToolCtx {
         if self.rehearsal {
             a.push("--rehearsal".into());
         }
+        // A group round's reply: bring_in works from the CLIs' own tool server too.
+        if self.group.is_some() {
+            a.push("--group-round".into());
+        }
         if let Some(k) = self.try_skill.filter(|_| self.rehearsal) {
             a.extend(["--try-skill".into(), k.to_string()]);
         }
@@ -2274,6 +2278,10 @@ mod tests {
         };
         let ctx = in_round(ToolCtx::new(db.clone(), ada, g).with_run(Some(run)));
         assert!(usable(&ctx, "bring_in"));
+        // Claude's, Codex's and Grok's tools run in a server of their own: the same there.
+        let served = |c: &ToolCtx| crate::mcp::ctx_from_args(db.clone(), &c.mcp_args()).unwrap();
+        assert!(usable(&served(&ctx), "bring_in") && !served(&ctx).group.unwrap().addressed);
+        assert!(!usable(&served(&ToolCtx::new(db.clone(), ada, g).with_run(Some(run))), "bring_in"));
         assert!(!usable(&ToolCtx::new(db.clone(), ada, g), "bring_in"), "not outside a round there: a comment, a report back");
         assert!(!usable(&in_round(ToolCtx::new(db.clone(), ada, crate::host::LOCAL_CHAT)), "bring_in"), "not in the app's own chat");
         let mut other = in_round(ToolCtx::new(db.clone(), ada, g));

@@ -560,7 +560,7 @@ impl Host {
         // this database (the desktop app beside a server) runs a round in it.
         let Some(_hold) = crate::group::Hold::take(&self.db, chat)? else { return Err(busy()) };
         let name = |b: i64| self.db.bot(b).map(|b| b.name).unwrap_or_else(|_| format!("Bot {b}"));
-        let (mut replies, mut images) = (0, images);
+        let mut replies = 0;
         let mut failed = None;
         while let Some((bot, by)) = queue.pop_front() {
             if round.stopped.load(SeqCst) {
@@ -581,7 +581,8 @@ impl Host {
             let all = provider.uses_history() || self.db.session(bot, chat)?.is_none();
             let g = crate::group::turn(&self.db, chat, bot, all, first, by.as_ref().map(|(b, r)| (*b, r.as_str())))?;
             round.bot.store(bot, SeqCst);
-            let (db, said, imgs) = (self.db.clone(), text.clone(), std::mem::take(&mut images));
+            // The person's photos go to every bot that answers it: the group's text only says there were some.
+            let (db, said, imgs) = (self.db.clone(), text.clone(), images.clone());
             let (task, watch) = crate::live::spawn_reply(boxed(move || async move {
                 let mut ctx = ToolCtx::new(db, bot, chat);
                 ctx.images = imgs;
@@ -3515,6 +3516,24 @@ mod tests {
         host.rounds.lock().unwrap().clear();
         // Not a group: refused.
         assert!(host.call("send_group", &json!({"chat_id": LOCAL_CHAT, "text": "hi"})).await.unwrap_err().to_string().contains("isn't a group"));
+    }
+
+    /// Review of #437: a photo sent to two bots reaches both, not only the one that answers first.
+    #[tokio::test]
+    async fn every_bot_in_a_round_gets_the_persons_photo() {
+        let (addr, _) = fake_model(|v| {
+            let photo = v["messages"].as_array().and_then(|m| m.last()).and_then(|m| m["content"].as_array()).is_some_and(|p| p.iter().any(|p| p["type"] == "image_url"));
+            (Some(says(if photo { "I see it." } else { "No photo here." })), 0)
+        })
+        .await;
+        let home = Home::new("group-photo");
+        let (host, _, g) = group_host(&home, 968_000, addr, &["Ada", "Bea"]);
+        let photo = home.0.join("media/photo.jpg");
+        std::fs::create_dir_all(home.0.join("media")).unwrap();
+        std::fs::write(&photo, [0xff, 0xd8, 0xff, 0xe0, 1]).unwrap();
+        host.call("send_group", &json!({"chat_id": g, "text": "@Ada and @Bea, look at this", "images": [photo]})).await.unwrap();
+        let said: Vec<String> = host.db.messages(g, 9).unwrap().into_iter().filter(|m| m.role == "assistant").map(|m| m.content).collect();
+        assert_eq!(said, vec!["I see it.", "I see it."]);
     }
 
     /// Review of #341: a reply that fails ends the round and says which bot failed (it isn't taken for your Stop), and

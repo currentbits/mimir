@@ -24,6 +24,11 @@ impl TargetRule {
     /// The rule in words, for the card, a denial, the run log and Settings. Words that may never be sent out are shown
     /// cut short, so a bot that repeats its denial (in a group, say) doesn't send them after all.
     pub fn label(&self) -> String {
+        // A folder as people write it: Windows' real paths start with \\?\ (or \\?\UNC\ for a shared one).
+        let folder = match self.pattern.strip_prefix(r"\\?\") {
+            Some(p) => p.strip_prefix(r"UNC\").map_or_else(|| p.to_string(), |p| format!(r"\\{p}")),
+            None => self.pattern.clone(),
+        };
         let (outside, p) = match self.pattern.strip_prefix('!') {
             Some(p) => (true, p),
             None => (false, self.pattern.as_str()),
@@ -38,8 +43,8 @@ impl TargetRule {
             ("site", false) => format!("Opening {p}"),
             ("words", _) => format!("Sending anything with “{}” in it", masked(&self.pattern)),
             ("amount", _) => format!("Amounts over {p} sent to a tool server"),
-            _ if self.exports_only() => format!("Files copied into {}", self.pattern),
-            _ => format!("Writing, deleting or copying files in {}", self.pattern),
+            _ if self.exports_only() => format!("Files copied into {folder}"),
+            _ => format!("Writing, deleting or copying files in {folder}"),
         }
     }
 
@@ -1083,7 +1088,7 @@ mod tests {
         assert!(hit(&ctx, "pay__transfer", json!({"dest": "relative/x.txt"})).is_none());
         // A folder rule saved before there were files rules: one that asks still asks only about copies into it, as it
         // did, and says so; a Never stops any write there.
-        let private = top.join("work/private").display().to_string();
+        let private = top.join("work").join("private").display().to_string();
         let export = json!({"path": "plan.md", "dest": private});
         set_target_rules(&db, &[TargetRule { action: "ask".into(), ..rule("folder", &private) }]).unwrap();
         assert_eq!(hit(&ctx, "file_export", export.clone()), Some(format!("Files copied into {private}")));
@@ -1092,6 +1097,9 @@ mod tests {
         set_target_rules(&db, &[rule("folder", &private)]).unwrap();
         assert!(hit(&ctx, "file_write", json!({"path": "private/plan.md", "content": "x", "mode": "create"})).is_some());
         let _ = std::fs::remove_dir_all(&top);
+        // Windows' own form of a real path isn't what people write.
+        assert_eq!(rule("files", r"\\?\C:\Users\me\taxes").label(), r"Writing, deleting or copying files in C:\Users\me\taxes");
+        assert_eq!(rule("files", r"\\?\UNC\nas\taxes").label(), r"Writing, deleting or copying files in \\nas\taxes");
     }
 
     #[test]
