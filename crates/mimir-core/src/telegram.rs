@@ -162,10 +162,10 @@ impl Tg {
                 Err(e) if !rejected(&e) => return Err(e),
                 // Rejected markup: the same text, plain, rather than nothing.
                 Err(_) => {
-                    let plain: Vec<char> = crate::fmt::html_to_plain(&html).chars().collect();
-                    let chunks = plain.chunks(4000).count();
-                    for (j, chunk) in plain.chunks(4000).enumerate() {
-                        msg["text"] = json!(chunk.iter().collect::<String>());
+                    let plain = crate::fmt::pack(&crate::fmt::html_to_plain(&html), 4000);
+                    let chunks = plain.len();
+                    for (j, chunk) in plain.into_iter().enumerate() {
+                        msg["text"] = json!(chunk);
                         msg.as_object_mut().unwrap().remove("parse_mode");
                         if j > 0 {
                             msg.as_object_mut().unwrap().remove("message_id");

@@ -405,6 +405,7 @@ impl Db {
         options.validate(once)?;
         if let Some(w) = &options.watch {
             crate::watch::allowed(self, chat, w)?;
+            crate::watch::fits(cron, w)?;
         }
         let ends = options.ends.unwrap_or(0);
         if ends > 0 && next < IDLE && next > ends {
@@ -594,6 +595,10 @@ impl Db {
             self.check_trigger_chat(chat, cron)?;
             (cron.trim(), Some(next_fire(cron, now())?))
         };
+        // A watch set, or a new trigger: not both a mail trigger and a watch. (One from before keeps pausing and resuming.)
+        if options.watch.is_some() || cron != r.cron {
+            crate::watch::fits(cron, options.watch.as_deref().unwrap_or(&r.watch))?;
+        }
         // The same trigger: an event or calendar routine keeps what came and a try again's time (a prompt edit, a pause
         // or resume). Another trigger starts over: what came was for the old one, and its tries don't count.
         let same = same_trigger(&r.cron, cron)?;
@@ -754,7 +759,11 @@ impl Db {
     /// target starts from a fresh look.
     pub fn routine_set_watch(&self, chat: i64, id: i64, watch: &str) -> Result<bool> {
         crate::watch::allowed(self, chat, watch)?;
-        Ok(self.c().execute("UPDATE routines SET watch=?3, watch_seen=NULL, watch_noise='' WHERE id=?1 AND chat_id=?2 AND watch != ?3", params![id, chat, watch.trim()])? > 0)
+        let watch = watch.trim();
+        if let Some(r) = self.routine(id)?.filter(|r| r.chat_id == chat) {
+            crate::watch::fits(&r.cron, watch)?;
+        }
+        Ok(self.c().execute("UPDATE routines SET watch=?3, watch_seen=NULL, watch_noise='' WHERE id=?1 AND chat_id=?2 AND watch != ?3", params![id, chat, watch])? > 0)
     }
 
     /// How the watched page or mailbox looked at the last check that ran.

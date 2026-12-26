@@ -9,7 +9,8 @@ enum Block {
     Heading(usize, String),
     Quote(String),
     Code(String),
-    List { ordered: bool, items: Vec<String> },
+    /// `start`: an ordered list's first number, so a list continued in a later part counts on.
+    List { ordered: bool, start: usize, items: Vec<String> },
     /// The header row first.
     Table(Vec<Vec<String>>),
 }
@@ -79,6 +80,7 @@ fn blocks(md: &str) -> Vec<Block> {
             out.push(Block::Heading(level.min(6), h.trim().into()));
         } else if let Some((ordered, _)) = list_item(line) {
             flush(&mut para, &mut out);
+            let start = line.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(1);
             let mut items: Vec<String> = vec![];
             while i < lines.len() {
                 match list_item(lines[i]) {
@@ -92,7 +94,7 @@ fn blocks(md: &str) -> Vec<Block> {
                 }
                 i += 1;
             }
-            out.push(Block::List { ordered, items });
+            out.push(Block::List { ordered, start, items });
             continue;
         } else if let Some(q) = line.strip_prefix('>') {
             flush(&mut para, &mut out);
@@ -174,6 +176,197 @@ pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+// ---------------- Long replies in parts ----------------
+
+/// A text's length as the chat apps count it: UTF-16 units (Telegram's count). Discord, Slack and WhatsApp count
+/// characters, which is never more, so a part that fits here fits there too.
+pub(crate) fn len16(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn fence(line: &str) -> bool {
+    line.trim_start().starts_with("```")
+}
+
+/// A Markdown reply in parts of at most `max` (len16), for apps that cap a message's length. It splits at blank lines
+/// outside code blocks and fills each part with whole blocks. Only a block too long for one part is cut: at a line
+/// break, else at a space outside a link, else (one huge word) where no link or escape is broken. A code block cut in
+/// two closes in the first part and opens again, with its language, in the next; a cut table repeats its header. The
+/// same text always gives the same parts: a send that failed part-way resumes after the parts that went.
+pub fn pack(md: &str, max: usize) -> Vec<String> {
+    let mut blocks: Vec<String> = vec![];
+    let (mut cur, mut code) = (String::new(), false);
+    for line in md.lines() {
+        if fence(line) {
+            code = !code;
+        }
+        if line.trim().is_empty() && !code {
+            if !cur.is_empty() {
+                blocks.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        if !cur.is_empty() {
+            cur.push('\n');
+        }
+        cur.push_str(line);
+    }
+    if !cur.is_empty() {
+        blocks.push(cur);
+    }
+    let mut out: Vec<String> = vec![];
+    for b in blocks {
+        match out.last_mut() {
+            Some(last) if len16(last) + 2 + len16(&b) <= max => {
+                last.push_str("\n\n");
+                last.push_str(&b);
+            }
+            _ => out.extend(cut(&b, max.max(40))),
+        }
+    }
+    out
+}
+
+/// One block in pieces of at most `max`.
+fn cut(block: &str, max: usize) -> Vec<String> {
+    const CLOSE: &str = "\n```";
+    let (mut out, mut rest, mut carry) = (vec![], block, String::new());
+    loop {
+        if len16(&carry) + len16(rest) <= max {
+            out.push(format!("{carry}{rest}"));
+            return out;
+        }
+        let room = max - len16(&carry) - CLOSE.len();
+        // The longest start of `rest` within `room`, at a character boundary.
+        let (mut end, mut n) = (0, 0);
+        for (i, c) in rest.char_indices() {
+            n += c.len_utf16();
+            if n > room {
+                break;
+            }
+            end = i + c.len_utf8();
+        }
+        let window = &rest[..end];
+        let (piece, next) = if let Some(i) = window.rfind('\n').filter(|&i| i > 0) {
+            (&rest[..i], &rest[i + 1..])
+        } else {
+            // One line: a space outside a link, else a hard cut that leaves links and escapes whole.
+            let line = rest.split('\n').next().unwrap_or(rest);
+            let links = links(line);
+            let inside = |p: usize| links.iter().any(|&(a, b)| a < p && p < b);
+            // Nor where the rest would start a quote, a heading, a list or a table: the next part would read it as one.
+            let marker = |r: &str| {
+                let n = r.trim_start_matches(|c: char| c.is_ascii_digit());
+                r.starts_with(['>', '#', '-', '*', '+', '|', '`']) || (n.len() < r.len() && n.starts_with(['.', ')']))
+            };
+            match window.char_indices().rev().find(|&(i, c)| c == ' ' && i > 0 && !inside(i) && !marker(&rest[i + 1..])) {
+                Some((i, _)) => (&rest[..i], &rest[i + 1..]),
+                None => {
+                    let mut at = end;
+                    if let Some(&(a, _)) = links.iter().find(|&&(a, b)| a < at && at < b && a > 0) {
+                        at = a;
+                    }
+                    // `&amp;` or a backslash escape stays in one piece.
+                    if let Some(amp) = rest[..at].rfind('&').filter(|&a| at - a <= 8 && a > 0 && !rest[a..at].contains([';', ' ']) && rest[at..].chars().take(8).any(|c| c == ';')) {
+                        at = amp;
+                    }
+                    while at > 1 && rest[..at].ends_with('\\') {
+                        at -= 1;
+                    }
+                    (&rest[..at], &rest[at..])
+                }
+            }
+        };
+        let (mut piece, mut next) = (format!("{carry}{piece}"), next);
+        // Where the piece ends: inside a code block (with its opening line), or inside a table (with its header).
+        let (mut open, mut head): (Option<String>, Option<String>) = (None, None);
+        let lines: Vec<&str> = piece.lines().collect();
+        for (i, l) in lines.iter().enumerate() {
+            if fence(l) {
+                open = if open.is_some() { None } else { Some(l.trim().to_string()) };
+                head = None;
+            } else if open.is_none() && table_row(l).is_some() {
+                if head.is_none() && lines.get(i + 1).is_some_and(|n| n.trim().starts_with('|') && n.contains('-') && n.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))) {
+                    head = Some(format!("{l}\n{}\n", lines[i + 1]));
+                }
+            } else {
+                head = None;
+            }
+        }
+        // No empty code block on either side of the cut: one that ends right here is closed by its own line, and one
+        // that has only just opened starts in the next part.
+        let (first, after) = next.split_once('\n').unwrap_or((next, ""));
+        let mut opened = None;
+        if open.is_some() && fence(first) {
+            (open, next) = (None, after);
+            piece.push_str(CLOSE);
+        } else if open.is_some() && piece.lines().next_back().is_some_and(fence) {
+            piece.truncate(piece.trim_end().rfind('\n').unwrap_or(0));
+            opened = open.take();
+        }
+        let table_goes_on = next.lines().next().is_some_and(|l| table_row(l).is_some());
+        carry = match (open.as_ref().or(opened.as_ref()), head) {
+            (Some(o), _) => format!("{o}\n"),
+            (None, Some(h)) if table_goes_on => h,
+            _ => String::new(),
+        };
+        if open.is_some() {
+            piece.push_str(CLOSE);
+        }
+        if !piece.trim().is_empty() {
+            out.push(piece);
+        }
+        if next.is_empty() {
+            return out;
+        }
+        // A header too long to repeat isn't: every piece must make headway.
+        if len16(&carry) > max / 2 {
+            carry.clear();
+        }
+        rest = next;
+    }
+}
+
+/// Where the Markdown links `[label](http…)` in a line are (byte ranges).
+fn links(line: &str) -> Vec<(usize, usize)> {
+    let mut out = vec![];
+    let mut from = 0;
+    while let Some(a) = line[from..].find('[').map(|i| i + from) {
+        let Some(mid) = line[a..].find("](").map(|i| i + a) else { break };
+        let Some(b) = line[mid..].find(')').map(|i| i + mid + 1) else { break };
+        if line[mid + 2..].starts_with("http") {
+            out.push((a, b));
+            from = b;
+        } else {
+            from = a + 1;
+        }
+    }
+    out
+}
+
+/// A reply as Slack parts of at most `max` characters each, after conversion: packed with headroom, and a part that
+/// still grew past `max` (escapes add up) packed again, smaller.
+pub fn slack_parts(md: &str, max: usize) -> Vec<String> {
+    fn go(md: &str, room: usize, max: usize, out: &mut Vec<String>) {
+        for p in pack(md, room) {
+            let s = slack(&p);
+            let n = len16(&s);
+            if n <= max {
+                out.push(s);
+            } else if room > 200 {
+                go(&p, (room * max / n).min(room - 100), max, out);
+            } else {
+                // Can't happen (an escape grows text five times at most), but never a part over the cap.
+                let c: Vec<char> = s.chars().collect();
+                out.extend(c.chunks(max / 2).map(|x| x.iter().collect::<String>()));
+            }
+        }
+    }
+    let mut out = vec![];
+    go(md, max * 9 / 10, max, &mut out);
+    out
+}
+
 // ---------------- Telegram (HTML) ----------------
 
 fn tg_inline(v: &[Inline]) -> String {
@@ -194,10 +387,10 @@ fn tg_block(b: &Block) -> String {
         Block::Heading(_, t) => format!("<b>{}</b>", tg_inline(&inline(t))),
         Block::Quote(t) => format!("<blockquote>{}</blockquote>", tg_inline(&inline(t))),
         Block::Code(t) => format!("<pre>{}</pre>", esc(t)),
-        Block::List { ordered, items } => items
+        Block::List { ordered, start, items } => items
             .iter()
             .enumerate()
-            .map(|(n, it)| format!("{} {}", if *ordered { format!("{}.", n + 1) } else { "•".into() }, tg_inline(&inline(it))))
+            .map(|(n, it)| format!("{} {}", if *ordered { format!("{}.", n + start) } else { "•".into() }, tg_inline(&inline(it))))
             .collect::<Vec<_>>()
             .join("\n"),
         Block::Table(rows) => rows.iter().map(|r| r.iter().map(|c| tg_inline(&inline(c))).collect::<Vec<_>>().join(" | ")).collect::<Vec<_>>().join("\n"),
@@ -224,8 +417,8 @@ pub fn telegram_rich(md: &str) -> String {
             Block::Heading(n, t) => format!("<h{n}>{}</h{n}>", tg_inline(&inline(t))),
             Block::Quote(t) => format!("<blockquote>{}</blockquote>", tg_inline(&inline(t))),
             Block::Code(t) => format!("<pre>{}</pre>", esc(t)),
-            Block::List { ordered: true, items: v } => format!("<ol>{}</ol>", items(v)),
-            Block::List { ordered: false, items: v } => format!("<ul>{}</ul>", items(v)),
+            Block::List { ordered: true, items: v, .. } => format!("<ol>{}</ol>", items(v)),
+            Block::List { ordered: false, items: v, .. } => format!("<ul>{}</ul>", items(v)),
             Block::Table(rows) => format!("<table bordered>{}{}</table>", cells(&rows[0], "th"), rows[1..].iter().map(|r| cells(r, "td")).collect::<String>()),
         })
         .collect::<Vec<_>>()
@@ -285,10 +478,10 @@ pub fn slack(md: &str) -> String {
             Block::Heading(_, t) => format!("*{}*", slack_inline(&inline(t))),
             Block::Quote(t) => format!("> {}", slack_inline(&inline(t))),
             Block::Code(t) => format!("```{}```", esc(t)),
-            Block::List { ordered, items } => items
+            Block::List { ordered, start, items } => items
                 .iter()
                 .enumerate()
-                .map(|(n, it)| format!("{} {}", if *ordered { format!("{}.", n + 1) } else { "•".into() }, slack_inline(&inline(it))))
+                .map(|(n, it)| format!("{} {}", if *ordered { format!("{}.", n + start) } else { "•".into() }, slack_inline(&inline(it))))
                 .collect::<Vec<_>>()
                 .join("\n"),
             Block::Table(rows) => rows.iter().map(|r| r.iter().map(|c| slack_inline(&inline(c))).collect::<Vec<_>>().join(" | ")).collect::<Vec<_>>().join("\n"),
@@ -320,10 +513,10 @@ pub fn plain(md: &str) -> String {
             Block::Para(t) | Block::Heading(_, t) => plain_inline(&inline(t)),
             Block::Quote(t) => format!("> {}", plain_inline(&inline(t))),
             Block::Code(t) => t.clone(),
-            Block::List { ordered, items } => items
+            Block::List { ordered, start, items } => items
                 .iter()
                 .enumerate()
-                .map(|(n, it)| format!("{} {}", if *ordered { format!("{}.", n + 1) } else { "•".into() }, plain_inline(&inline(it))))
+                .map(|(n, it)| format!("{} {}", if *ordered { format!("{}.", n + start) } else { "•".into() }, plain_inline(&inline(it))))
                 .collect::<Vec<_>>()
                 .join("\n"),
             Block::Table(rows) => rows.iter().map(|r| r.iter().map(|c| plain_inline(&inline(c))).collect::<Vec<_>>().join(" | ")).collect::<Vec<_>>().join("\n"),
@@ -352,6 +545,81 @@ mod tests {
         let _ = super::telegram(&"[".repeat(100_000), 4000);
         let _ = super::telegram(&"*a ".repeat(50_000), 4000);
         assert!(t.elapsed().as_millis() < 1500, "took {:?}", t.elapsed());
+    }
+
+    /// #244: a long reply is cut between blocks; a block too long for one part at a line break, a space outside a link,
+    /// or where no link or escape breaks. A cut code block closes and opens again with its language; a cut table repeats
+    /// its header; nothing is lost and the same text always gives the same parts.
+    #[test]
+    fn long_replies_are_packed_whole() {
+        let words = |v: &[String]| v.iter().flat_map(|p| p.split_whitespace().filter(|w| !w.starts_with("```")).map(String::from)).collect::<Vec<_>>();
+        let code: String = (0..100).map(|i| format!("    let value_{i:03} = compute({i}); // step\n")).collect();
+        let md = format!("Here is the fix, explained in a few words.\n\n```rust\n{code}```\n\nThat's all: run the tests after.");
+        assert!(code.len() > 2_500);
+        let parts = pack(&md, 1900);
+        assert!(parts.len() >= 2, "{parts:?}");
+        for p in &parts {
+            assert!(len16(p) <= 1900, "{}", len16(p));
+            assert_eq!(p.lines().filter(|l| fence(l)).count() % 2, 0, "balanced fences: {p}");
+            let last = p.lines().rev().find(|l| l.trim() != "```").unwrap();
+            assert!(md.lines().any(|l| l == last), "ends where a line ends, not mid-word: {p}");
+        }
+        assert!(parts[1].starts_with("```rust\n"), "opens again with its language: {}", &parts[1][..40]);
+        let orig = md.split_whitespace().filter(|w| !w.starts_with("```")).map(String::from).collect::<Vec<_>>();
+        assert_eq!(words(&parts), orig, "joined, the parts are the reply");
+        assert_eq!(pack(&md, 1900), parts, "the same parts every time");
+        assert_eq!(pack("", 1900), Vec::<String>::new());
+        assert_eq!(pack("a\n\nb", 1900), vec!["a\n\nb"]);
+
+        // No empty code block where the cut lands next to a fence, whatever the lengths; the code and what follows it all go.
+        for n in 1..120 {
+            for md in [format!("Look:\n```rust\n{}\n```\nand then the rest of it", "abc ".repeat(n)), format!("```\n{}\n```\n{}", "x".repeat(n), "tail ".repeat(20))] {
+                let parts = pack(&md, 100);
+                for p in &parts {
+                    let l: Vec<&str> = p.lines().collect();
+                    assert!(len16(p) <= 100 && l.iter().filter(|l| fence(l)).count() % 2 == 0, "{n}: {p:?}");
+                    assert!(!l.windows(2).any(|w| w[0].starts_with("```") && w[1] == "```"), "an empty code block, {n}: {parts:?}");
+                }
+                let bare = |s: &str| s.lines().filter(|l| !fence(l)).collect::<String>().replace(char::is_whitespace, "");
+                assert_eq!(parts.iter().map(|p| bare(p)).collect::<String>(), bare(&md), "{n}");
+            }
+        }
+
+        // One long paragraph of links: cut at a space, never inside [a label](address).
+        let para: String = (0..120).map(|i| format!("see [the page number {i}](https://example.com/p/{i}?a=1&b=2) and")).collect::<Vec<_>>().join(" ");
+        let parts = pack(&para, 500);
+        for p in &parts {
+            assert!(len16(p) <= 500 && links(p).len() == p.matches('[').count() && !p.ends_with(' '), "{p}");
+        }
+        assert_eq!(words(&parts), para.split_whitespace().map(String::from).collect::<Vec<_>>());
+        // One huge word: cut where no escape breaks.
+        let word = "x&amp;".repeat(200);
+        for p in pack(&word, 100) {
+            assert!(len16(&p) <= 100 && p.starts_with('x') && p.ends_with(';'), "{p}");
+        }
+        // A table: each part keeps its header, and Slack numbers a cut list on.
+        let table = format!("| Day | Plan |\n|---|---|\n{}", (0..60).map(|i| format!("| day {i} | plan for day {i} |\n")).collect::<String>());
+        let parts = pack(&table, 400);
+        assert!(parts.len() > 2 && parts.iter().all(|p| p.starts_with("| Day | Plan |\n|---|---|\n")), "{parts:?}");
+        let list: String = (1..=80).map(|i| format!("{i}. item number {i}\n")).collect();
+        let s = slack_parts(&list, 500);
+        assert!(s.len() > 1 && s[1].starts_with(&format!("{}. item", s[0].lines().count() + 1)), "{}", s[1]);
+        // Emoji count twice, as Telegram counts them.
+        assert_eq!(len16("👍a"), 3);
+        assert!(pack(&"👍 ".repeat(1000), 100).iter().all(|p| len16(p) <= 100));
+    }
+
+    /// #244: Slack parts fit Slack's cap after conversion, however much escaping grows them, and a link stays whole.
+    #[test]
+    fn slack_parts_fit_after_conversion() {
+        let md = format!("{}\n\n{}", "a < b & c > d ".repeat(400), (0..80).map(|i| format!("[label {i}](https://example.com/{i})")).collect::<Vec<_>>().join(" "));
+        let parts = slack_parts(&md, 2900);
+        assert!(parts.len() > 1);
+        for p in &parts {
+            assert!(len16(p) <= 2900, "{}", len16(p));
+            assert_eq!(p.matches("<https://").count(), p.matches('>').count(), "links whole: {p}");
+        }
+        assert_eq!(slack_parts(&md, 2900), parts);
     }
 
     #[test]

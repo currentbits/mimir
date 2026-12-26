@@ -325,17 +325,16 @@ impl WhatsApp {
         Ok(msg)
     }
 
-    /// Text, in parts under WhatsApp's cap; the last part's id. `reply`: the message it answers.
+    /// Text, in parts under WhatsApp's cap (whole paragraphs, fmt::pack); the last part's id. `reply`: the message it answers.
     async fn send(&self, to: &str, text: &str, reply: Option<&str>) -> Result<String> {
         self.send_parts(to, text, reply, &mut 0, None).await
     }
 
     /// The same, from part `sent` on (those before it went in an earlier try), counting each part that goes.
     async fn send_parts(&self, to: &str, text: &str, reply: Option<&str>, sent: &mut usize, run: Option<i64>) -> Result<String> {
-        let chars: Vec<char> = text.chars().collect();
         let mut msg = String::new();
-        for part in chars.chunks(MAX_TEXT).skip(*sent) {
-            let mut body = json!({"type": "text", "text": {"body": part.iter().collect::<String>()}});
+        for part in crate::fmt::pack(text, MAX_TEXT).into_iter().skip(*sent) {
+            let mut body = json!({"type": "text", "text": {"body": part}});
             if let Some(r) = reply {
                 body["context"] = json!({"message_id": r});
             }

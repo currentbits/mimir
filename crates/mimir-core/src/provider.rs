@@ -625,10 +625,8 @@ async fn grok_turn(ctx: &ToolCtx, home: &std::path::Path, model: Option<&str>, s
             grok_tools_checked(&mut checked, &v, if ctx.tools_off { &[] } else { &allowed })?;
             match v["type"].as_str() {
                 Some("result") => result = Some(v),
-                // The plan's usage windows (5-hour, weekly): shown with routines, and when a limit resets.
-                Some("rate_limit_event") => {
-                    let _ = ctx.db.set_setting(WINDOWS, &json!({"at": crate::db::now(), "info": v["rate_limit_info"]}).to_string());
-                }
+                // Not grok's rate_limit_event: WINDOWS is what Claude Code said (#230). Give grok its own key once it's
+                // seen sending one.
                 Some("stream_event") if stream => on_claude_event(bot, chat, &v["event"]),
                 // Search results are pages anyone can write: the run has read outside content.
                 Some("assistant") if searched_web(&v) => ctx.taint(),
@@ -642,7 +640,7 @@ async fn grok_turn(ctx: &ToolCtx, home: &std::path::Path, model: Option<&str>, s
     let sid = result.as_ref().and_then(|v| v["session_id"].as_str()).map(String::from);
     let Some(v) = result else {
         let err = errs.await.unwrap_or_default();
-        if err.to_lowercase().contains("not authenticated") || err.to_lowercase().contains("not logged in") {
+        if grok_signed_out(&err) {
             bail!("grok isn't signed in for Mimir yet: sign in to Grok in Settings");
         }
         bail!("grok exited {status} without a result: {}", tools::truncate(&err, 500));
@@ -657,12 +655,18 @@ async fn grok_turn(ctx: &ToolCtx, home: &std::path::Path, model: Option<&str>, s
         }
         let detail = if errs.is_empty() { v["subtype"].as_str().unwrap_or("unknown error").to_string() } else { errs.join("; ") };
         // grok's own advice (grok login …) would sign in the wrong grok home; Mimir keeps its own login.
-        if detail.to_lowercase().contains("not signed in") || detail.to_lowercase().contains("not authenticated") {
+        if grok_signed_out(&detail) {
             bail!("grok isn't signed in for Mimir yet: sign in to Grok in Settings → AI keys");
         }
         bail!("grok error: {detail}");
     }
     Ok(Ok(Reply { text: v["result"].as_str().unwrap_or("").to_string(), session: sid, usage: claude_usage(&v) }))
+}
+
+/// grok saying its sign-in is gone, in any of its words (as of 1.0.60): never signed in, or a session that ended.
+fn grok_signed_out(said: &str) -> bool {
+    let l = said.to_lowercase();
+    ["not signed in", "not authenticated", "not logged in", "session has expired", "could not be refreshed"].iter().any(|w| l.contains(w))
 }
 
 /// Since 1.0.62 `grok -p` waits for background work after the turn (on an active goal, without limit) unless
@@ -1206,7 +1210,7 @@ fn model_gone(e: &str) -> bool {
 
 pub(crate) fn is_usage_limit(e: &anyhow::Error) -> bool {
     let m = format!("{e:#}").to_lowercase();
-    m.contains("usage limit") || m.contains("rate limit") || m.contains("extra usage")
+    crate::over_quota(&m) || m.contains("rate limit")
 }
 
 /// `codex exec --json` on the user's ChatGPT login. Locked down: no shell/exec, apps, browser,
@@ -1819,6 +1823,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 head -n 1 | sed 's/^/user /' >> "$log"
+echo '{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","resetsAt":1791700000,"unifiedWindows":{{"weekly":{{"utilization":1.0,"resetsAt":1791700000}}}}}}}}'
 echo '{{"type":"result","result":"seen","session_id":"s1","usage":{{"input_tokens":1,"output_tokens":1}}}}'
 "#,
                 log.display()
@@ -1833,6 +1838,10 @@ echo '{{"type":"result","result":"seen","session_id":"s1","usage":{{"input_token
         let mut ctx = ToolCtx::new(db, 1, 0);
         ctx.images = vec![mine.clone()];
         assert_eq!(p.run(&ctx, "sys", &[], "what's this?", None).await.unwrap().text, "seen");
+        // The plan's usage windows Claude Code reported on the way are kept: the Limits screen, and when a limit resets.
+        let w = windows(&ctx.db).unwrap();
+        assert_eq!((&w["status"], &w["windows"][0]["name"], &w["windows"][0]["resets_at"]), (&json!("rejected"), &json!("weekly"), &json!(1_791_700_000)));
+        assert_eq!(quota_reset(&ctx.db, "claude", "You've hit your weekly limit", 1_791_600_000), Some(1_791_700_000));
         let log = std::fs::read_to_string(&log).unwrap();
         let media = media.display().to_string();
         assert!(!log.lines().any(|l| l.starts_with("arg ") && l.contains(&media)), "nothing in the media folder is named: {log}");
@@ -1919,6 +1928,78 @@ fi
         let at = |v: &str| grok_at_least(v, &[1, 0, 62]);
         assert!(at("grok 1.0.62 (1474f9cbdd91) [stable]") && at("grok 1.1.0 (x)") && at("grok 2"));
         assert!(!at("grok 1.0.61 (x) [stable]") && !at("grok 1.0.9") && !at("") && !at("not grok"));
+    }
+
+    /// #230: Grok's own words for a used-up plan or credits are a usage limit (routines wait, the fallback steps in),
+    /// its words for an ended session are a sign-in to fix in Mimir, and a 402 counts only on its own.
+    #[test]
+    fn groks_limits_and_sessions_are_known() {
+        use crate::{Cause, cause, friendly_error};
+        for said in ["You hit your weekly limit.", "You hit your free usage limit.", "out of credits or over your spending limit. Add credits and retry.", "usage balance exhausted", "status 402", "provider 402 Payment Required: no credits"] {
+            let e = format!("grok error: {said}");
+            assert_eq!(cause(&e), Cause::Quota, "{e}");
+            assert!(is_usage_limit(&anyhow::anyhow!("{e}")) && friendly_error(&e).contains("usage limit"), "{e}");
+        }
+        for not in ["grok error: order 14021 failed", "grok error: 4020 items", "grok error: id 1402", "grok error: couldn't open invoice 402", "status 4021"] {
+            assert_eq!(cause(not), Cause::Other, "{not}");
+            assert!(!is_usage_limit(&anyhow::anyhow!("{not}")), "{not}");
+        }
+        // No reset time said: an hour (runtime), not the Claude windows'.
+        let p = std::env::temp_dir().join(format!("mimir-grok-reset-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let db = crate::db::Db::open(&p).unwrap();
+        db.set_setting(WINDOWS, &serde_json::json!({"at": 1, "info": {"status": "rejected", "resetsAt": 1_791_700_000}}).to_string()).unwrap();
+        assert_eq!(quota_reset(&db, "grok", "grok error: You hit your weekly limit.", 1_791_600_000), None);
+        for said in ["Your session has expired. Run `grok login` to sign in again.", "Authentication could not be refreshed. Run `grok login`."] {
+            assert!(grok_signed_out(said), "{said}");
+            assert_eq!(cause(said), Cause::Setup, "{said}");
+            assert!(friendly_error(said).contains("isn't signed in"), "{said}");
+        }
+        assert!(!grok_signed_out("You hit your weekly limit."));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// #230: grok's usage windows aren't stored as Claude Code's (the Limits screen, a Claude bot's reset time), and its
+    /// expired session gets Mimir's advice, not `grok login`. A fake grok sends both.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn grok_keeps_out_of_claudes_windows() {
+        use std::os::unix::fs::PermissionsExt;
+        let _cli = crate::tests::FAKE_CLI.lock().await;
+        let dir = std::env::temp_dir().join(format!("mimir-grok-windows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-grok");
+        std::fs::write(
+            &fake,
+            format!(
+                r#"#!/bin/sh
+if [ "$1" = --version ]; then echo "grok 1.0.60 (abc) [stable]"; exit 0; fi
+echo '{{"type":"system","subtype":"init","tools":[]}}'
+echo '{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","resetsAt":1791700000,"unifiedWindows":{{"weekly":{{"utilization":1.0,"resetsAt":1791700000}}}}}}}}'
+if [ -e {}/expired ]; then
+  echo '{{"type":"result","is_error":true,"errors":["Your session has expired. Run `grok login` to sign in again."]}}'
+else
+  echo '{{"type":"result","result":"hi","session_id":"s1"}}'
+fi
+"#,
+                dir.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: tests that start claude or grok hold FAKE_CLI.
+        unsafe { std::env::set_var("MIMIR_GROK_BIN", &fake) };
+        let db = crate::db::Db::open(&dir.join("mimir.db")).unwrap();
+        let p = Provider::new("grok", None, None, None, dir.clone()).unwrap();
+        let ctx = ToolCtx::new(db.clone(), 1, 0);
+        assert_eq!(p.run(&ctx, "sys", &[], "hello", None).await.unwrap().text, "hi");
+        assert!(windows(&db).is_none() && db.setting(WINDOWS).unwrap().is_none(), "nothing under Claude's key");
+        std::fs::write(dir.join("expired"), "").unwrap();
+        let e = format!("{:#}", p.run(&ctx, "sys", &[], "hello", None).await.unwrap_err());
+        assert!(e.contains("sign in to Grok in Settings") && !e.contains("grok login"), "{e}");
+        unsafe { std::env::remove_var("MIMIR_GROK_BIN") };
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

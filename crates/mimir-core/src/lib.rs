@@ -173,7 +173,7 @@ pub async fn incognito_turn(provider: &Provider, ctx: &ToolCtx, history: &[(Stri
         ctx.pre_taint();
     }
     let bot = ctx.db.bot(ctx.bot_id)?;
-    let role = if bot.persona.trim().is_empty() { String::new() } else { format!("\n\nYour role, set by the user:\n{}", bot.persona.trim()) };
+    let role = imports::role_line(&ctx, &bot);
     let system = format!("Your name is {}. {INCOGNITO}{role}\n\n{NOW_NOTE}", bot.name);
     let text = format!("{}{text}", now_line());
     // API providers take the history as messages; the CLIs (no saved session here) get it in the prompt.
@@ -1106,12 +1106,15 @@ pub fn with_document(said: &str, name: &str, text: &str) -> String {
 }
 
 /// The plan itself is used up (until it resets): Claude's and Codex's "usage limit", ChatGPT's usage_limit_reached,
-/// an API's insufficient_quota.
-const QUOTA: &[&str] = &["extra usage", "usage limit", "usage_limit", "quota"];
+/// an API's insufficient_quota, Grok's weekly limit and its credits or spending limit (with HTTP 402, `paid`).
+const QUOTA: &[&str] = &["extra usage", "usage limit", "usage_limit", "quota", "weekly limit", "spending limit", "out of credits", "balance exhausted"];
 /// Too many requests right now (an API's rate limit, an overloaded service): gone in a minute or so, unless it says
 /// when it resets (#408).
 const RATE: &[&str] = &["rate limit", "rate_limit", "429", "too many requests", "overloaded", "529"];
-const SIGNED_OUT: &[&str] = &["isn't signed in", "not signed in", "not logged in", "log in", "sign in", "unauthor", "401", "rejected", "api key", "failed to authenticate"];
+const SIGNED_OUT: &[&str] = &[
+    "isn't signed in", "not signed in", "not logged in", "log in", "sign in", "unauthor", "401", "rejected", "api key", "failed to authenticate", "session has expired",
+    "could not be refreshed",
+];
 const NOT_STARTED: &[&str] = &["failed to start", "not installed", "no such file"];
 const NETWORK: &[&str] = &["error sending request", "connection refused", "connection reset", "connection error", "dns", "unreachable", "couldn't connect", "network"];
 
@@ -1132,12 +1135,26 @@ pub(crate) fn reset_in(error: &str) -> Option<i64> {
     error.split('|').filter_map(|p| p.trim().get(..10)).find_map(|d| d.parse::<i64>().ok().filter(|t| *t > 1_600_000_000))
 }
 
+/// HTTP 402 Payment Required, said as a status ("status 402", "402 payment required"): not any other 402.
+fn paid(l: &str) -> bool {
+    let status = ["status", "status:", "status code", "status code:", "http", "error", "error:", "code", "code:"];
+    l.match_indices("402").any(|(i, _)| {
+        let (before, after) = (l[..i].trim_end_matches(['(', '"', ' ']), &l[i + 3..]);
+        !after.starts_with(|c: char| c.is_ascii_digit()) && !l[..i].ends_with(|c: char| c.is_ascii_digit()) && (after.starts_with(" payment") || status.iter().any(|w| before.ends_with(w)))
+    })
+}
+
+/// The plan or the credits are used up (lowercase text): `cause` and the provider's own checks read it the same way.
+pub(crate) fn over_quota(l: &str) -> bool {
+    QUOTA.iter().any(|w| l.contains(w)) || paid(l)
+}
+
 pub fn cause(e: &str) -> Cause {
     let l = e.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| l.contains(w));
     // A bare 429 is the plan's limit only when it says when that resets; otherwise it's tried again soon, like a
     // network error, instead of holding every bot on the login for an hour.
-    if has(QUOTA) || (has(RATE) && reset_in(e).is_some()) {
+    if over_quota(&l) || (has(RATE) && reset_in(e).is_some()) {
         Cause::Quota
     } else if has(RATE) {
         Cause::Network
@@ -1439,14 +1456,14 @@ async fn turn_inner(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) ->
     let ctx = &ctx;
 
     let bot = ctx.db.bot(ctx.bot_id)?;
-    let role = if bot.persona.trim().is_empty() { String::new() } else { format!("\n\nYour role, set by the user:\n{}", bot.persona.trim()) };
+    let role = imports::role_line(ctx, &bot);
     let team = if tools::specs_for(ctx).iter().any(|s| s.0 == "ask_bot") {
         let others: Vec<String> = ctx
             .db
             .bots()?
             .into_iter()
             .filter(|b| b.id != bot.id)
-            .map(|b| format!("- {}: {}", b.name, if b.persona.trim().is_empty() { "general assistant" } else { b.persona.lines().next().unwrap_or("") }))
+            .map(|b| format!("- {}: {}", b.name, if b.persona.trim().is_empty() || imports::role_unconfirmed(&ctx.db, b.id) { "general assistant" } else { b.persona.lines().next().unwrap_or("") }))
             .collect();
         if others.is_empty() { String::new() } else { format!("\n\n<team>\nOther bots you can hand tasks to with ask_bot:\n{}\n</team>", others.join("\n")) }
     } else {

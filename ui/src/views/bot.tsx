@@ -85,7 +85,7 @@ function Templates({ picked, pick }: { picked: string; pick: (id: string) => voi
 type Flagged = { title: string; text: string; body: string; flags: string[] }
 type BotFilePreview = {
   name: string; look: string; role: string; provider: string; model: string; tools: string; skills: Flagged[]; routines: Flagged[]
-  rules: { tool: string; action: string; yours: string; looser: boolean }[]; servers: { name: string; what: string; here: boolean }[]; warnings: string[]
+  rules: { tool: string; action: string; yours: string; looser: boolean }[]; servers: { name: string; what: string; here: boolean }[]; warnings: string[]; role_flags: string[]
 }
 
 const Flags = ({ flags }: { flags: string[] }) => flags.length ? <span className="hint warn"><Icon name="alert" size={13} />It {flags.join(', ')}.</span> : null
@@ -108,7 +108,9 @@ export function BotImport({ text, duplicateOf, onClose, onAdded }: { text: strin
           </div>
           <p className="hint">Nothing is added until you press <b>Add bot</b>. Its skills and routines are someone else's words: read them first.</p>
           {f.warnings.map(w => <span key={w} className="hint warn"><Icon name="alert" size={13} />{w}</span>)}
-          {f.role && <div><span className="field-label">Role</span><p className="selectable" style={{ whiteSpace: 'pre-wrap', maxHeight: 120, overflow: 'auto' }}>{f.role}</p></div>}
+          {/* The whole role, as the bot will read it: someone else's words until you keep them. */}
+          {f.role && <div><span className="field-label">Role</span><p className="selectable" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{f.role}</p>
+            {f.role_flags.length > 0 && <span className="hint warn"><Icon name="alert" size={13} />It {f.role_flags.join(', ')}. Until you keep or change the role on the bot’s page, its runs count as outside content, so what it changes asks you first.</span>}</div>}
           {f.skills.length > 0 && <div><span className="field-label">Skills, as proposals to accept in Memory</span>
             <ul>{f.skills.map((k, i) => <li key={i}><b>{k.title}</b>: {k.text}<Flags flags={k.flags} />
               {k.body && <details className="inbox-raw"><summary>Show</summary><p className="selectable" style={{ whiteSpace: 'pre-wrap', maxHeight: 240, overflow: 'auto' }}>{k.body}</p></details>}</li>)}</ul></div>}
@@ -200,6 +202,9 @@ export function BotPage({ bot, status, canDelete, onSaved, onDeleted, onChat, on
   const folder = useLoad(() => bot ? invoke<{ path: string; chosen: boolean; machine: string; problem: string | null; can_open: boolean }>('bot_folder', { botId: bot.id }) : Promise.resolve(null), [bot?.id, bot?.workdir], 60000)
   const [copyFiles, setCopyFiles] = useState(true)
   const shell = useLoad(() => bot ? invoke<{ available: boolean; on: boolean }>('bot_shell', { botId: bot.id }) : Promise.resolve(null), [bot?.id], 60000)
+  // A role from a bot file that warned: what about, until you keep it (or save another).
+  const roleCheck = useLoad(() => bot ? invoke<string[] | null>('role_check', { botId: bot.id }) : Promise.resolve(null), [bot?.id, bot?.persona])
+  const keepRole = () => bot && invoke('confirm_role', { botId: bot.id }).then(() => { roleCheck.reload(); setMsg('Role kept: it counts as yours now') }, e => setErr(String(e)))
   const setShell = (on: boolean) => bot && invoke('bot_shell', { botId: bot.id, on }).then(shell.reload, e => setErr(String(e)))
   const newFolder = !!b.workdir?.trim() && b.workdir !== (bot?.workdir ?? '')
   const pickHere = inDesktop && !remoteServer()
@@ -246,6 +251,10 @@ export function BotPage({ bot, status, canDelete, onSaved, onDeleted, onChat, on
           <label className="field-label"><span>Role</span>
             <textarea className="textarea" placeholder="e.g. You're my research assistant. Keep answers short and always link your sources." value={b.persona} onChange={e => edit({ persona: e.target.value })} />
             <span className="hint">Instructions it follows on top of the basics. Leave empty for a general assistant.</span></label>
+          {roleCheck.data && <div className="role-check">
+            <p className="hint warn" role="note"><Icon name="alert" size={13} />
+              <span>This role came from a bot file{roleCheck.data.length ? ` and ${roleCheck.data.join(', ')}` : ''}. Until you keep or change it, Mimir counts {bot?.name}’s runs as outside content, so what it changes asks you first.</span></p>
+            <button type="button" className="btn btn-sm" onClick={keepRole}>Keep this role</button></div>}
         </div>
       </Group>
 

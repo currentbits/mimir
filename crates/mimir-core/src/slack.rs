@@ -212,13 +212,11 @@ impl Slack {
         {
             eprintln!("slack stop stream: {e:#}");
         }
-        let mrkdwn = crate::fmt::slack(text);
-        let chars: Vec<char> = mrkdwn.chars().collect();
-        // With buttons the text goes in a section block, which holds 3000 characters.
-        let size = if rows.is_empty() { 3900 } else { 2900 };
-        let last = chars.len().saturating_sub(1) / size;
-        for (i, chunk) in chars.chunks(size).enumerate().skip(*sent) {
-            let text = chunk.iter().collect::<String>();
+        // With buttons the text goes in a section block, which holds 3000 characters. Each part is whole blocks,
+        // converted on its own, so a link or a code block isn't cut (fmt::slack_parts).
+        let parts = crate::fmt::slack_parts(text, if rows.is_empty() { 3900 } else { 2900 });
+        let last = parts.len().saturating_sub(1);
+        for (i, text) in parts.into_iter().enumerate().skip(*sent) {
             let mut body = json!({"text": text});
             if i == last && !rows.is_empty() {
                 let buttons: Vec<Value> = rows
