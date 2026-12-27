@@ -409,6 +409,9 @@ fn explain(status: Option<u16>, code: &str, msg: &str) -> anyhow::Error {
         }
         "subscription_sharing_invalid_user" => anyhow::anyhow!("your ChatGPT sign-in has ended; sign in again in Settings → AI keys"),
         "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" => anyhow::anyhow!("ChatGPT is busy ({m}); try again in a moment"),
+        // A model, tool or setting the plan doesn't offer to other apps: the same request fails again.
+        "subscription_sharing_unsupported_capability" => anyhow::anyhow!("ChatGPT doesn't offer part of this on your plan in other apps ({m}): pick another model on the bot's page"),
+        "subscription_sharing_route_not_supported" => anyhow::anyhow!("ChatGPT doesn't take this kind of request from other apps on your plan ({m}): Mimir may need an update"),
         _ => match status {
             Some(401) => anyhow::anyhow!("ChatGPT didn't accept the sign-in ({m}); sign in again in Settings → AI keys"),
             Some(429) => anyhow::anyhow!("ChatGPT rate limit: {m}"),
@@ -691,6 +694,11 @@ mod tests {
         assert_eq!((code.as_str(), msg.as_str()), ("", "Not allowed"));
         assert!(format!("{}", explain(Some(401), &code, &msg)).contains("sign in again"));
         assert!(format!("{}", explain(Some(403), "subscription_sharing_user_not_eligible", "x")).contains("Plus or Pro"));
+        // #230: the two codes said in words, not as "ChatGPT 400/403: …".
+        let e = format!("{}", explain(Some(400), "subscription_sharing_unsupported_capability", "service_tier"));
+        assert!(e.contains("doesn't offer part of this") && e.contains("another model") && !e.starts_with("ChatGPT 400"), "{e}");
+        let e = format!("{}", explain(Some(403), "subscription_sharing_route_not_supported", "x"));
+        assert!(e.contains("this kind of request") && !e.starts_with("ChatGPT 403"), "{e}");
     }
 
     /// The desktop app's callback port: strays get a 404, an answer to someone else's sign-in is ignored, Cancel ends it.

@@ -234,6 +234,9 @@ a.btn { text-decoration: none; }
 .connect-wait { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); }
 .connect-wait .typing { padding: 0; }
 .hint.warn .icon { flex: none; margin-top: 2px; }
+/* A role from a bot file: the warning, then Keep this role under its text. */
+.role-check { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.role-check .btn { margin-left: 19px; }
 
 .switch {
   appearance: none; -webkit-appearance: none; width: 32px; height: 19px; border-radius: 99px; position: relative; flex: none;

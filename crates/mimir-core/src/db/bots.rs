@@ -161,7 +161,7 @@ impl Db {
              DELETE FROM runs WHERE bot_id={id}; DELETE FROM messages WHERE bot_id={id} AND chat_id NOT IN (SELECT chat_id FROM group_bots);
              DELETE FROM signals WHERE bot_id={id}; DELETE FROM cases WHERE bot_id={id}; DELETE FROM digest_items WHERE bot_id={id}; DELETE FROM cards WHERE bot_id={id}; DELETE FROM kept WHERE bot_id={id}; DELETE FROM grants WHERE bot_id={id};
              DELETE FROM sessions WHERE bot_id={id}; DELETE FROM conv_taint WHERE bot_id={id};
-             DELETE FROM settings WHERE key LIKE 'seen:{id}:%' OR key LIKE 'private:{id}:%' OR key LIKE 'file_marks:{id}:%' OR key IN ('pause:{id}', 'fallback:{id}', 'fallback_spent:{id}', 'api_credits:{id}', 'hands_off:{id}');
+             DELETE FROM settings WHERE key LIKE 'seen:{id}:%' OR key LIKE 'private:{id}:%' OR key LIKE 'file_marks:{id}:%' OR key IN ('pause:{id}', 'fallback:{id}', 'fallback_spent:{id}', 'api_credits:{id}', 'hands_off:{id}', 'role_from_file:{id}');
              DELETE FROM settings WHERE key IN ('budget:bot:{id}', 'hold:budget:bot:{id}', 'budget_waived:bot:{id}', 'budget_wait:bot:{id}', 'budget_alert:bot:{id}');
              INSERT INTO settings(key, value) SELECT 'last_deleted_bot', id FROM bots WHERE id={id}
                 ON CONFLICT(key) DO UPDATE SET value=max(CAST(value AS INTEGER), {id});

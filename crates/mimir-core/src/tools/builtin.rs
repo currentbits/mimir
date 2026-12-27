@@ -894,8 +894,11 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
             }
             match ctx.db.skills_active(&scope, ctx.bot_id)?.into_iter().find(|k| k.name.eq_ignore_ascii_case(name.trim())) {
                 Some(k) => {
-                    // Each use is counted: how skills earn their keep, and which run to look at when one goes wrong.
-                    ctx.db.skill_used(k.id, ctx.run_id)?;
+                    // Each use is counted: how skills earn their keep, and which run to look at when one goes wrong. Not
+                    // a rehearsal's: it acts on nothing, so it neither keeps a skill from retiring nor shows it failing.
+                    if !ctx.rehearsing() {
+                        ctx.db.skill_used(k.id, ctx.run_id)?;
+                    }
                     // Taught from a link, a file or a SKILL.md, saved after a page, or made from one that was: its words
                     // came from outside, even though you accepted it.
                     if k.outside {

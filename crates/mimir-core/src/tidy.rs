@@ -318,13 +318,27 @@ pub(crate) fn skill_md_propose(db: &Db, scope: &str, bot: i64, origin: &str, nam
 }
 
 /// Teach by showing: draft a skill from what you did on the bots' computer (the steps, and a few click screenshots,
-/// which are deleted afterwards). A proposal, like any taught skill.
-pub async fn teach_shown(db: &Db, provider: &Provider, bot: i64, chat: i64, shown: crate::computer::Shown) -> Result<Option<i64>> {
+/// deleted when `shown` goes). A proposal, like any taught skill. When the draft fails (the model call, a reply with no
+/// skill in it) or is cut off, the steps are kept for Try again (`computer::KeepSteps`); the screenshots never are.
+pub async fn teach_shown(db: &Db, provider: &Provider, bot: i64, chat: i64, mut shown: crate::computer::Shown) -> Result<Option<i64>> {
     let text = format!("A recording of the person doing the task on a computer, step by step:\n{}", shown.steps.join("\n"));
+    let mut again = crate::computer::KeepSteps { bot, chat, steps: std::mem::take(&mut shown.steps), keep: true };
     let r = teach_from(db, provider, bot, chat, "what you showed on the bots' computer", &text, shown.shots.clone()).await;
-    shown.shots.iter().for_each(|p| drop(std::fs::remove_file(p)));
+    again.keep = r.as_ref().is_err_and(|e| e.downcast_ref::<Undrafted>().is_some());
     r
 }
+
+/// Teaching failed where trying again with the same input may work: the model call failed, or its reply had no skill.
+#[derive(Debug)]
+struct Undrafted(String);
+
+impl std::fmt::Display for Undrafted {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Undrafted {}
 
 /// The model part of teaching: distil `text` (and any pictures) into a proposed skill.
 async fn teach_from(db: &Db, provider: &Provider, bot: i64, chat: i64, origin: &str, text: &str, images: Vec<std::path::PathBuf>) -> Result<Option<i64>> {
@@ -344,15 +358,15 @@ async fn teach_from(db: &Db, provider: &Provider, bot: i64, chat: i64, origin: &
         Ok(r) => r,
         Err(e) => {
             db.run_finish(run, Err(&format!("{e:#}")))?;
-            return Err(e);
+            return Err(Undrafted(format!("{e:#}")).into());
         }
     };
     db.run_finish(run, Ok(&reply.usage))?;
-    let (Some(a), Some(b)) = (reply.text.find('{'), reply.text.rfind('}')) else { bail!("couldn't make a skill from that") };
+    let (Some(a), Some(b)) = (reply.text.find('{'), reply.text.rfind('}')) else { return Err(Undrafted("couldn't make a skill from that".into()).into()) };
     let v: serde_json::Value = serde_json::from_str(reply.text.get(a..=b).unwrap_or("{}")).unwrap_or_default();
     let (title, description, steps) = (v["title"].as_str().unwrap_or("").trim(), v["description"].as_str().unwrap_or("").trim(), v["steps"].as_str().unwrap_or("").trim());
     if title.is_empty() || steps.is_empty() {
-        bail!("that doesn't describe a process or reference worth a skill");
+        return Err(Undrafted("that doesn't describe a process or reference worth a skill".into()).into());
     }
     let mut body = steps.to_string();
     for s in v["sections"].as_array().into_iter().flatten().take(6) {
@@ -394,7 +408,7 @@ pub(crate) fn parse_skill_md(text: &str) -> Option<(String, String, String)> {
             let more: Vec<&str> = lines[i + 1..].iter().take_while(|l| l.starts_with(' ') || l.starts_with('\t')).map(|l| l.trim()).collect();
             Some(more.join(" "))
         } else {
-            Some(v.trim_matches(['"', '\'']).to_string())
+            Some(yaml_scalar(v))
         }
     };
     let (name, description) = (field("name")?, field("description")?);
@@ -403,10 +417,36 @@ pub(crate) fn parse_skill_md(text: &str) -> Option<(String, String, String)> {
     (!name.is_empty() && !description.is_empty() && !body.is_empty()).then_some((name, description, body))
 }
 
+/// A one-line YAML value: a double-quoted string read with its escapes, a single-quoted one with '' for ', or plain.
+fn yaml_scalar(v: &str) -> String {
+    if let Some(q) = v.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = q.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some(e) => out.push(e),
+                    None => break,
+                },
+                c => out.push(c),
+            }
+        }
+        out
+    } else if let Some(q) = v.strip_prefix('\'') {
+        q.strip_suffix('\'').unwrap_or(q).replace("''", "'")
+    } else {
+        v.to_string()
+    }
+}
+
 /// A skill as a SKILL.md file (agentskills.io): frontmatter with name and description, then the steps and sections.
+/// Both are quoted, so a `:`, `#`, quote or `---` in them stays theirs and the YAML stays valid.
 pub fn skill_md(k: &crate::db::Skill) -> String {
-    let one_line = |s: &str| s.replace('\n', " ").replace('"', "'");
-    format!("---\nname: {}\ndescription: \"{}\"\n---\n\n# {}\n\n{}\n", one_line(&k.name), one_line(&k.description), k.name, k.body)
+    let quoted = |s: &str| format!("\"{}\"", s.split_whitespace().collect::<Vec<_>>().join(" ").replace('\\', "\\\\").replace('"', "\\\""));
+    format!("---\nname: {}\ndescription: {}\n---\n\n# {}\n\n{}\n", quoted(&k.name), quoted(&k.description), k.name, k.body)
 }
 
 // ---------- replaying past corrections against a proposed preference ----------
@@ -853,7 +893,17 @@ pub async fn run(db: &Db, provider: &Provider, bot: i64, chat: i64) -> Result<us
     // Skills that went wrong in use, and (weekly) the whole skill list for merging.
     // Not from runs that had read outside content: a page can steer a run wrong on purpose so the "fix" carries its
     // instructions, and a planted step reads as a sensible one on the card (SkillJack, arXiv 2608.03509).
-    let troubles: Vec<_> = db.skill_troubles(&scope, chat, since)?.into_iter().filter(|t| !t.tainted).collect();
+    let mut troubles: Vec<_> = db.skill_troubles(&scope, chat, since)?.into_iter().filter(|t| !t.tainted).collect();
+    // A skill with a card waiting (taught again, an earlier fix) can't get a fix until that's decided: its evidence is
+    // kept for then instead of being passed over.
+    let mut held = HashSet::new();
+    for t in &troubles {
+        if held.contains(&t.skill.id) || db.skill_waiting(&scope, &t.skill)? {
+            held.insert(t.skill.id);
+            db.skill_hold(t.skill.id, since)?;
+        }
+    }
+    troubles.retain(|t| !held.contains(&t.skill.id));
     let trouble_text: Vec<String> = troubles
         .iter()
         .map(|t| {
@@ -925,6 +975,7 @@ pub async fn run(db: &Db, provider: &Provider, bot: i64, chat: i64) -> Result<us
         match provider.run(&ctx, &format!("{SYSTEM}{}", sensitive_rule(db)), &[], &user, None).await {
             Ok(reply) => {
                 usage = reply.usage;
+                db.skill_unhold(&troubles.iter().map(|t| t.skill.id).collect::<Vec<_>>())?;
                 proposals.extend(conflicts(&reply.text, &entries, &mut settled));
                 proposals.extend(
                     parse_proposals(&reply.text)
@@ -1162,6 +1213,122 @@ mod tests {
         let back = parse_skill_md(&skill_md(&k)).unwrap();
         assert_eq!(back.0, "Expense claims");
         assert!(back.2.contains("2. Submit in Expensify") && back.2.contains("## Limits"));
+    }
+
+    #[test]
+    fn skill_files_keep_awkward_names_and_descriptions() {
+        let k = |name: &str, description: &str| crate::db::Skill {
+            id: 1, bot_id: 1, name: name.into(), description: description.into(), body: "1. Step one\n---\n2. Step two".into(), run_id: None,
+            status: "active".into(), created_at: 0, kind: "learned".into(), reason: String::new(), replaces: vec![], uses: 0, last_used: None, outside: false,
+        };
+        for (name, desc) in [("Pay: invoices #2", "Use when: a \"quoted\" bill comes in # not a comment"), ("It's --- odd", "Back\\slash, 'single' quotes --- and: more"), ("---", "---")] {
+            let md = skill_md(&k(name, desc));
+            // Valid YAML: both values quoted, so `:`, `#` and quotes are theirs.
+            let front: Vec<&str> = md.lines().skip(1).take(2).collect();
+            assert!(front[0].starts_with("name: \"") && front[1].starts_with("description: \""), "{md}");
+            let (n, d, b) = parse_skill_md(&md).unwrap();
+            assert_eq!((n.as_str(), d.as_str()), (name, desc));
+            assert!(b.ends_with("1. Step one\n---\n2. Step two"), "{b}");
+        }
+        assert_eq!(parse_skill_md("---\nname: 'It''s mine'\ndescription: x\n---\n1. y").unwrap().0, "It's mine");
+    }
+
+    /// An OpenAI-style server that gives these replies in turn (the last one from then on).
+    async fn scripted(replies: Vec<String>) -> String {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut n = 0;
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = vec![0u8; 262_144];
+                let _ = s.read(&mut buf).await;
+                let reply = &replies[n.min(replies.len() - 1)];
+                n += 1;
+                let body = serde_json::json!({"choices": [{"message": {"role": "assistant", "content": reply}}], "usage": {"prompt_tokens": 3, "completion_tokens": 2}}).to_string();
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    /// Teach by showing: a draft that fails keeps the steps, never the screenshots, for Try again (that bot and chat,
+    /// taken once); one that works, or fails in a way trying again won't fix, keeps nothing.
+    #[tokio::test]
+    async fn a_failed_draft_keeps_the_steps_for_try_again() {
+        let _one = crate::computer::TEACH_TEST.lock().await;
+        let home = std::env::temp_dir().join(format!("mimir-teach-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("media")).unwrap();
+        let db = Db::open(&home.join("mimir.db")).unwrap();
+        let steps: Vec<String> = ["On Club (https://club.example/):", "  [0:01] typed into the password field (what was typed isn't kept)", "  [0:03] clicked the \"Book now\" button"]
+            .map(String::from)
+            .to_vec();
+        let shot = home.join("media").join("teach-1-0000000a.jpg");
+        std::fs::write(&shot, b"jpg").unwrap();
+        let down = Provider::OpenAi { base: "http://127.0.0.1:9".into(), key: crate::provider::Key::Fixed("k".into()), model: "m".into() };
+        let shown = crate::computer::Shown { steps: steps.clone(), shots: vec![shot.clone()] };
+        assert!(teach_shown(&db, &down, 1, 4, shown).await.is_err(), "no one answers");
+        assert!(!shot.exists(), "the screenshot is gone all the same");
+        let (bot, chat, again) = crate::computer::teach_retry().unwrap();
+        assert_eq!((bot, chat, &again.steps, again.shots.len()), (1, 4, &steps, 0));
+        assert!(crate::computer::teach_retry().is_none(), "taken once");
+        let skill = serde_json::json!({"title": "Book a court", "description": "When booking a padel court", "steps": "1. Open the club site\n2. Press Book now"}).to_string();
+        let url = scripted(vec!["{}".into(), skill]).await;
+        let up = Provider::new("openai", Some("m".into()), Some(url), Some("k".into()), home.clone()).unwrap();
+        assert!(teach_shown(&db, &up, 1, 4, again).await.is_err(), "a reply with no skill in it");
+        let (_, _, again) = crate::computer::teach_retry().unwrap();
+        let id = teach_shown(&db, &up, 1, 4, again).await.unwrap().unwrap();
+        assert_eq!(db.skill_proposal("chat:4", id).unwrap().unwrap().name, "Book a court");
+        assert!(crate::computer::teach_kept().is_none(), "dropped on success");
+        // Cut off while the AI is still writing (the page was closed): kept, and the screenshot gone.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow = Provider::new("openai", Some("m".into()), Some(format!("http://{}/v1", silent.local_addr().unwrap())), Some("k".into()), home.clone()).unwrap();
+        std::fs::write(&shot, b"jpg").unwrap();
+        let shown = crate::computer::Shown { steps: steps.clone(), shots: vec![shot.clone()] };
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(300), teach_shown(&db, &slow, 1, 4, shown)).await.is_err());
+        assert!(!shot.exists());
+        assert_eq!(crate::computer::teach_retry().unwrap().2.steps, steps);
+        let shown = crate::computer::Shown { steps, shots: vec![] };
+        assert!(teach_shown(&db, &up, 1, 4, shown).await.unwrap_err().to_string().contains("already waiting"));
+        assert!(crate::computer::teach_kept().is_none(), "trying again wouldn't help");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A skill went wrong while a card for it waited: no fix then (one card per skill), but the evidence isn't passed
+    /// over, so the fix comes at the first tidy-up after that card is decided.
+    #[tokio::test]
+    async fn a_fix_held_back_by_a_waiting_card_comes_once_its_decided() {
+        let home = std::env::temp_dir().join(format!("mimir-held-fix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let db = Db::open(&home.join("mimir.db")).unwrap();
+        let s = "chat:6";
+        let padel = db.skill_propose(s, 1, "Book padel", "When booking padel", "1. Open the club site\n2. Book", None).unwrap().unwrap();
+        db.skill_decide(s, padel, true).unwrap();
+        let taught = db.skill_taught_propose(s, 1, "Book padel", "When booking padel", "1. Use the app", "Taught from a page").unwrap().unwrap();
+        let r = db.run_start(1, 6, "message", None, "test").unwrap();
+        db.run_asked(r, "Book padel for Thursday").unwrap();
+        db.skill_used(padel, Some(r)).unwrap();
+        db.tool_call_log(Some(r), 6, "browser__click", "Book the outdoor court", "allow", false, "no courts").unwrap();
+        db.run_finish(r, Ok(&Usage::default())).unwrap();
+        db.log(1, 6, "user", "Book padel for Thursday", None).unwrap();
+        db.log(1, 6, "assistant", "Couldn't book", Some(r)).unwrap();
+        let ago = crate::db::now() - 100;
+        db.c().execute("UPDATE skill_uses SET ts=?1", [ago]).unwrap();
+        db.c().execute("UPDATE messages SET ts=?1", [ago]).unwrap();
+        let fix = serde_json::json!([{"action": "skill_patch", "skill_id": padel, "old": "2. Book", "new": "2. Book an indoor court", "reason": "No outdoor courts"}]).to_string();
+        let provider = Provider::new("openai", Some("m".into()), Some(scripted(vec![fix]).await), Some("k".into()), home.clone()).unwrap();
+        let fixes = || db.skills(s).unwrap().into_iter().filter(|k| k.kind == "patch").count();
+        run(&db, &provider, 1, 6).await.unwrap();
+        assert_eq!(fixes(), 0, "the taught version is waiting");
+        db.skill_decide(s, taught, false).unwrap();
+        // Later: a new message since the last tidy-up, which was after the trouble.
+        db.log(1, 6, "user", "thanks", None).unwrap();
+        db.c().execute("UPDATE messages SET ts=?1 WHERE content='thanks'", [crate::db::now() + 5]).unwrap();
+        run(&db, &provider, 1, 6).await.unwrap();
+        assert_eq!(fixes(), 1, "proposed once the waiting card was decided");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

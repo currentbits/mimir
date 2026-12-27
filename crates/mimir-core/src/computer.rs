@@ -619,6 +619,13 @@ struct Recording {
     id: u64,
 }
 
+/// Its screenshots go with it, however it ends (Discard, a new start, an error or a cancelled request on the way).
+impl Drop for Recording {
+    fn drop(&mut self) {
+        self.shots.iter().for_each(|p| drop(std::fs::remove_file(p)));
+    }
+}
+
 static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
 static RECORDINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -626,24 +633,121 @@ fn recording() -> std::sync::MutexGuard<'static, Option<Recording>> {
     RECORDING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// What you showed: the steps as lines, and the click screenshots to look at.
+/// What you showed: the steps as lines, and the click screenshots to look at (deleted when it goes, on every path).
 pub struct Shown {
     pub steps: Vec<String>,
     pub shots: Vec<PathBuf>,
 }
 
-/// Start recording what you do on the computer (a new start drops an earlier recording).
+impl Drop for Shown {
+    fn drop(&mut self) {
+        self.shots.iter().for_each(|p| drop(std::fs::remove_file(p)));
+    }
+}
+
+/// The steps of a showing whose draft failed, for Try again: never the screenshots, and typed passwords were never in
+/// them. Only in memory (never logged or stored), for the bot and chat it was for, and for an hour at most.
+struct Kept {
+    bot: i64,
+    chat: i64,
+    steps: Vec<String>,
+    until: std::time::Instant,
+    id: u64,
+}
+
+static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+const KEEP_SECS: u64 = 3600;
+
+/// Tests that record or keep a showing take turns (there's one of each per process).
+#[cfg(test)]
+pub(crate) static TEACH_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn kept() -> std::sync::MutexGuard<'static, Option<Kept>> {
+    let mut g = held(&KEPT);
+    if g.as_ref().is_some_and(|k| k.until <= std::time::Instant::now()) {
+        *g = None;
+    }
+    g
+}
+
+/// Keep what was shown for Try again (replacing any kept before). Not when a new showing has started since: that drops it.
+pub fn teach_keep(bot: i64, chat: i64, steps: Vec<String>) {
+    if teaching().is_some() {
+        return;
+    }
+    let id = RECORDINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    *kept() = Some(Kept { bot, chat, steps, until: std::time::Instant::now() + Duration::from_secs(KEEP_SECS), id });
+    // Gone after the hour even if nobody comes back to it.
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(KEEP_SECS)).await;
+            let mut g = held(&KEPT);
+            if g.as_ref().is_some_and(|k| k.id == id) {
+                *g = None;
+            }
+        });
+    }
+}
+
+/// The kept steps, taken out to try again: (bot, chat, what was shown).
+pub fn teach_retry() -> Option<(i64, i64, Shown)> {
+    kept().take().map(|k| (k.bot, k.chat, Shown { steps: k.steps, shots: vec![] }))
+}
+
+/// The bot whose steps are kept to try again, if any are.
+pub fn teach_kept() -> Option<i64> {
+    kept().as_ref().map(|k| k.bot)
+}
+
+/// Keeps the steps for Try again when dropped, unless told not to: also when drafting is cut off on the way (the page
+/// closed, the connection lost).
+pub(crate) struct KeepSteps {
+    pub bot: i64,
+    pub chat: i64,
+    pub steps: Vec<String>,
+    pub keep: bool,
+}
+
+impl Drop for KeepSteps {
+    fn drop(&mut self) {
+        if self.keep {
+            teach_keep(self.bot, self.chat, std::mem::take(&mut self.steps));
+        }
+    }
+}
+
+/// Discard: the recording, if one is going, and any kept steps.
+pub fn teach_discard() {
+    recording().take();
+    kept().take();
+}
+
+/// Screenshots a showing left behind when Mimir quit while recording or drafting: only files it named itself
+/// (`teach-<time>-<8 hex>.jpg` in the media folder). At start-up, before anything records.
+pub fn teach_leftovers(home: &Path) {
+    let ours = |n: &str| {
+        n.strip_prefix("teach-").and_then(|n| n.strip_suffix(".jpg")).and_then(|n| n.split_once('-')).is_some_and(|(t, h)| {
+            !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) && h.len() == 8 && h.chars().all(|c| c.is_ascii_hexdigit())
+        })
+    };
+    for e in std::fs::read_dir(home.join("media")).into_iter().flatten().flatten() {
+        if e.file_name().to_str().is_some_and(ours) && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Start recording what you do on the computer (a new start drops an earlier recording, and kept steps).
 pub fn teach_start() {
     held(&POINTED).clear();
-    if let Some(old) = recording().replace(Recording {
+    kept().take();
+    recording().replace(Recording {
         started: std::time::Instant::now(),
         steps: vec![],
         shots: vec![],
         typing: None,
         id: RECORDINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    }) {
-        old.shots.iter().for_each(|p| drop(std::fs::remove_file(p)));
-    }
+    });
 }
 
 /// While recording: (seconds so far, steps so far).
@@ -653,7 +757,7 @@ pub fn teaching() -> Option<(u64, usize)> {
 
 /// Stop recording and hand over what was shown, at most `keep` screenshots (the rest are deleted).
 pub fn teach_stop(keep: usize) -> Option<Shown> {
-    let r = recording().take()?;
+    let mut r = recording().take()?;
     let mut page = String::new();
     let mut steps = vec![];
     for s in r.steps.iter().filter(|s| !s.what.is_empty()) {
@@ -678,7 +782,7 @@ pub fn teach_stop(keep: usize) -> Option<Shown> {
     let n = r.shots.len();
     let pick: Vec<usize> = if n <= keep { (0..n).collect() } else { (0..keep).map(|i| i * (n - 1) / (keep - 1).max(1)).collect() };
     let mut shots = vec![];
-    for (i, p) in r.shots.into_iter().enumerate() {
+    for (i, p) in std::mem::take(&mut r.shots).into_iter().enumerate() {
         if pick.contains(&i) { shots.push(p) } else { let _ = std::fs::remove_file(p); }
     }
     Some(Shown { steps, shots })
@@ -1284,6 +1388,7 @@ mod tests {
         assert_eq!(super::element_label(&json!({"tag": ""})), "the browser's tab or address bar");
         assert_eq!(super::page_label(&json!({"url": "https://club.example/book?token=abc#x", "title": "Book"})), "Book (https://club.example/book)");
         // Recorded in order; typing collects into one step, and a password field's text isn't kept.
+        let _one = super::TEACH_TEST.blocking_lock();
         super::teach_start();
         {
             let mut g = super::recording();
@@ -1297,6 +1402,74 @@ mod tests {
         assert!(shown.steps[2].ends_with("typed into the \"Email\" field \"me@x.com\""), "{}", shown.steps[2]);
         assert!(!shown.steps.join("\n").contains("hunter2"));
         assert!(super::teaching().is_none());
+    }
+
+    /// A showing's screenshots go however it ends; its steps are kept for Try again (no password in them) for an hour.
+    #[test]
+    fn a_showing_leaves_no_screenshots_behind() {
+        let _one = super::TEACH_TEST.blocking_lock();
+        let home = std::env::temp_dir().join(format!("mimir-teach-shots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let media = home.join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        let shot = |n: &str| {
+            let p = media.join(n);
+            std::fs::write(&p, b"jpg").unwrap();
+            p
+        };
+        // Discard, and a new start: the recording's screenshots go with it.
+        super::teach_start();
+        let a = shot("teach-1-0000000a.jpg");
+        super::recording().as_mut().unwrap().shots.push(a.clone());
+        super::teach_start();
+        assert!(!a.exists());
+        let b = shot("teach-2-0000000b.jpg");
+        super::recording().as_mut().unwrap().shots.push(b.clone());
+        super::teach_discard();
+        assert!(!b.exists() && super::teaching().is_none());
+        // Taken to draft from: gone once it's dropped, even on an early return (an unknown bot, say).
+        super::teach_start();
+        let c = shot("teach-3-0000000c.jpg");
+        {
+            let mut g = super::recording();
+            let r = g.as_mut().unwrap();
+            r.shots.push(c.clone());
+            r.steps.push(super::Step { page: "Club (https://club.example/)".into(), what: "typed into the password field".into(), typed: Some("hunter2".into()), hidden: true, ..Default::default() });
+        }
+        let shown = super::teach_stop(6).unwrap();
+        assert_eq!(shown.shots, std::slice::from_ref(&c));
+        let steps = shown.steps.clone();
+        let early = move || -> anyhow::Result<()> {
+            let _shown = shown;
+            anyhow::bail!("no such bot")
+        };
+        assert!(early().is_err() && !c.exists());
+        // Kept steps: for that bot and chat, taken once, without the password; gone on Discard, a new start or after an hour.
+        assert!(!steps.join("\n").contains("hunter2"));
+        super::teach_keep(2, 7, steps.clone());
+        assert_eq!(super::teach_kept(), Some(2));
+        let (bot, chat, again) = super::teach_retry().unwrap();
+        assert_eq!((bot, chat, &again.steps, again.shots.len()), (2, 7, &steps, 0));
+        assert!(super::teach_retry().is_none());
+        super::teach_keep(2, 7, steps.clone());
+        super::teach_discard();
+        assert!(super::teach_kept().is_none());
+        super::teach_keep(2, 7, steps.clone());
+        super::teach_start();
+        assert!(super::teach_kept().is_none());
+        super::teach_keep(2, 7, steps.clone());
+        assert!(super::teach_kept().is_none(), "an earlier draft failing while you show it again");
+        super::teach_discard();
+        assert!(super::teach_kept().is_none());
+        super::teach_keep(2, 7, steps);
+        super::held(&super::KEPT).as_mut().unwrap().until = std::time::Instant::now();
+        assert!(super::teach_kept().is_none() && super::teach_retry().is_none(), "an hour on");
+        // Left behind by a quit: at start-up only the files Mimir named itself go.
+        let ours = [shot("teach-1767000000-0a1b2c3d.jpg"), shot("teach-1-ffffffff.jpg")];
+        let others = [shot("teach-notes.jpg"), shot("teach-1-0a1b2c3.jpg"), shot("teach-1-0a1b2c3d.jpg.txt"), shot("photo-5.jpg"), shot("screen-1-0a1b2c3d.jpg")];
+        super::teach_leftovers(&home);
+        assert!(ours.iter().all(|p| !p.exists()) && others.iter().all(|p| p.exists()));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Opt-in, on a Chromium with `--remote-debugging-port=9222` whose open tab loads JSON from its own site every

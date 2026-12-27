@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '../api'
-import { Avatar, Empty, Icon } from '../ui'
+import { Avatar, Empty, focusBack, Icon } from '../ui'
 import type { Bot, Chat } from '../types'
 
 /** Keys from the browser → xdotool names. Printable characters are typed instead. */
@@ -11,17 +11,22 @@ const XKEY: Record<string, string> = {
 
 /** Watch the bots' computer live, and take over: click, type, press keys and scroll on it yourself. */
 export function ComputerView({ bots, chats, chatName }: { bots: Bot[]; chats: Chat[]; chatName: (c: Chat) => string }) {
-  type Shot = { image: string; width: number; height: number; using?: string | null; teaching?: { seconds: number; steps: number; limit: number } | null }
+  type Shot = { image: string; width: number; height: number; using?: string | null; teaching?: { seconds: number; steps: number; limit: number } | null; kept?: boolean }
   const [shot, setShot] = useState<Shot | null>(null)
   // Teach by showing: who the skill is for, and how drafting went.
   const [forBot, setForBot] = useState(bots[0]?.id ?? 1)
   const [forChat, setForChat] = useState(chats[0]?.chat_id ?? 0)
-  const [teach, setTeach] = useState<{ busy?: boolean; done?: string; err?: string }>({})
+  const [teach, setTeach] = useState<{ busy?: string; done?: string; err?: string }>({})
+  const said = useRef<HTMLSpanElement>(null)
+  // Done or Try again drafts (a failed draft keeps the steps for Try again); Start and Discard don't.
   const teachDo = (action: string) => {
-    setTeach({ busy: action === 'stop' })
+    const drafting = action === 'stop' || action === 'retry'
+    setTeach({ busy: drafting ? action : undefined })
     invoke<number | null>('computer_teach', { action, botId: forBot, chatId: forChat }).then(
-      id => setTeach(action === 'stop' ? { done: id ? 'Drafted. It’s waiting for you in Memory → Skills of that chat.' : 'A version of that skill is already waiting in Memory → Skills.' } : {}),
+      id => setTeach(drafting ? { done: id ? 'Drafted. It’s waiting for you in Memory → Skills of that chat.' : 'A version of that skill is already waiting in Memory → Skills.' } : {}),
       e => setTeach({ err: String(e) }))
+      // The button pressed is gone or was switched off: the outcome takes the focus, unless you went on to something else.
+      .finally(() => { if (drafting) setTimeout(() => focusBack(said.current)) })
   }
   const t = shot?.teaching
   const mmss = (n: number) => `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`
@@ -75,13 +80,17 @@ export function ComputerView({ bots, chats, chatName }: { bots: Bot[]; chats: Ch
             <span className="grow" />
             <label className="hint">For <select className="select" value={forBot} onChange={e => setForBot(Number(e.target.value))}>{bots.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
             <label className="hint">in <select className="select" value={forChat} onChange={e => setForChat(Number(e.target.value))}>{chats.map(c => <option key={c.chat_id} value={c.chat_id}>{chatName(c)}</option>)}</select></label>
-            <button className="btn btn-sm" disabled={teach.busy} onClick={() => teachDo('stop')}>{teach.busy ? 'Drafting…' : 'Done, draft a skill'}</button>
-            <button className="btn btn-sm btn-ghost" disabled={teach.busy} onClick={() => teachDo('discard')}>Discard</button>
+            <button className="btn btn-sm" disabled={!!teach.busy} onClick={() => teachDo('stop')}>{teach.busy ? 'Drafting…' : 'Done, draft a skill'}</button>
+            <button className="btn btn-sm btn-ghost" disabled={!!teach.busy} onClick={() => teachDo('discard')}>Discard</button>
+          </> : shot.kept || teach.busy === 'retry' ? <>
+            <Icon name="bolt" size={14} /><span className="grow" style={{ flex: '1 1 12rem' }}><b>The draft didn’t work.</b> <span className="hint">Your steps are kept for an hour, without the screenshots.</span></span>
+            <button className="btn btn-sm" disabled={!!teach.busy} onClick={() => teachDo('retry')}>{teach.busy ? 'Drafting…' : 'Try again'}</button>
+            <button className="btn btn-sm btn-ghost" disabled={!!teach.busy} onClick={() => teachDo('discard')}>Discard</button>
           </> : <>
             {teach.done ? <Avatar id={forBot} name={bots.find(b => b.id === forBot)?.name ?? ''} size={24} mood="happy" /> : <Icon name="bolt" size={14} />}<span className="grow"><b>Teach by showing.</b> <span className="hint">Do a task once (up to 10 minutes) and a bot writes it up as a skill for you to check. Passwords you type aren’t kept.</span></span>
             <button className="btn btn-sm" onClick={() => teachDo('start')}>Start showing</button>
           </>}
-          {(teach.done || teach.err) && <span className={teach.err ? 'error' : 'hint'} style={{ flexBasis: '100%' }}>{teach.err ?? teach.done}</span>}
+          {(teach.done || teach.err) && <span ref={said} tabIndex={-1} role="status" className={teach.err ? 'error' : 'hint'} style={{ flexBasis: '100%' }}>{teach.err ?? teach.done}</span>}
         </div>
       )}
       {shot ? (

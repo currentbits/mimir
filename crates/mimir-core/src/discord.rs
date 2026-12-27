@@ -171,18 +171,19 @@ impl Discord {
     /// Final reply (Discord speaks Markdown), with buttons under its last part; with a streamed draft, the draft
     /// becomes its first part.
     pub(crate) async fn finish(&self, channel: &str, draft: Option<&str>, text: &str, rows: &[Row], sent: &mut usize) -> Result<()> {
-        // Discord caps messages at 2000 chars. The rest follows the draft into its thread, if it's in one.
+        // Discord caps messages at 2000 chars: whole blocks, code blocks closed (fmt::pack). The rest follows the draft
+        // into its thread, if it's in one.
         let mut to = self.dest(channel);
-        let chars: Vec<char> = text.chars().collect();
-        let last = chars.len().saturating_sub(1) / 1900;
+        let parts = crate::fmt::pack(text, 1900);
+        let last = parts.len().saturating_sub(1);
         // Parts already sent: what follows goes where the draft is.
         if *sent > 0
             && let Some(d) = draft
         {
             to = self.at(channel, d).0;
         }
-        for (i, chunk) in chars.chunks(1900).enumerate().skip(*sent) {
-            let mut body = json!({"content": chunk.iter().collect::<String>()});
+        for (i, part) in parts.into_iter().enumerate().skip(*sent) {
+            let mut body = json!({"content": part});
             if i == last && !rows.is_empty() {
                 // A row of grey buttons per row (Discord takes five rows of five, labels up to 80 characters).
                 let row = |r: &Row| json!({"type": 1, "components": r.iter().map(|(l, d)| json!({"type": 2, "style": 2, "label": crate::tools::truncate(l, 80), "custom_id": d})).collect::<Vec<_>>()});

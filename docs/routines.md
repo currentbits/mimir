@@ -133,6 +133,10 @@ mail one (`cron` is `mail:<rule>`, or `slack:<rule>` for "tell me when someone s
 ends after the first successful run unless you say "every time". **Only the first one** does the same in the Routines tab. Bots
 can't make webhooks or GitHub routines: the secret is yours to hand out.
 
+A routine started by email can't also watch a page or your inbox: both would keep what Mimir last saw in the same
+place. Leave its watch empty, or make a separate quiet check for the page. One set up before this rule runs on its
+email and ignores its watch.
+
 Queued events survive a pause or an edit that keeps the same trigger. If a one-time event routine fails, its
 input stays available for a retry. Watching the inbox, including a quiet check, requires your own private chat.
 Changing the trigger clears the old queue so a new rule cannot act on an unrelated event. An unattended run
@@ -369,7 +373,11 @@ own browser had for that site, kept with Mimir's secrets; the AI never sees them
 content like any page. When those cookies go stale the look fails and the check runs as it would without a watch,
 until you open the page on the computer again.
 
-Pages say things that change on their own. Times of day, timestamps and "5 minutes ago" are never counted. When a
+Pages say things that change on their own. Times of day, timestamps and "5 minutes ago" are never counted. A time of
+day is a clock time: `9:14` or `09:14:00`, an hour up to 23 and minutes in two digits. So a score or a ratio such as
+`1:0` or `2:1` changing counts, but one written like a time (`3:16`) reads as a time and doesn't. A line longer than
+4,000 characters (JSON holding a whole page, say) is kept cut short with a mark made from all of it: a change anywhere
+in it still counts, and the lines after it are still read. When a
 page did change, Mimir looks again a few seconds later: lines that differ between those two looks (a visitor counter,
 a session id, a rotating ad) are the page's own churn, and lines like them are left out from then on. The routine
 shows "ignoring 2 lines that change on every load" (hover for which), with **Reset** to notice them again. A line

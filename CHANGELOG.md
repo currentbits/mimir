@@ -108,6 +108,23 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   at startup, so restart it for another.
 - **A photo stays with its message.** A bot on Claude Code can open the photos you just sent, not other chats' photos.
 - **Corrections and `/skill` commands work as replies.** Quoting a message no longer hides what you wrote.
+- **Quiet checks notice a score.** `1:0` becoming `2:0` no longer reads as a time of day, and one very long line no longer
+  hides the rest of a page. (A score written like a time, such as `3:16`, still does.)
+- **Email-started routines don't watch a page too.** Doing both made them miss mail. An older one that does runs on its
+  email.
+- **Long replies stay readable in chat apps.** Slack, Discord and WhatsApp split them between paragraphs; a code block,
+  table or link is no longer cut in the middle.
+- **Grok's limits are understood.** A Grok bot at its weekly limit or out of credits waits or uses its fallback account,
+  and an ended sign-in says to sign in again in Mimir.
+- **A bot file can't speak for you.** You see the bot's whole role before adding it. One that tells the bot to save
+  memories, set up routines, contact people or keep things from you is flagged, and what that bot changes asks you first
+  until you press **Keep this role** or change it. Imports from other agents skip linked files and hide keys from the AI.
+- **Bring back works, and lasts.** A retired or removed skill can come back for 180 days from when it left, and isn't
+  offered for retiring again for 60 days. A fix for a skill you've retired no longer brings it back unasked.
+- **Skills learn from the right runs.** A run that followed a skill isn't learned as a new one, rehearsals don't count,
+  and a skill keeps its use count when it gets a new version. A fix held up by a waiting card comes once you've decided it.
+- **Showing a bot a task leaves no pictures behind.** Screenshots go even when something fails, and **Try again** keeps
+  your steps for an hour, so you don't have to show it twice.
 
 ### Personalization and integrations
 - **About you** groups preferences, people, facts and commitments. Search by date and inspect why a memory matched.

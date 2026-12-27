@@ -77,7 +77,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 25;
+pub(crate) const VERSION: i64 = 26;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -291,6 +291,9 @@ fn migrate(c: &Connection) -> Result<()> {
         budget::migrate_spent_kept(c)?;
         groups::migrate_groups(c)?;
         unread::migrate_read(c)?;
+    }
+    if v < 26 {
+        skills::migrate_skills_v26(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {
@@ -1310,12 +1313,15 @@ mod tests {
         let corrected = run(&crate::with_reply("no, the indoor court", "Booked the outdoor court"));
         // Replying "thanks" under a message that itself reads like one: not a correction.
         let thanked = run(&crate::with_reply("thanks!", "No, I said that's wrong"));
-        let good: Vec<i64> = d.good_runs(0, 0).unwrap().iter().map(|g| g.id).collect();
-        assert!(!good.contains(&corrected), "a corrected run isn't learned from");
-        assert!(good.contains(&thanked), "a quote isn't their words");
         let t = d.skill_troubles(s, 0, 0).unwrap();
         assert_eq!(t.iter().map(|t| t.run_id).collect::<Vec<_>>(), vec![corrected]);
         assert!(t[0].trouble.contains("\"no, the indoor court\"") && !t[0].trouble.contains("Booked the outdoor"), "only their words as evidence: {}", t[0].trouble);
+        // Runs that followed a skill aren't learned from; had they not, the same goes for learning.
+        assert!(d.good_runs(0, 0).unwrap().is_empty());
+        d.c().execute("DELETE FROM skill_uses", []).unwrap();
+        let good: Vec<i64> = d.good_runs(0, 0).unwrap().iter().map(|g| g.id).collect();
+        assert!(!good.contains(&corrected), "a corrected run isn't learned from");
+        assert!(good.contains(&thanked), "a quote isn't their words");
     }
 
     #[test]
@@ -1449,6 +1455,8 @@ mod tests {
         assert_eq!(d.skills_active(s, 1).unwrap().iter().map(|k| k.id).collect::<Vec<_>>(), vec![merged], "both replaced by the merge");
         assert!(d.skills_unused(s, 60).unwrap().is_empty(), "new");
         d.c().execute("UPDATE skills SET created_at = created_at - 100 * 86400 WHERE id=?1", [merged]).unwrap();
+        // Its uses carry over from the "Book padel" it's a new version of: those were long ago too.
+        d.c().execute("UPDATE skill_uses SET ts = ts - 100 * 86400", []).unwrap();
         let stale = d.skills_unused(s, 60).unwrap();
         assert_eq!(stale.len(), 1);
         let retire = d.skill_retire_propose(s, &stale[0], "unused").unwrap().unwrap();

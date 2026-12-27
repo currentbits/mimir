@@ -147,7 +147,8 @@ group, incognito or a chat API token is in it.
   resume one to accept it. Imported routines get no extra tools and count as outside content, like a routine a bot made
   after reading a web page. Only cron schedules come over (not one-offs or intervals), on Mimir's clock; one set for
   another time zone says so. OpenClaw's and Hermes' profiles come in with the same click, and a `SOUL.md` is offered
-  as the bot's role instead of becoming memories.
+  as the bot's role instead of becoming memories. Nothing is read through a link (a linked file or folder in those
+  folders is skipped), and what looks like a key or password in a memory file is hidden before the text goes to the AI.
 
 ## Suggestions from your email and calendar
 

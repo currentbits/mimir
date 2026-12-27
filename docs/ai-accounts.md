@@ -89,7 +89,8 @@ If one side is out, the other is tried once. The run log shows "on your Anthropi
 
 On The X Subscription, Grok's allowance is one weekly pool shared by everything on that plan: the Grok apps, Grok
 Bot and Cursor. Coding in Cursor or chatting in Grok uses up the same allowance your bots run on, so a fallback
-account is worth setting for Grok bots.
+account is worth setting for Grok bots. When Grok says the weekly limit is reached, or its credits or spending limit
+are used up, routines move to the fallback or wait; Grok doesn't say when it resets, so they try again an hour later.
 
 ## How tools reach the model
 
