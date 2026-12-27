@@ -2,9 +2,8 @@
 //! you to ask about once. All of it stays on this computer: nothing about it goes to a bot, a model or a chat app.
 use super::*;
 
-/// Chat apps where Mimir can tell a result was seen: the person reacted, tapped a button under it, or wrote in that chat
-/// within a day. Not Slack (its reactions need a permission the person would have to add) or iMessage (tapbacks aren't
-/// read): results there stay unknown, never unread.
+/// Chat apps where replies, reactions and taps can be counted without an extra permission.
+/// Slack is checked per connection (Chan::tracks_reads). iMessage tapbacks aren't read.
 pub const READ_KNOWN: [&str; 4] = ["telegram", "discord", "whatsapp", "signal"];
 
 /// How long after a result a sign of the person counts: in its chat, as reading it; anywhere, as having been around
@@ -98,7 +97,7 @@ fn seen(app: i64, of: i64) -> &'static str {
 }
 
 impl Db {
-    /// A routine's result was sent where Mimir can tell whether it's read (the app, or a chat app in READ_KNOWN), in
+    /// A routine's result was sent where Mimir can tell whether it's read (the app, or a chat app with feedback), in
     /// one of the person's own chats: it waits for a sign.
     pub fn run_await_read(&self, run: i64) -> Result<()> {
         self.c().execute(&format!("UPDATE runs SET read_at = 0 WHERE id=?1 AND read_at IS NULL AND {OWN}"), [run])?;
@@ -369,7 +368,7 @@ mod tests {
         let young = ignored(&db, 29);
         assert!(db.routines_unread(now()).unwrap().is_empty());
         db.c().execute("DELETE FROM runs WHERE routine_id=?1", [young]).unwrap();
-        // Results that weren't sent, went to the digest, the log or a card, or to Slack, never wait to be read.
+        // Results that weren't sent, went to the digest, the log or a card, or to Slack without reactions, never wait to be read.
         let r = db.routine_create(1, 0, "0 9 * * *", "Prices", false).unwrap().id;
         for d in 1..=40 {
             let id = result(&db, r, 0, d, "in the app");

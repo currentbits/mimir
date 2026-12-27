@@ -247,7 +247,7 @@ class H(BaseHTTPRequestHandler):
         print(f"[{bot} via chatgpt] last={last.get('type') or last.get('role')} user={last_user[-80:]!r}", flush=True)
         self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
         ev = lambda v: self.wfile.write(f"event: {v['type']}\ndata: {json.dumps(v)}\n\n".encode())
-        done = {"type": "response.completed", "response": {"model": "fake-plan", "usage": {"input_tokens": 20, "output_tokens": 4}, "output": []}}
+        done = {"type": "response.completed", "response": {"model": req["model"], "usage": {"input_tokens": 20, "output_tokens": 4}, "output": []}}
         if "LIMIT" in last_user:
             return ev({"type": "response.failed", "response": {"error": {"code": "subscription_sharing_usage_limit_exceeded", "message": "weekly cap"}}})
         def say(text):
@@ -255,6 +255,8 @@ class H(BaseHTTPRequestHandler):
                 ev({"type": "response.output_text.delta", "delta": part})
             ev({"type": "response.output_item.done", "item": {"type": "message", "id": "msg_1", "role": "assistant", "content": [{"type": "output_text", "text": text}]}})
             ev(done)
+        if req["instructions"].startswith("You label a conversation"):
+            return say("Planning the week\nWe picked Monday.")
         if last.get("type") == "function_call_output":
             name = next((i["name"] for i in reversed(items) if i.get("type") == "function_call"), "?")
             return say(f"DONE {name}: {str(last.get('output'))[:300]}")

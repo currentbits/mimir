@@ -29,6 +29,7 @@ seq = [1_700_000_000_000_000]  # microseconds, for fake Slack ts values
 next_env = [0]
 conn = {"ws": None}
 slow = {}
+scopes = "chat:write,im:history"
 
 
 def log(obj):
@@ -69,7 +70,10 @@ class H(BaseHTTPRequestHandler):
 
     def reply(self, obj):
         b = json.dumps(obj).encode()
-        self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        self.send_response(200)
+        if self.path == "/auth.test":
+            self.send_header("x-oauth-scopes", scopes)
+        self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
     def do_GET(self):
         if self.path.startswith("/socket"):
@@ -95,6 +99,10 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}"
         data = json.loads(body)
+        if self.path == "/control/scopes":
+            global scopes
+            scopes = data["scopes"]
+            return self.reply({"ok": True})
         if self.path == "/control/push":
             eid = f"env{next_env[0]}"; next_env[0] += 1
             env = {"envelope_id": eid, "type": data["type"], "payload": data["payload"]}

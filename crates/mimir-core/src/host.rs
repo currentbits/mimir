@@ -2134,12 +2134,10 @@ impl Host {
                 let (used, budget, count) = self.db.standing_usage(&scope(a)?)?;
                 ok(json!({"used": used, "budget": budget, "count": count}))
             }
-            // The model for the background memory tidy-up (get without `model`, set with it; blank = the bot's own).
-            // A lighter model for every routine, per kind of account its bots use (a model name only means something
-            // to its own kind). Set with kind and model ("" = the bot's own model).
+            // Routines, rehearsals and chat summaries share a model per account kind. Blank keeps the bot's model.
             "routine_model" => {
                 if let (Some(kind), Some(m)) = (arg::<Option<String>>(a, "kind")?, arg::<Option<String>>(a, "model")?) {
-                    if !["claude", "codex", "grok", "api"].contains(&kind.as_str()) {
+                    if !["claude", "codex", "grok", "chatgpt", "api"].contains(&kind.as_str()) {
                         bail!("unknown kind of account");
                     }
                     self.db.set_setting(&format!("routine_model:{kind}"), m.trim())?;

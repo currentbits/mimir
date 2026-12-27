@@ -507,7 +507,7 @@ function useForecast(version: number) {
   return { f, error: st.error, onSaved: (data: Forecast) => setResult({ data, base: st.data, version }) }
 }
 
-const KIND_NAME: Record<string, string> = { claude: 'Claude', codex: 'ChatGPT / Codex', grok: 'Grok', api: 'API key' }
+const KIND_NAME: Record<string, string> = { claude: 'Claude', codex: 'Codex', chatgpt: 'ChatGPT', grok: 'Grok', api: 'API key' }
 
 /** Daily caps and monthly budgets on what runs on its own, as one table, and the lighter model for routines. The
  *  forecast below loads again against each cap saved. */
@@ -537,7 +537,7 @@ function LimitsSettings() {
       {field('person', 'Each person', 'Replies to one guest or family member, in their own chat and a family group together. Over it they get a short note, and Needs you asks whether to allow more today.')}
       {models.map(m => (
         <Row key={m.kind} icon={<Icon name="wand" size={15} />} title={models.length > 1 ? `Model for routines (${KIND_NAME[m.kind] ?? m.kind})` : 'Model for routines'}
-          desc="A lighter model of the same account (e.g. haiku, gpt-5-mini) makes every routine and each chat’s summary line cheaper, and your plan's windows last longer. Rehearse a routine to see if it's good enough. Blank: the bot's own model.">
+          desc="Choose a lighter model on the same account for routines, rehearsals, chat titles and the “So far” line. Replies keep the bot’s model. Leave blank to use it for everything.">
           <input className="input" style={{ width: 170 }} placeholder="Same as the bot" aria-label={`Model for routines (${m.kind})`} defaultValue={m.model}
             onBlur={e => e.target.value.trim() !== m.model && invoke<{ kind: string; model: string }[]>('routine_model', { kind: m.kind, model: e.target.value }).then(v => { setModels(v); setMsg(null) }, er => setMsg(String(er)))} />
         </Row>

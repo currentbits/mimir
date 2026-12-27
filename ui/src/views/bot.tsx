@@ -309,7 +309,7 @@ export function BotPage({ bot, status, canDelete, onSaved, onDeleted, onChat, on
           </Row>
         )}
         <ChannelRow icon="slack" title="Slack" st={chan('slack')} has={has('has_slack')} onRemove={() => save({ ...NO_SECRETS, slack_bot_token: '', slack_app_token: '' })}
-          hint="Create a Slack app with Socket Mode and Interactivity on; scopes chat:write, im:history, app_mentions:read, files:read, files:write, channels:history, groups:history; events message.im and app_mention (add message.channels and message.groups so it follows a thread without another @-mention).">
+          hint="Turn on Socket Mode and Interactivity. Add chat:write, im:history, app_mentions:read, files:read, files:write, channels:history and groups:history. Subscribe to message.im and app_mention, plus message.channels and message.groups to follow threads. To count routine feedback, add reactions:read and subscribe to reaction_added, then reinstall the Slack app.">
           <input className="input" type="password" aria-label="Slack bot token" placeholder="Bot token (xoxb-…)" value={typed('slack_bot_token')} onChange={e => type('slack_bot_token', e.target.value)} autoComplete="off" />
           <input className="input" type="password" aria-label="Slack app-level token" placeholder="App-level token (xapp-…)" value={typed('slack_app_token')} onChange={e => type('slack_app_token', e.target.value)} autoComplete="off" />
         </ChannelRow>

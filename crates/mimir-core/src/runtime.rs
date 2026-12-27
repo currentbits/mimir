@@ -92,6 +92,13 @@ impl Chan {
         }
     }
 
+    fn tracks_reads(&self) -> bool {
+        match self {
+            Chan::Slack(slack) => slack.can_read_reactions(),
+            _ => crate::db::READ_KNOWN.contains(&self.kind()),
+        }
+    }
+
     /// A passing message (a command's answer, a note): not kept if it doesn't go. What matters goes through `Core::say`.
     pub(crate) async fn send(&self, ext: &str, text: &str) {
         if let Err(e) = self.post(ext, None, text, &[], &mut 0).await {
@@ -2498,7 +2505,7 @@ impl Core {
         if let Some(run) = run {
             self.db.run_delivered(run, &fell_back.map_or(how.clone(), |f| format!("{how} · {f}")))?;
             // A result sent where Mimir can tell whether it's read waits for a sign (db/unread.rs); a failure doesn't.
-            if worked && send.as_ref().map_or(how == "in the app", |(c, _)| crate::db::READ_KNOWN.contains(&c.kind())) {
+            if worked && send.as_ref().map_or(how == "in the app", |(c, _)| c.tracks_reads()) {
                 self.db.run_await_read(run)?;
             }
         }

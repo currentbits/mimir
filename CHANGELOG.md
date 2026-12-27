@@ -69,7 +69,10 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
   it. Routines and rehearsals say about how much they use in a month.
 - **Routines nobody reads.** After 30 days without a sign that you read any of a routine's results, Needs you asks once:
   Keep, Pause or Move to digest. Nothing changes by itself. Each routine shows how many of its last results you read. This
-  stays on your computer; bots never see it.
+  stays on your computer. Slack can count replies, taps and reactions too if you add `reactions:read` and subscribe to
+  `reaction_added` in your Slack app.
+- **ChatGPT plans** now save your choice of a lighter model for routines, rehearsals, chat titles and the “So far”
+  line. Your replies still use the bot's own model.
 
 ### Richer answers
 - **See numbers as a chart.** A table with amounts in a reply has a **Table / Chart** switch. When it isn't clear whether
