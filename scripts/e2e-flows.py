@@ -332,8 +332,20 @@ else:
     check("chatgpt: signed in", r.get("account") == "you@example.com", r)
     check("chatgpt: the plan's models, hidden ones left out", [m["id"] for m in api("models", {"provider": "chatgpt"})] == ["fake-plan"])
     gpt = api("save_bot", {"bot": {"id": 0, "name": "Gpt", "persona": "", "provider": "chatgpt", "model": "", "base_url": "", "tools": "", "look": ""}})
+    models = api("routine_model", {"kind": "chatgpt", "model": " fake-lite "})
+    check("chatgpt: save the lighter model separately", {"kind": "chatgpt", "model": "fake-lite"} in models and
+          {"kind": "api", "model": ""} in models, models)
     r = send(gpt, "hello there")
     check("chatgpt: a reply", "hello there" in json.dumps(r) and "OK:" in json.dumps(r), r)
+    for _ in range(100):
+        summary = api("conversation", {"botId": gpt, "chatId": 0})
+        if summary["so_far"]:
+            break
+        time.sleep(0.1)
+    models = q("SELECT trigger, model FROM runs WHERE bot_id=? AND trigger IN ('message', 'catch_up') ORDER BY id", gpt)
+    check("chatgpt: only the title and So far use the lighter model", models == [("message", "fake-plan"), ("catch_up", "fake-lite")]
+          and summary["so_far"] == "We picked Monday.", (models, summary))
+    api("routine_model", {"kind": "chatgpt", "model": ""})
     r = send(gpt, "REMEMBER my dentist please")
     check("chatgpt: a tool call goes round", "DONE memory_store" in json.dumps(r), r)
     run = q("SELECT model, tokens_in FROM runs WHERE bot_id=? ORDER BY id DESC LIMIT 1", gpt)

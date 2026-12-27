@@ -267,13 +267,17 @@ pub fn turn<'a>(provider: &'a Provider, ctx: &'a ToolCtx, trigger: Trigger<'a>) 
     Box::pin(async move { turn_run(provider, ctx, trigger).await.map(|(_, reply)| reply) })
 }
 
+/// Settings → Limits picks one model per account kind for routines and chat summaries.
+fn routine_provider(db: &db::Db, provider: &Provider) -> Result<Provider> {
+    Ok(provider.with_model(db.setting(&format!("routine_model:{}", provider.kind()))?.as_deref()))
+}
+
 /// Rehearsals use the id returned with their reply to find the steps even when another runs alongside.
 pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) -> Result<(i64, String)> {
-    // Routines can run on a lighter model of the same account (Settings → Routines), which stretches the plan's windows.
     let lighter;
     let provider = match &trigger {
         Trigger::Routine(_) => {
-            lighter = provider.with_model(ctx.db.setting(&format!("routine_model:{}", provider.kind()))?.as_deref());
+            lighter = routine_provider(&ctx.db, provider)?;
             &lighter
         }
         _ => provider,
@@ -410,8 +414,10 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
     // a rehearsal or a task from another bot (incognito turns don't come through here). Off in tests, whose fake
     // accounts count every call.
     if kind == "message" && out.is_ok() && ctx.depth == 0 && !ctx.rehearsal && !ctx.incognito() && !ctx.db.is_guest_mode(ctx.conv) && !cfg!(test) {
-        let light = provider.with_model(ctx.db.setting(&format!("routine_model:{}", provider.kind())).ok().flatten().as_deref());
-        spawn_catch_up(ctx.db.clone(), light, ctx.bot_id, ctx.conv);
+        match routine_provider(&ctx.db, provider) {
+            Ok(light) => spawn_catch_up(ctx.db.clone(), light, ctx.bot_id, ctx.conv),
+            Err(e) => eprintln!("chat title: {e:#}"),
+        }
     }
     out.map(|(text, _)| (run, text))
 }

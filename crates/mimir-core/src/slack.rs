@@ -3,6 +3,7 @@
 //! chat:write, im:history, app_mentions:read, files:read, files:write (+ channels:history, groups:history to catch up channel
 //! mentions sent while Mimir was off); subscribe to message.im and app_mention events (+ message.channels and
 //! message.groups, so the bot follows a thread it was mentioned in without another @-mention);
+//! subscribe to reaction_added with reactions:read for routine feedback (optional);
 //! enable Interactivity (for Approve/Deny buttons). Routines started by a channel message (`slack:#channel`) need
 //! message.channels (message.groups for private ones), and channels:read, users:read to go by names instead of ids.
 
@@ -13,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
@@ -22,6 +24,8 @@ pub(crate) struct Slack {
     http: reqwest::Client,
     bot_token: String,
     app_token: String,
+    /// Shared with the scheduler. Without the optional scope, silence tells us nothing.
+    reactions: Arc<AtomicBool>,
     /// Channel → the thread of the last @-mention there, and when. Replies go into it, not the channel.
     threads: Arc<Mutex<HashMap<String, (String, Instant)>>>,
     /// Channel → who last wrote to the bot there (user, team): a stream in a channel must name its reader.
@@ -88,6 +92,7 @@ impl Slack {
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
             bot_token: bot_token.trim().into(),
             app_token: app_token.trim().into(),
+            reactions: Default::default(),
             threads: Default::default(),
             asked: Default::default(),
             streams: Default::default(),
@@ -98,11 +103,21 @@ impl Slack {
     }
 
     async fn api(&self, method: &str, token: &str, body: Value) -> Result<Value> {
-        let v: Value = self.http.post(format!("{}/{method}", api())).bearer_auth(token).json(&body).send().await?.json().await?;
+        Ok(self.api_with_headers(method, token, body).await?.0)
+    }
+
+    async fn api_with_headers(&self, method: &str, token: &str, body: Value) -> Result<(Value, reqwest::header::HeaderMap)> {
+        let mut response = self.http.post(format!("{}/{method}", api())).bearer_auth(token).json(&body).send().await?;
+        let headers = std::mem::take(response.headers_mut());
+        let v: Value = response.json().await?;
         if v["ok"].as_bool() != Some(true) {
             bail!("slack {method}: {}", v["error"].as_str().unwrap_or("unknown error"));
         }
-        Ok(v)
+        Ok((v, headers))
+    }
+
+    pub(crate) fn can_read_reactions(&self) -> bool {
+        self.reactions.load(Ordering::Relaxed)
     }
 
     /// Slack's read methods (conversations.*) take their arguments as a query, not JSON.
@@ -364,13 +379,23 @@ impl Slack {
     }
 
     pub(crate) async fn listen(&self, me: &Chan, core: Arc<Core>, slot: Slot) -> Result<()> {
-        let auth = self.api("auth.test", &self.bot_token, json!({})).await.context("Slack rejected the bot token")?;
+        let (auth, headers) = self.api_with_headers("auth.test", &self.bot_token, json!({})).await.context("Slack rejected the bot token")?;
         let my_user = auth["user_id"].as_str().unwrap_or("").to_string();
         let url = self.api("apps.connections.open", &self.app_token, json!({})).await.context("Slack rejected the app-level token")?["url"]
             .as_str()
             .context("no socket url")?
             .to_string();
         let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await?;
+        // The bot token's scopes can change on reinstall. Count silence only while this socket can hear reactions.
+        struct Connected<'a>(&'a AtomicBool);
+        impl Drop for Connected<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Relaxed);
+            }
+        }
+        let scopes = headers.get("x-oauth-scopes").and_then(|v| v.to_str().ok()).unwrap_or_default();
+        self.reactions.store(scopes.split(',').any(|s| s.trim() == "reactions:read"), Ordering::Relaxed);
+        let _connected = Connected(&self.reactions);
         slot.connected(format!("{} in {}", auth["user"].as_str().unwrap_or("bot"), auth["team"].as_str().unwrap_or("Slack")));
         // Messages are handed to their channel's lane beside the socket: it acks every envelope within Slack's 3 s
         // while one waits on Slack's API, the AI or a download, and one channel's voice note doesn't hold up another.
@@ -418,6 +443,17 @@ impl Slack {
     /// behind a file the channel is still busy with; it's still marked seen in its turn (marking it now would make
     /// that file's message look already seen).
     fn hand_on(&self, me: &Chan, core: &Arc<Core>, ev: Value, my_user: &str, retry: bool) {
+        // A reaction has its channel under item and no message cursor of its own. Never feed it to a bot or
+        // a channel-message trigger. Only the paired person's reactions on this bot's messages count.
+        if ev["type"] == "reaction_added" {
+            if !retry && self.can_read_reactions() && !my_user.is_empty() && ev["item_user"] == my_user && ev["item"]["type"] == "message"
+                && let (Some(ch), Some(who)) = (ev["item"]["channel"].as_str(), ev["user"].as_str())
+                && let Err(e) = core.reacted(me, ch, who)
+            {
+                eprintln!("slack reaction: {e:#}");
+            }
+            return;
+        }
         let ch = ev["channel"].as_str().unwrap_or("").to_string();
         let key = ev["ts"].as_str().and_then(ts_key);
         let stopped = !retry
@@ -447,6 +483,12 @@ impl Slack {
         // checked there. A message in a conversation thread a card sits in isn't one (Slack threads don't nest).
         if let Some((thread, said)) = card_reply(ev, my_user) {
             let from = Sender { id: ev["user"].as_str().unwrap_or(""), dm: ev["channel_type"] == "im" };
+            // A plain reply under a top-level result counts even outside a followed @-mention thread.
+            if !retry && !my_user.is_empty() && ev["parent_user_id"] == my_user
+                && let Err(e) = core.reacted(me, ch, from.id)
+            {
+                eprintln!("slack thread feedback: {e:#}");
+            }
             if core.deny_by_reply(me, ch, from, thread, &said)? {
                 if let Some(k) = ev["ts"].as_str().and_then(ts_key) {
                     core.mark_seen(me, ch, k);

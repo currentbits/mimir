@@ -214,8 +214,16 @@ window in front, used in the last two minutes: not merely loaded, or left open o
 you opened its Activity entry (from Today, the briefing, a link or a notification too), or, in Telegram, Discord,
 WhatsApp and Signal, when you reacted in that chat, tapped a button under it, or wrote to that bot there within a day of
 it. WhatsApp's read receipts count too, if yours are on, except for results sent before Mimir last restarted. In a
-Telegram group, reactions reach Mimir only when its bot is an admin there. Slack and iMessage can't tell Mimir (Slack's reactions would need another
-permission), so results there are never counted as unread, and neither are those that went to the digest, the log or
+Telegram group, reactions reach Mimir only when its bot is an admin there.
+
+**Slack** can count answers too. Add the `reactions:read` bot scope and subscribe to the `reaction_added` bot event in
+your Slack app. Reinstall the app in your workspace and reconnect Mimir. For replies in channel threads without a
+mention, also subscribe to `message.channels` and `message.groups` for private channels. Mimir checks the permission
+when it connects. Only the person who paired the chat counts. Reacting to one of this bot's messages, replying to
+the bot or tapping a button counts for results from that bot in the same chat in the last day. Simply opening Slack
+doesn't count. Mimir can miss reactions while it's offline.
+
+Slack results sent without that permission and iMessage results stay unknown. Neither counts as unread, nor do results that went to the digest, the log or
 a card, quiet checks that found nothing, failures, missed runs and rehearsals. Results from before this update count
 as unknown. When a repeating routine of your own chats has had nothing opened for 30 days, with at least five results sent
 while you were around (you wrote to a bot in one of your own chats, or opened something, within a day after),
@@ -289,7 +297,8 @@ One that ends within the month counts only the runs it has left.
 Claude or `gpt-5-mini` on ChatGPT, while replies to you keep the bot's own model. Routines are usually the bulk of
 what a plan's windows go to, and most don't need the biggest model. **Rehearse** uses it too, so you can
 see whether it's good enough first. With bots on different kinds of account, there's one field for each kind. The same
-model names your chats and writes the "So far" line at the top of one you come back to.
+model names your chats and writes the "So far" line at the top of one you come back to. ChatGPT and Codex have
+separate settings. Leave a field blank to keep each bot's own model for that account kind.
 
 ## When a run doesn't work
 

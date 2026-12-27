@@ -119,11 +119,41 @@ def chat_id(channel):
     return q("SELECT chat_id FROM chats WHERE channel='slack' AND external=?", channel)[0][0]
 
 
+def brief(channel):
+    return q("INSERT INTO routines(chat_id, cron, prompt, next_fire) VALUES (?, '0 8 * * *', 'daily news', ?) RETURNING id",
+             chat_id(channel), int(time.time()) - 1)[0][0]
+
+
+def result(rid):
+    return q("SELECT read_at FROM runs WHERE routine_id=? AND status='ok' AND delivered='sent to slack'", rid)
+
+
 try:
     code1 = until(lambda: (m := re.search(r"/pair (\S+)", open(f"{DIR}/serve.log").read())) and m[1], 15)
     pair("C1", code1)
+    # Without the optional scope, a result stays unknown even when the owner later writes here.
+    unknown = brief("C1")
+    check("no reaction permission: silence stays unknown", until(lambda: result(unknown), 45) == [(None,)], result(unknown))
+    control("scopes", {"scopes": "chat:write, reactions:read,im:history"})
     pair("C2", new_code())
     pair("C3", new_code())
+
+    # Reactions and plain thread replies are signs of attention, without asking the AI for a reply (#301).
+    first, second = brief("C2"), brief("C3")
+    check("with reactions both results wait for an answer", until(lambda: result(first) and result(second), 45)
+          and result(first) == result(second) == [(0,)], (result(first), result(second)))
+    def react(channel, user="U1", author=BOT):
+        push_event({"type": "reaction_added", "user": user, "item_user": author, "reaction": "eyes",
+                    "item": {"type": "message", "channel": channel, "ts": ts()}})
+    before = q("SELECT count(*) FROM runs WHERE trigger='message'")
+    react("C3", user="U2")
+    react("C3", author="U2")
+    react("C2")
+    check("the paired person's reaction counts", until(lambda: result(first) and result(first)[0][0] > 0, 5))
+    check("other people and unrelated messages don't count", result(second) == [(0,)])
+    push_event({**chat_msg("C3", "thanks", ts()), "parent_user_id": BOT})
+    check("a thread reply to the bot counts without a mention", until(lambda: result(second) and result(second)[0][0] > 0, 5))
+    check("feedback alone starts no new reply", q("SELECT count(*) FROM runs WHERE trigger='message'") == before)
 
     # 1. Every envelope is acked, and Slack's retry (a late ack, same ts, new envelope_id) is deduped by mark_seen:
     # answered once, not twice.
@@ -137,6 +167,8 @@ try:
     check("the retry is acked under 3s too", bool(lat1b), lat1b)
     got = until(lambda: [x for x in posted("C1", t) if "OK: hello one" in x], 10)
     check("answered once despite the retry", got and sum("OK: hello one" in x for x in posted("C1", t)) == 1, posted("C1", t))
+
+    check("earlier results without permission stay unknown", result(unknown) == [(None,)])
 
     # 2. @-mentioned in a channel, it answers in a thread and asks approval there; a plain "go ahead" in that
     # thread is chat: it doesn't answer the card (#375).
