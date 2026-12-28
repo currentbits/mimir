@@ -481,7 +481,7 @@ pub(crate) fn delegation_own_key(id: i64) -> String {
     format!("own-delegation:{id}")
 }
 
-fn site_scoped(name: &str) -> bool {
+pub(super) fn site_scoped(name: &str) -> bool {
     matches!(name, "web_fetch" | "browser__browser_navigate" | "computer_open")
 }
 
@@ -1514,17 +1514,7 @@ pub fn answer(db: &Db, id: i64, approve: bool, scope: Option<&str>, at: crate::d
     Ok(Some(ap))
 }
 
-/// Settings → Permissions. Evaluate a sample destination without contacting the site or sending any mail.
-pub fn preview(db: &Db, bot: i64, tool: &str, destination: Option<&str>, outside: bool, sensitive: bool) -> Result<Value> {
-    let b = db.bot(bot)?;
-    let ctx = ToolCtx::new(db.clone(), bot, crate::host::LOCAL_CHAT);
-    if outside {
-        ctx.pre_taint();
-    }
-    if sensitive {
-        ctx.pre_sensitive("a source you marked sensitive");
-    }
-    let destination = destination.map(str::trim).filter(|s| !s.is_empty());
+pub(super) fn preview_args(tool: &str, destination: Option<&str>) -> Result<Value> {
     let email = matches!(tool, "email_send" | "email_draft" | "mail_send");
     let args = match destination {
         Some(to) if email => {
@@ -1544,6 +1534,22 @@ pub fn preview(db: &Db, bot: i64, tool: &str, destination: Option<&str>, outside
         }
         None => json!({}),
     };
+    Ok(args)
+}
+
+/// Settings → Permissions. Evaluate a sample destination without contacting the site or sending any mail.
+pub fn preview(db: &Db, bot: i64, tool: &str, destination: Option<&str>, outside: bool, sensitive: bool) -> Result<Value> {
+    let b = db.bot(bot)?;
+    let ctx = ToolCtx::new(db.clone(), bot, crate::host::LOCAL_CHAT);
+    if outside {
+        ctx.pre_taint();
+    }
+    if sensitive {
+        ctx.pre_sensitive("a source you marked sensitive");
+    }
+    let destination = destination.map(str::trim).filter(|s| !s.is_empty());
+    let email = matches!(tool, "email_send" | "email_draft" | "mail_send");
+    let args = preview_args(tool, destination)?;
     let v = evaluate(&ctx, tool, &args)?;
     let site = v.site.clone();
     let what = describe_tool(tool).to_lowercase();

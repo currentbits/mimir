@@ -4,6 +4,11 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Checking routine access
+- **Check access** in the editor or a saved routine’s **⋯** menu shows what the bot can read, what
+  would need approval and what is blocked. Try an example website or recipient without contacting it.
+- **Rehearse with real inputs** is a separate step that reads real sources and can use AI tokens.
+
 ### Choosing what to share
 - **Attach source** adds one reviewed passage to a project request. Start in Team, on an assigned task or
   with **Use in project** in the Library. A changed source needs another review before sending.

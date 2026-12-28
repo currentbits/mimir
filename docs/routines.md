@@ -188,9 +188,26 @@ in your decisions chat, and **Needs you** shows it with **Resume**. Unlike a pau
 message to any of them starts the routines again (the reply says so), each moving on to its next time. Messages from
 guests, routines and other bots don't count as you being back.
 
+## Check access before saving
+
+In the routine editor, choose **Check access** after setting the schedule. For a saved or paused routine,
+open **⋯ → Check access**. Mimir checks the selected bot, chat, trigger, delivery and current rules without
+opening sources, contacting an AI provider, starting a run or using a temporary grant. A connected app
+sends the check to its Mimir server. The instructions stay out of the request.
+
+Expand **Can read**, **Will ask**, **Blocked** or **Depends on the input** for individual tools and reasons.
+With **Quiet** on, blocked actions show what turning it off would change. For a saved routine you can
+follow a rule to Settings. Rules marked *all bots* affect other bots too.
+
+Try a website or email address to check a destination rule. Use the scenario checkboxes to see how
+outside content or a sensitive source changes the result. These examples apply only to the preview.
+The last successful rehearsal lists past tool calls separately. Future calls depend on what the bot
+finds, the exact arguments and which grants are still active. Mimir checks each step again when it runs.
+
 ## Rehearse before it runs for real
 
-**Rehearse** on a routine (or on a skill, in the Skills tab) runs it once for real, except that every step that would
+In a saved routine’s access preview, choose **Rehearse with real inputs**. For a skill, choose **Rehearse**
+in the Skills tab. A rehearsal runs once for real, except that every step that would
 change or send something (a message, an email, a memory, a new routine, a click on a site) or would ask you first is
 only described. You see what it found, the list of what it would have done, and what it would have said. Nothing lands
 in the chat; Activity keeps the run as a rehearsal, and it doesn't count as the routine's run. Reading (web pages, your

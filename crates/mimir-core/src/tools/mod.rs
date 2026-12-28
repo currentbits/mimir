@@ -10,10 +10,12 @@ use std::time::Duration;
 
 mod builtin;
 mod gate;
+mod routine_access;
 mod specs;
 mod target;
 pub use builtin::*;
 pub use gate::*;
+pub(crate) use routine_access::routine_access;
 pub use specs::*;
 pub use target::*;
 

@@ -533,7 +533,7 @@ function Main() {
   const sectionOf = (v: Tool, id: number, j?: Jump | null) => <>
     {v === 'memory' && <MemoryView key={id} chatId={id} onChange={chats.reload} openLibrary={() => openLibrary(undefined, id)} />}
     {v === 'skills' && <SkillsView key={id} chatId={id} />}
-    {v === 'routines' && <RoutinesView key={`routines-${id}-${j?.tab === 'routines' ? j.n : 0}`} chatId={id} bots={botList} initialRoutine={j?.tab === 'routines' ? j.ref : undefined} />}
+    {v === 'routines' && <RoutinesView openSettings={openSettings} key={`routines-${id}-${j?.tab === 'routines' ? j.n : 0}`} chatId={id} bots={botList} initialRoutine={j?.tab === 'routines' ? j.ref : undefined} />}
     {v === 'activity' && <ActivityView key={`activity-${id}-${j?.tab === 'activity' ? j.n : 0}`} chatId={id} initialRun={j?.tab === 'activity' ? j.ref : undefined} />}
   </>
   const inboxLabel = ['Inbox', decisions && `${decisions} waiting for you`, failures && `${failures} problems`, later && `${later} suggestions`].filter(Boolean).join(', ')

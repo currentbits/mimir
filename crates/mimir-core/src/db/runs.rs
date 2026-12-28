@@ -502,6 +502,18 @@ impl Db {
         Ok((would.into_iter().map(|w| w.0).collect(), looked.into_iter().map(|l| l.0).collect()))
     }
 
+    /// Rehearsal history is evidence of past calls, never a list of permissions.
+    pub(crate) fn last_rehearsal(&self, r: &Routine) -> Result<Option<(i64, Vec<String>)>> {
+        let c = self.c();
+        let Some((id, at)) = c.query_row(
+            "SELECT id, started_at FROM runs WHERE trigger='rehearsal' AND routine_id=?1 AND bot_id=?2 AND chat_id=?3 AND status='ok' ORDER BY id DESC LIMIT 1",
+            params![r.id, r.bot_id, r.chat_id], |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)),
+        ).optional()? else { return Ok(None) };
+        let mut st = c.prepare("SELECT DISTINCT tool FROM tool_calls WHERE run_id=?1 ORDER BY tool")?;
+        let tools = st.query_map([id], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        Ok(Some((at, tools)))
+    }
+
     /// The run in progress for (bot, chat), if any.
     /// A run's (bot, chat), while it's still running.
     pub fn run_where(&self, run: i64) -> Result<Option<(i64, i64)>> {
