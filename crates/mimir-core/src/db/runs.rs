@@ -1011,6 +1011,22 @@ mod tests {
     }
 
     #[test]
+    fn clearing_history_releases_comment_bindings_before_reusing_run_ids() -> Result<()> {
+        let d = db();
+        let old = d.start_local(1, "test", "change this part", crate::LocalStart::Direct)?;
+        let key = format!("comment_run:{old}");
+        d.set_setting(&key, "123")?;
+        d.chat_history_clear(0)?;
+        assert!(d.setting(&key)?.is_some(), "an active run still obeys its restriction");
+        d.run_finish(old, Ok(&Usage::default()))?;
+        d.chat_history_clear(0)?;
+        let new = d.start_local(1, "test", "unrelated request", crate::LocalStart::Direct)?;
+        assert_eq!(old, new);
+        assert!(d.setting(&key)?.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn recovery_shows_only_confirmed_changes_in_the_private_app_chat() -> Result<()> {
         let d = db();
         for chat in [0, 123] {

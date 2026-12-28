@@ -19,6 +19,7 @@ mod tool_cards;
 mod chats;
 mod find;
 mod follow;
+mod followups;
 mod forecast;
 mod goals;
 mod grants;
@@ -29,7 +30,6 @@ mod messages;
 mod opportunities;
 mod outbox;
 mod routines;
-mod followups;
 mod runs;
 mod settings;
 mod skills;
@@ -298,6 +298,15 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 27 {
         followups::migrate_followups(c)?;
+        // Clearing history or deleting a bot can free run ids for the next turn.
+        // A selected-part edit must stay bound only to the run that started it.
+        c.execute_batch(
+            "DELETE FROM settings WHERE key GLOB 'comment_run:*'
+               AND NOT EXISTS(SELECT 1 FROM runs WHERE id=CAST(substr(settings.key,13) AS INTEGER));
+             CREATE TRIGGER IF NOT EXISTS comment_run_gone AFTER DELETE ON runs BEGIN
+               DELETE FROM settings WHERE key='comment_run:' || old.id;
+             END;",
+        )?;
         if !c.prepare("SELECT 1 FROM pragma_table_info('project_replies') WHERE name='task_id'")?.exists([])? {
             c.execute_batch("ALTER TABLE project_replies ADD COLUMN task_id INTEGER")?;
         }
