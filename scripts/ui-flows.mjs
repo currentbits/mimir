@@ -474,7 +474,7 @@ check('and it arrives', await until(async () => (await main()).includes('OK: SLO
 check('the composer is back to a new message after it', await until(async () => (await placeholder())?.startsWith('Message Ada'), 5000))
 
 // A follow-up waits for its own turn, survives switching chats and can be edited before Stop.
-await say('SLOW 10 compare movers')
+await say('SLOW 20 compare movers')
 const follow = byTest('followup')
 await p.locator('.composer textarea').fill('Initial packing list')
 await p.getByRole('button', { name: 'Send after reply' }).click()
@@ -482,8 +482,16 @@ await follow.getByText('Edit', { exact: true }).click()
 await follow.locator('textarea').fill('Edited packing list')
 await follow.getByText('Save follow-up').click()
 await follow.getByText('Edited packing list').waitFor()
+const movingTurn = (await api('followup', { bot_id: 1 })).run_id
+// Reconnect to the live turn from a new page before stopping it.
+await p.reload()
+await bot('Ada').click()
+await follow.getByText('Edited packing list').waitFor()
 await p.locator('.composer .stop').click()
 await follow.getByText('Send now').waitFor()
+check('a reconnect preserves the queue and Stop pauses it', (await follow.innerText()).includes('Paused')
+  && sql(`SELECT error FROM runs WHERE id=${movingTurn} AND bot_id=1 AND trigger='message'`) === 'Stopped by you'
+  && sql("SELECT count(*) FROM messages WHERE content='Edited packing list'") === '0')
 await bot('Search').click()
 check('a queue stays in its own chat', await until(async () => !(await follow.isVisible())))
 await bot('Ada').click()
