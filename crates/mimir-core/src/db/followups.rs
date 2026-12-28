@@ -60,20 +60,22 @@ impl Db {
         }
         let mut c = self.c();
         let tx = c.transaction()?;
-        if let crate::LocalStart::Queued { revision, automatic } = start {
+        if let crate::LocalStart::Queued { revision, automatic_after } = start {
+            // A helper can answer successfully even if an action failed. Check the
+            // whole delegation tree in the same statement that claims the slot.
             let claimed = tx.execute(
-                "DELETE FROM followups WHERE bot_id=?1 AND revision=?2 AND text=?3 AND text!=''
-                 AND NOT EXISTS(SELECT 1 FROM runs WHERE bot_id=?1 AND chat_id=0 AND trigger='message' AND status='running')
-                 AND NOT EXISTS(SELECT 1 FROM approvals WHERE bot_id=?1 AND chat_id=0 AND status='pending')
-                 AND (?4=0 OR (paused=0 AND EXISTS(
-                     SELECT 1 FROM runs r WHERE r.id=followups.run_id AND r.status='ok' AND length(trim(r.reply))>0
-                     AND coalesce(r.delivered,'') NOT LIKE 'not sent%'
-                     AND EXISTS(SELECT 1 FROM messages m WHERE m.run_id=r.id AND m.role='assistant' AND m.chat_id=0 AND m.bot_id=?1)
-                     AND NOT EXISTS(SELECT 1 FROM tool_calls t WHERE t.run_id=r.id AND t.ok=0)
-                     AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.run_id=r.id AND a.status!='approved')
-                     AND NOT EXISTS(SELECT 1 FROM runs newer WHERE newer.bot_id=?1 AND newer.chat_id=0 AND newer.trigger='message' AND newer.id>r.id)
-                 )))",
-                params![bot, revision, text, automatic],
+                &format!("{} DELETE FROM followups WHERE bot_id=?2 AND revision=?3 AND text=?4 AND text!=''
+                 AND NOT EXISTS(SELECT 1 FROM runs WHERE bot_id=?2 AND chat_id=0 AND trigger='message' AND status='running')
+                 AND NOT EXISTS(SELECT 1 FROM approvals WHERE bot_id=?2 AND chat_id=0 AND status='pending')
+                 AND (?1 IS NULL OR (run_id=?1 AND paused=0 AND EXISTS(
+                     SELECT 1 FROM runs r WHERE r.id=?1 AND length(trim(r.reply))>0
+                     AND EXISTS(SELECT 1 FROM messages m WHERE m.run_id=r.id AND m.role='assistant' AND m.chat_id=0 AND m.bot_id=?2)
+                     AND NOT EXISTS(SELECT 1 FROM runs WHERE id IN tree AND (status!='ok' OR delivered LIKE 'not sent%'))
+                     AND NOT EXISTS(SELECT 1 FROM tool_calls WHERE run_id IN tree AND ok=0)
+                     AND NOT EXISTS(SELECT 1 FROM approvals WHERE run_id IN tree AND status!='approved')
+                     AND NOT EXISTS(SELECT 1 FROM runs newer WHERE newer.bot_id=?2 AND newer.chat_id=0 AND newer.trigger='message' AND newer.id>r.id)
+                 )))", runs::RUN_TREE),
+                params![automatic_after, bot, revision, text],
             )?;
             if claimed != 1 {
                 bail!("check the previous reply and any pending approvals before sending");

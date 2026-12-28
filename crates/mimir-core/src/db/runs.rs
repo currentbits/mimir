@@ -283,7 +283,7 @@ pub fn cut_error(why: crate::live::Cut) -> String {
 }
 
 /// A run (?1) and the helper runs under it, in SQL.
-const RUN_TREE: &str = "WITH RECURSIVE tree(id) AS (SELECT ?1 UNION SELECT r.id FROM runs r JOIN tree ON r.parent_run = tree.id)";
+pub(super) const RUN_TREE: &str = "WITH RECURSIVE tree(id) AS (SELECT ?1 UNION SELECT r.id FROM runs r JOIN tree ON r.parent_run = tree.id)";
 
 /// Whether a run's `error` is one of those (`cut_error`), in SQL.
 pub(super) const CUT_BY_MIMIR: &str = "(error LIKE 'Stopped: nothing happened for %' OR error LIKE 'Stopped at the time limit (%')";
@@ -1055,19 +1055,59 @@ mod tests {
         let edit = d.followup(1)?.unwrap();
         d.update_followup(1, &edit.revision, "edited", true)?;
         let held = d.followup(1)?.unwrap();
-        let claim = |revision: &str, automatic| d.start_local(1, "test", "edited", Queued { revision: revision.into(), automatic });
-        assert!(claim(&held.revision, false).is_err(), "still running");
+        let claim = |revision: &str, automatic_after| d.start_local(1, "test", "edited", Queued { revision: revision.into(), automatic_after });
+        assert!(claim(&held.revision, None).is_err(), "still running");
         d.run_reply(r, "result")?;
         d.log(1, 0, "assistant", "result", Some(r))?;
         d.run_finish(r, Ok(&Usage::default()))?;
-        assert!(claim(&held.revision, true).is_err(), "editing");
+        assert!(claim(&held.revision, Some(r)).is_err(), "editing");
         d.update_followup(1, &held.revision, "edited", false)?;
         let ready = d.followup(1)?.unwrap();
-        let next = claim(&ready.revision, true)?;
+        assert!(claim(&ready.revision, Some(r + 1)).is_err(), "another worker");
+        let next = claim(&ready.revision, Some(r))?;
         assert_ne!(next, r);
         d.run_finish(next, Ok(&Usage::default()))?;
-        assert!(claim(&ready.revision, false).is_err(), "already sent");
+        assert!(claim(&ready.revision, None).is_err(), "already sent");
         assert!(d.followup(1)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn followups_check_delegated_actions_even_when_the_helper_answers() -> Result<()> {
+        use crate::LocalStart::{Direct, Queued};
+        for (depth, ok) in [(1, false), (2, false), (2, true)] {
+            let d = db();
+            let root = d.start_local(1, "test", "ask a helper", Direct)?;
+            d.update_followup(1, &d.followup(1)?.unwrap().revision, "next", false)?;
+            let mut runs = vec![root];
+            let mut parent = root;
+            for i in 0..depth {
+                let child = d.run_start(2 + i, 0, "delegated", None, "test")?;
+                d.run_set_parent(child, parent)?;
+                d.tool_call_log(Some(parent), 0, "ask_bot", "Ask a helper", "allow", true, "answered")?;
+                runs.push(child);
+                parent = child;
+            }
+            d.tool_call_log(Some(parent), 0, "email_send", "Send email", "allow", ok, if ok { "sent" } else { "uncertain" })?;
+            // A failed call in a separate conversation must not hold up a successful delegation.
+            let unrelated = d.run_start(2, 8, "message", None, "test")?;
+            d.tool_call_log(Some(unrelated), 8, "email_send", "Send email", "allow", false, "uncertain")?;
+            d.run_finish(unrelated, Ok(&Usage::default()))?;
+            for run in runs.into_iter().rev() {
+                d.run_reply(run, "result")?;
+                d.run_finish(run, Ok(&Usage::default()))?;
+            }
+            d.log(1, 0, "assistant", "result", Some(root))?;
+            let slot = d.followup(1)?.unwrap();
+            let claim = |automatic_after| d.start_local(1, "test", "next", Queued { revision: slot.revision.clone(), automatic_after });
+            if ok {
+                claim(Some(root))?;
+            } else {
+                assert!(claim(Some(root)).is_err(), "failed action at depth {depth}");
+                assert_eq!(d.followup(1)?.unwrap().text, "next");
+                claim(None)?;
+            }
+        }
         Ok(())
     }
 
@@ -1078,21 +1118,21 @@ mod tests {
         let r = d.start_local(1, "test", "first", Direct)?;
         d.update_followup(1, &d.followup(1)?.unwrap().revision, "second", false)?;
         let token = d.followup(1)?.unwrap().revision;
-        let send = |automatic| d.start_local(1, "test", "second", Queued { revision: token.clone(), automatic });
+        let send = |automatic_after| d.start_local(1, "test", "second", Queued { revision: token.clone(), automatic_after });
         d.run_finish(r, Ok(&Usage::default()))?;
-        assert!(send(true).is_err(), "no saved result");
+        assert!(send(Some(r)).is_err(), "no saved result");
         let approval = d.approval_create(1, 0, "email_send", "send?", 300, "rule", None)?;
-        assert!(send(false).is_err(), "pending decision");
+        assert!(send(None).is_err(), "pending decision");
         d.approval_decide(approval, false, None)?;
-        let next = send(false)?;
+        let next = send(None)?;
         d.update_followup(1, &d.followup(1)?.unwrap().revision, "third", false)?;
         d.run_finish(next, Err("Stopped by you"))?;
         let pending = d.followup(1)?.unwrap();
         assert!(!pending.running);
-        let resume = |automatic| d.start_local(1, "test", "third", Queued { revision: pending.revision.clone(), automatic });
-        assert!(resume(true).is_err());
+        let resume = |automatic_after| d.start_local(1, "test", "third", Queued { revision: pending.revision.clone(), automatic_after });
+        assert!(resume(Some(next)).is_err());
         d.set_session(1, 0, None)?;
-        assert!(resume(false).is_err());
+        assert!(resume(None).is_err());
         assert!(d.followup(1)?.is_none());
         d.start_local(1, "test", "fourth", Direct)?;
         d.update_followup(1, &d.followup(1)?.unwrap().revision, "remove me", false)?;

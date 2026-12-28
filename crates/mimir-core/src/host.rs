@@ -2622,7 +2622,7 @@ impl Host {
                 let (text, images, start) = if cmd == "send_followup" {
                     let revision: String = arg(a, "revision")?;
                     let slot = self.db.followup(bot)?.filter(|s| s.revision == revision && !s.text.is_empty()).context("check the queued message again")?;
-                    (slot.text, vec![], Some(crate::LocalStart::Queued { revision, automatic: false }))
+                    (slot.text, vec![], Some(crate::LocalStart::Queued { revision, automatic_after: None }))
                 } else {
                     (arg(a, "text")?, self.media(a)?, (chat == LOCAL_CHAT).then_some(crate::LocalStart::Direct))
                 };
@@ -2645,7 +2645,7 @@ impl Host {
                         let Some(run) = run.filter(|_| chat == LOCAL_CHAT) else { break };
                         let Ok(Some(slot)) = db.followup(bot) else { break };
                         if slot.run_id != run || slot.text.is_empty() || slot.paused { break }
-                        next = (slot.text, vec![], Some(crate::LocalStart::Queued { revision: slot.revision, automatic: true }));
+                        next = (slot.text, vec![], Some(crate::LocalStart::Queued { revision: slot.revision, automatic_after: Some(run) }));
                     }
                 });
                 ok(rx.await??)

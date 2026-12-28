@@ -279,7 +279,8 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
 
 enum LocalStart {
     Direct,
-    Queued { revision: String, automatic: bool },
+    /// Only the worker finishing a reply supplies its run id. Manual sends use None.
+    Queued { revision: String, automatic_after: Option<i64> },
 }
 
 async fn turn_with_start(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>, local: Option<LocalStart>) -> Result<(i64, String)> {
