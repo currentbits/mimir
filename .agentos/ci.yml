@@ -11,6 +11,8 @@ steps:
       npx playwright install chromium
   - name: workspace
     run: |
+      # Building the core library and its test binary together can exhaust the shared runner's memory.
+      export CARGO_BUILD_JOBS=1
       # Serialize access to the build cache. Keep this commit's binaries in its own checkout.
       export CARGO_TARGET_DIR="$HOME/.cache/mimir-ci/target"
       mkdir -p "$CARGO_TARGET_DIR" target/debug
