@@ -51,3 +51,14 @@
   .cm-link { padding-block: 13px; margin-block: -13px; position: relative; z-index: 1; }
   .cm-x { min-width: 44px; min-height: 44px; margin-block: -10px; }
 }
+
+.cm-mobile { display: none; }
+@media (max-width: 760px) {
+  .cm-mobile { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; font-size: 13px; overflow-wrap: anywhere; }
+  .cm-mobile .cm-link { min-height: 44px; margin: 0; }
+  .cm-quote:not(.shown) { display: none; }
+  /* Leave the draft mounted and retain Stop and live microphone controls. */
+  .chat:has(.pinned-card[open] .cm-box) .composer:not(:has(.stop, .composer-btn.on)),
+  .chat:has(.pinned-card[open] .cm-box) .reply-actions { display: none; }
+  .chat:has(.pinned-card[open] .cm-box) .pinned-cards { max-height: 70dvh; overflow-y: auto; }
+}

@@ -98,7 +98,7 @@ const kept = (item: ItemRef): Kept | null => {
 }
 
 /** Wraps a rendered file or card whose source is `text`, so part of it can be asked about. `onChanged` reloads it. */
-export function Commentable({ item, text, onChanged, children }: { item: ItemRef; text: string; onChanged: () => void; children: ReactNode }) {
+export function Commentable({ item, text, title, onChanged, children }: { title?: string; item: ItemRef; text: string; onChanged: () => void; children: ReactNode }) {
   const root = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const field = useRef<HTMLInputElement>(null)
@@ -108,6 +108,7 @@ export function Commentable({ item, text, onChanged, children }: { item: ItemRef
   // The floating button by a selection, and the box.
   const [float, setFloat] = useState<{ pick: Pick; x: number; y: number } | null>(null)
   const [box, setBox] = useState<{ pick: Pick; version: string; choices: { label: string; lines: Lines }[] } | null>(null)
+  const [original, setOriginal] = useState(false)
   const [words, setWords] = useState('')
   // The bots that could change it (null: not known yet).
   const [bots, setBots] = useState<{ id: number; name: string }[] | null>(null)
@@ -172,17 +173,20 @@ export function Commentable({ item, text, onChanged, children }: { item: ItemRef
     setErr(null)
     // Nothing selected: all of it, until you pick a smaller part.
     const choices = pick ? [] : blocksOf(content.current, text)
+    setOriginal(false)
     setBox({ pick: pick ?? pickOf(text, ...choices[0].lines), version: fingerprint(text), choices })
     invoke<{ id: number; name: string }[]>('comment_bots', { item }).then(b => { setBots(b); setBot(v => v ?? b[0]?.id ?? null) }, e => setErr(String(e)))
   }
   useEffect(() => { if (box) field.current?.focus() }, [box !== null]) // eslint-disable-line react-hooks/exhaustive-deps
   const close = () => {
+    const composer = matchMedia('(max-width: 760px)').matches ? root.current?.closest('.chat')?.querySelector<HTMLTextAreaElement>('.composer textarea') : null
     setBox(null)
     setWords('')
     // After the box is gone and "Ask for a change" is back in its place.
     requestAnimationFrame(() => {
       const to = back.current && document.contains(back.current) && !back.current.classList.contains('cm-float') ? back.current : opener.current
-      to?.focus()
+      if (composer?.isConnected && !composer.disabled && composer.offsetWidth) composer.focus()
+      else to?.focus()
     })
   }
   const send = () => {
@@ -204,6 +208,7 @@ export function Commentable({ item, text, onChanged, children }: { item: ItemRef
 
   const who = status ? botOf(status.bot_id).name : ''
   const chatLink = status ? (status.chat_id === 0 ? `#bot-${status.bot_id}` : `#chat-${status.chat_id}`) : ''
+  const part = box?.pick.part.replace(/^\s*(?:[-*+]\s+)?(?:\[[ xX]\]\s+)?/, '').replace(/\s+/g, ' ').trim() ?? ''
   const asking = bots?.find(b => b.id === bot)?.name
 
   return (
@@ -226,7 +231,11 @@ export function Commentable({ item, text, onChanged, children }: { item: ItemRef
             <select className="input" value={box.choices.findIndex(c => c.lines[0] === box.pick.lines[0] && c.lines[1] === box.pick.lines[1])} onChange={e => { const c = box.choices[Number(e.target.value)]; if (c) setBox({ ...box, pick: pickOf(text, c.lines[0], c.lines[1]) }) }}>
               {box.choices.map((c, i) => <option key={i} value={i}>{c.label}</option>)}
             </select></label>}
-          <blockquote className="cm-quote" aria-label="The part to change">{box.pick.part}</blockquote>
+          <div className="cm-mobile">
+            <strong>Editing {part ? `“${part.slice(0, 55)}${part.length > 55 ? '…' : ''}”` : 'selection'}{title && ` in ${title}`}</strong>
+            <button type="button" className="cm-link" aria-expanded={original} onClick={() => setOriginal(v => !v)}>{original ? 'Hide original' : 'Show original'}</button>
+          </div>
+          <blockquote className={'cm-quote' + (original ? ' shown' : '')} aria-label="The part to change">{box.pick.part}</blockquote>
           {!box.pick.part.trim() && <p className="hint">That part is empty; pick another.</p>}
           <input ref={field} className="input" value={words} onChange={e => setWords(e.target.value)} aria-label="What should change?"
             placeholder="What should change?" onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }} />

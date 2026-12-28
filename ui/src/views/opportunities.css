@@ -61,3 +61,8 @@
 @media (prefers-reduced-motion: reduce) {
   .opp .btn { transition: none; }
 }
+
+.opp-why > summary { cursor: pointer; color: var(--text); font-weight: 600; padding-block: 6px; }
+@media (max-width: 760px), (pointer: coarse) {
+  .opp-why > summary { min-height: 44px; padding-block: 13px; }
+}

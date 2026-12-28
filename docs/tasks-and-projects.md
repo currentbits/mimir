@@ -50,11 +50,35 @@ project tasks and notes stay in the app.
    bot for a packing checklist, then ask another what the checklist missed. Each request has a three-minute limit.
    The conversation records the handoffs. Review the answer yourself or turn it into a task.
 
-Each request starts fresh with the member's persona, the project name and objective, your request, and the answer
-you explicitly hand over, if any. Project memory stays private unless you turn on sharing in Setup. Linked chats
-are shortcuts for you. Mimir doesn't include their messages, other project replies or ordinary chat memories.
+Each request starts fresh with the member's persona, the project name and objective, your request, any answer
+you hand over and any passage you attach. Project memory stays private unless you turn on sharing in Setup. Linked chats
+are shortcuts for you. Mimir never collects context from linked chats or other memories automatically.
 Project requests run with Mimir tools off. They can't use a bot's normal tools to send mail or change files.
 
 Archive a project to stop new team requests and hide it from the active list. **Show archived** lets you find it
 again and restore it. Existing tasks and history are retained. The app's data export includes tasks, projects
 and their request history.
+
+
+## Attach a passage to one request
+
+Suppose you kept a moving quote that includes your address. You want Ada to check the price without seeing
+where you live.
+
+1. Choose **Tasks → Projects**, open your project and select **Team**. Pick Ada. Or open a saved task
+   assigned to Ada and choose **Prepare request**.
+2. Write *Does this price include carrying boxes upstairs?* Choose **Attach source**. Search by name or type.
+   Choose a kept reply, pinned card, text file or an active built-in chat memory shared across bots. You can
+   also start in **Library** with **Use in project**, then pick your project.
+3. Highlight *West quoted €660 including stairs*. Check **Selected text** and choose **Attach selection**.
+   **Select all** is available for short sources. The limit is one passage of 8,000 characters from a text
+   source up to 1 MB. The preview uses plain text with standard line breaks.
+4. Open **Project details sent to Ada**. Check **Attached text**, the objective, any shared project memory,
+   your request and any previous answer or checklist you included. The source name, path and surrounding
+   text stay out of the attachment. Use **Remove source** to keep just your question.
+5. Choose **Ask Ada**. If the source changed or became unavailable, remove it and review a fresh copy.
+   A rejected source uses no project reply. The attachment is for this request only. An answer can quote it,
+   so deleting the original cannot withdraw a passage already sent or remove it from an answer.
+
+The picker excludes bot-only, expired, forgotten and superseded memories. An attached passage is treated as
+reference material, even if it includes instructions. Project requests run with tools off.

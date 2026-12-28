@@ -4,6 +4,13 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Choosing what to share
+- **Attach source** adds one reviewed passage to a project request. Start in Team, on an assigned task or
+  with **Use in project** in the Library. A changed source needs another review before sending.
+- On phones, editing a pinned card keeps your message draft out of the way. **Show original** reveals
+  the exact text. Cancel returns you to your draft.
+- Today shows what accepting a suggestion would do. Open **Why?** for the reason and supporting details.
+
 ### Following up
 - **Prepare request** on a saved project task lets you review what the assignee will see, then ask for an answer.
   The answer stays with the task and in Team. You decide when the task is done.

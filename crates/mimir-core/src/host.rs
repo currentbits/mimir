@@ -2310,14 +2310,16 @@ impl Host {
             "project_save" => ok(self.db.project_save(&a["project"])?),
             "project_history" => ok(self.db.project_history(arg(a, "id")?)?),
             "task_request" => ok(self.db.task_request(arg(a, "id")?)?),
+            "project_sources" => ok(self.db.project_sources()?),
+            "project_source" => ok(self.db.project_source(&a["item"])?),
             "project_ask" => {
                 let (id, bot, parent) = (arg(a, "id")?, arg(a, "bot_id")?, arg(a, "parent_id")?);
                 let prompt: String = arg(a, "prompt")?;
                 let revision = arg(a, "updated_at")?;
-                let task = arg(a, "task")?;
+                let attachments = crate::db::ProjectAttachments { task: arg(a, "task")?, source: arg(a, "source")? };
                 // Reloading the task while a member answers must not strand its reservation.
                 let db = self.db.clone();
-                ok(tokio::spawn(boxed(move || async move { db.project_ask(id, bot, &prompt, parent, revision, task).await })).await??)
+                ok(tokio::spawn(boxed(move || async move { db.project_ask(id, bot, &prompt, parent, revision, attachments).await })).await??)
             }
             "today" => ok(self.db.today(arg(a, "since")?, arg(a, "until")?)?),
             "briefing" => ok(self.db.briefing(a)?),
