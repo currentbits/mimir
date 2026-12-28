@@ -542,6 +542,8 @@ await bot('Ada').click()
 await follow.getByText('Send now').click()
 check('resume sends only the edited message, once', await until(async () => (await main()).includes('OK: Edited packing list'))
   && sql("SELECT count(*) FROM messages WHERE role='user' AND content IN ('Edited packing list','Initial packing list')") === '1')
+// The transcript can refresh before the resumed request returns. Enter still steers until the composer is idle.
+check('resuming a follow-up returns the composer to a new message', await until(async () => (await placeholder()) === 'Message Ada'))
 await say('SLOW 4 collect quotes')
 await p.locator('.composer textarea').fill('Plan the move')
 await p.getByRole('button', { name: 'Send after reply' }).click()
