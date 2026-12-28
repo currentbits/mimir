@@ -223,7 +223,7 @@
 .source-picker { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 10px; padding: 12px; background: var(--hover); border-radius: 10px; font-size: 14px; }
 .source-picker .hint, .source-picker .error { margin: 0; }
 .source-picker :is(textarea, input) { min-width: 0; width: 100%; }
-.source-picker textarea { resize: vertical; user-select: text; }
+.source-picker textarea { max-height: 220px; overflow-y: auto; resize: vertical; user-select: text; }
 .source-list { max-height: 250px; overflow-y: auto; border-radius: 8px; background: var(--surface); }
 .source-list button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px; background: none; color: var(--text); font: inherit; text-align: left; border: 0; cursor: pointer; }
 .source-list button + button { border-top: 1px solid var(--line); }

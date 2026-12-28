@@ -44,6 +44,19 @@ function Preview({ item, change }: { item: ProjectSource['item']; change: (s: So
     invoke<Passage>('project_source', { item }).then(v => { if (live) setData(v) }, e => { if (live) setError(String(e)) })
     return () => { live = false }
   }, [item])
+  // Touch selection handles and keyboard shortcuts can change a textarea range
+  // without a React mouse or key event. Read the actual range in both cases.
+  useEffect(() => {
+    const t = field.current
+    if (!t) return
+    const read = () => setSelection(t.value.slice(t.selectionStart, t.selectionEnd))
+    t.addEventListener('select', read)
+    t.addEventListener('selectionchange', read)
+    return () => {
+      t.removeEventListener('select', read)
+      t.removeEventListener('selectionchange', read)
+    }
+  }, [data])
   if (error) return <p role="alert" className="error">{error}</p>
   if (!data) return <span role="status">Opening source…</span>
   const count = Array.from(selection).length
