@@ -438,7 +438,10 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
   const queueBot = to ?? replying ?? botId
   const queue = useLoad(() => queueEnabled ? invoke<Followup | null>('followup', { botId: queueBot }) : Promise.resolve(null), [queueEnabled, queueBot], queueEnabled ? 1200 : 0)
   const slot = queueEnabled && queue.data?.bot_id === queueBot ? queue.data : null
-  const working = !!pending || replying !== null || !!slot?.running
+  // The slot snapshot can still describe a turn whose reply has arrived.
+  // Never let a late poll turn a new @mention into a steer for the old bot.
+  const [resuming, setResuming] = useState(false)
+  const working = !!pending || replying !== null || resuming
   // What you sent while the reply was being written: it changes course to take them in (steering).
   const [steered, setSteered] = useState<string[]>([])
   useEffect(() => { if (!working) setSteered([]) }, [working])
@@ -767,7 +770,11 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
       // Pause before opening the editor. Finishing the current turn while typing
       // must never send the old draft, even if another window is open.
       const saved = await invoke<Followup | null>('update_followup', { botId: slot.bot_id, revision: slot.revision, text: value, pause: action === 'edit' })
-      if (action === 'queue') setText(t => t === value ? '' : t)
+      if (action === 'queue') {
+        setText(t => t === value ? '' : t)
+        // The next turn can start without an idle poll between the two replies.
+        setSentHere(false)
+      }
       setEditing(action === 'edit' && saved ? { revision: saved.revision, text: saved.text } : null)
     } catch (e) { setErr(String(e)) }
     finally { await queue.reload(); setChanging(false) }
@@ -776,9 +783,10 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
     if (!slot || changing) return
     setChanging(true)
     setErr(null)
+    setResuming(true)
     try { await invoke('send_followup', { botId: slot.bot_id, revision: slot.revision }) }
     catch (e) { if (!/^(Error: )?(stopped|cut off:)/i.test(String(e))) setErr(String(e)) }
-    finally { await queue.reload(); setChanging(false); log.reload(); conv.reload(); onTurn() }
+    finally { setResuming(false); await queue.reload(); setChanging(false); log.reload(); conv.reload(); onTurn() }
   }
   const send = async (value = text) => {
     if (working) {
@@ -1173,7 +1181,7 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
                   <button type="button" className="btn btn-sm" disabled={changing || !edit.text.trim()} onClick={() => changeQueue(edit.text, 'save')}>Save follow-up</button>
                   <button type="button" className="btn btn-sm btn-ghost" disabled={changing} onClick={() => changeQueue(slot.text, 'save')}>Cancel</button>
                 </> : <>
-                  {!working && <button type="button" className="btn btn-sm" disabled={changing} onClick={resumeQueue}>Send now</button>}
+                  {!working && !slot.running && <button type="button" className="btn btn-sm" disabled={changing} onClick={resumeQueue}>Send now</button>}
                   {slot.running && slot.paused && <button type="button" className="btn btn-sm" disabled={changing} onClick={() => changeQueue(slot.text, 'save')}>Send after reply</button>}
                   <button type="button" className="btn btn-sm btn-ghost" disabled={changing} onClick={() => changeQueue(slot.text, 'edit')}>Edit</button>
                   <button type="button" className="btn btn-sm btn-ghost" disabled={changing} onClick={() => changeQueue('', 'remove')}>Remove</button>

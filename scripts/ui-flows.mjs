@@ -400,7 +400,19 @@ await chartMsg.getByRole('button', { name: 'Chart', exact: true }).click()
 await say('@Search SLOW about meta tags'); await p.waitForTimeout(700)
 check('your @mention message stays while the reply is written', (await main()).includes('SLOW about meta tags'))
 check("Search's own chat opens with the answer", await until(async () => (await main()).includes('SEARCH-ANSWER: the title tag is fine (asked: SLOW about meta tags)')
-  && (await p.locator('.composer textarea').getAttribute('placeholder'))?.includes('Search')))
+  && (await p.locator('.composer textarea').getAttribute('placeholder'))?.includes('Search')), JSON.stringify({
+  composer: await p.locator('.composer textarea').getAttribute('placeholder'),
+  run: sql("SELECT bot_id, status FROM runs WHERE asked LIKE '%SLOW about meta tags%' ORDER BY id DESC LIMIT 1"),
+}))
+
+// A delayed queue snapshot from a finished turn cannot put the composer back in steering mode.
+await p.route('**/api/followup', route => route.fulfill({ json: {
+  bot_id: route.request().postDataJSON().bot_id, run_id: -1, revision: 'stale', running: true, paused: false, text: 'Previous draft',
+} }))
+await byTest('followup').getByText('Previous draft').waitFor()
+check('a late queue snapshot cannot steer a new message', (await p.locator('.composer textarea').getAttribute('placeholder'))?.startsWith('Message Search'))
+await p.unroute('**/api/followup')
+await byTest('followup').waitFor({ state: 'hidden' })
 
 // A group chat (#341): made from the sidebar with two bots; a named bot answers, several named answer in that order, one
 // brings the other in (a quiet line says so), and deleting it asks first and says what goes.
