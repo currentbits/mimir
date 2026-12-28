@@ -92,7 +92,7 @@ export function PinnedCards({ chatId, botId, botName }: { chatId: number; botId?
             <span className="mono hint" title={fullTime(k.updated_at)}>{k.by_you ? 'you' : botName(k.bot_id)} · {k.routine_id && !k.by_you ? `as of ${ago(k.updated_at)}` : ago(k.updated_at)}</span>
             <span className="pinned-acts"><button className="btn btn-ghost btn-danger btn-sm" title="Remove this card" aria-label="Remove this card" onClick={e => { e.preventDefault(); void remove(k) }}><Icon name="trash" size={13} /></button></span>
           </summary>
-          <Commentable item={{ kind: 'card', chat: chatId, id: k.id }} text={k.body} onChanged={load}><Markdown text={k.body} onTick={tick(k)} /></Commentable>
+          <Commentable title={k.title} item={{ kind: 'card', chat: chatId, id: k.id }} text={k.body} onChanged={load}><Markdown text={k.body} onTick={tick(k)} /></Commentable>
           {k.changes.length > 0 && <div className="card-changes" title={`Compared with the version from ${fullTime(k.prev_at)}`}>
             <span className="hint">Changed since {ago(k.prev_at)}</span>
             <ul>{k.changes.map((c, i) => <li key={i}>{c}</li>)}</ul>

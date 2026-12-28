@@ -168,14 +168,16 @@ function Item({ o, again, busy, review, dismiss }: { o: Opportunity; again: bool
       </button>
       {more && (
         <div className="opp-details" id={details} data-testid="opportunity-details">
-          <h3 className="opp-h">Evidence</h3>
-          <dl className="opp-evidence">
-            {o.evidence.map((e, i) => <div key={i}><dt>{e.label}</dt><dd>{e.detail}</dd></div>)}
-          </dl>
-          <h3 className="opp-h">Why</h3>
-          <p>{o.why}</p>
           <h3 className="opp-h">If you accept</h3>
           <p>{o.outcome}</p>
+          <details className="opp-why">
+            <summary>Why?</summary>
+            <p>{o.why}</p>
+            <h3 className="opp-h">Evidence</h3>
+            <dl className="opp-evidence">
+              {o.evidence.map((e, i) => <div key={i}><dt>{e.label}</dt><dd>{e.detail}</dd></div>)}
+            </dl>
+          </details>
           <div className="opp-actions">
             <button type="button" className="btn btn-primary" onClick={review} data-testid="opportunity-review">
               <span className="opp-btn-text">{o.review.label}</span><Icon name="chevron" size={13} />

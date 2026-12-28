@@ -38,6 +38,7 @@ mod today;
 mod unread;
 pub(crate) use today::MY_CHATS;
 mod tasks;
+mod project_sources;
 mod projects;
 
 pub use approvals::*;
@@ -61,6 +62,7 @@ pub use skills::*;
 pub use suggestions::*;
 pub use tasks::*;
 pub use unread::*;
+pub use project_sources::ProjectSource;
 pub use projects::*;
 
 pub const TYPES: [&str; 3] = ["convention", "knowledge", "task"];

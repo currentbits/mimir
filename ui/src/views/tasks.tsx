@@ -2,6 +2,7 @@
 // where each task came from a press away. Assigning a bot only files the task under it: nothing runs on its own.
 // Handing work to a bot is always an explicit request in a project (ProjectsView).
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import type { ItemRef } from '../items'
 import { invoke } from '../api'
 import { fullTime } from '../format'
 import { LoadingRows, StateLabel } from '../foundation'
@@ -19,6 +20,7 @@ type Props = {
   onSource: (s: TaskSource) => void
   openChat: (chat: number, view: Tab) => void
   initialProject?: number
+  librarySource?: ItemRef
   /** 'finished': Following, at what bots finished lately. */
   initial?: 'today' | 'projects' | 'following' | 'finished' | number
 }
@@ -135,7 +137,7 @@ function groupsFor(view: View, list: Task[], today: string): Group[] {
 type Open = { id: number } | { id: 'new'; project: number | null } | null
 type Toast = { text: string; undo?: () => void; key: number }
 
-export function TasksView({ bots, chats, onSource, openChat, initial, initialProject }: Props) {
+export function TasksView({ bots, chats, onSource, openChat, initial, initialProject, librarySource }: Props) {
   const today = useToday()
   const [view, setView] = useState<View>(initial === 'projects' || initial === 'today' || initial === 'following' ? initial : initial === 'finished' ? 'following' : 'all')
   const [open, setOpen] = useState<Open>(typeof initial === 'number' ? { id: initial } : null)
@@ -307,7 +309,7 @@ export function TasksView({ bots, chats, onSource, openChat, initial, initialPro
         {view === 'following' ? open ? detail : <FollowingView openChat={openChat} at={atFinished ? 'finished' : undefined} />
         : view === 'projects' ? (
           open ? detail : tasks ? (
-            <ProjectsView initialProject={lastProject} bots={bots} chats={chats} projects={projects} tasks={tasks} reload={reload}
+            <ProjectsView librarySource={librarySource} initialProject={lastProject} bots={bots} chats={chats} projects={projects} tasks={tasks} reload={reload}
               openTask={id => { setLastProject(tasks.find(t => t.id === id)?.project_id ?? undefined); openTask(id) }} newTask={id => { setLastProject(id); newTask(id) }} onSource={onSource} />
           ) : load.error ? <Failed error={load.error} retry={reload} /> : <LoadingRows label="Loading projects" />
         ) : (

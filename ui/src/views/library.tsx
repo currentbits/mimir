@@ -44,7 +44,8 @@ function download(o: Opened) {
   done.then(where => tell(`Saved ${name} to ${where}.`), e => tell(`Couldn't save it: ${e}`))
 }
 
-export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, onFocus }: {
+export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, onFocus, onUseInProject }: {
+  onUseInProject: (key: string) => void
   initial?: ItemRef | null
   /** Only what's in this chat (from its Memory page). */
   chat?: number
@@ -150,7 +151,7 @@ export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, o
             <h2 id="lib-head" className="lib-title" tabIndex={-1}>This is no longer in the Library</h2>
             <p className="hint">It may have been deleted{initial.kind === 'sent' ? ', or it was sent more than 60 days ago' : ''}. Nothing else changed.</p>
           </section>
-          : opened && <Viewer key={opened.key} item={opened} from={from(opened)} canOpen={!!shelf.data?.can_open} onClose={close}
+          : opened && <Viewer key={opened.key} item={opened} onUseInProject={() => onUseInProject(opened.key)} from={from(opened)} canOpen={!!shelf.data?.can_open} onClose={close}
             onChanged={() => void shelf.reload()} onGone={() => { void shelf.reload(); close() }}
             openChat={() => opened.chat_id != null ? openChat(opened.chat_id, 'chat') : opened.bot_id != null && talkTo(opened.bot_id)} />)}
       </div>
@@ -159,7 +160,8 @@ export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, o
 }
 
 /** One item: what it holds, what you can do with it, and its earlier versions. */
-function Viewer({ item, from, canOpen, onClose, onChanged, onGone, openChat }: {
+function Viewer({ item, from, canOpen, onClose, onChanged, onGone, openChat, onUseInProject }: {
+  onUseInProject: () => void
   item: ShelfItem; from: string; canOpen: boolean; onClose: () => void; onChanged: () => void; onGone: () => void; openChat: () => void
 }) {
   const load = useLoad(() => invoke<Opened | null>('shelf_item', { item: item.item }), [item.key])
@@ -188,7 +190,7 @@ function Viewer({ item, from, canOpen, onClose, onChanged, onGone, openChat }: {
   // The item's text, rendered in this one place: a file or card (not one that was only sent) can be asked about in part.
   const text = o?.text == null ? null : isMarkdown(item) ? <Markdown text={o.text} onTick={card ? tick : undefined} /> : <pre className="lib-text">{o.text}</pre>
   const rendered = !o ? null
-    : o.text != null ? (item.item.kind === 'sent' ? text : <Commentable item={item.item} text={o.text} onChanged={() => { void load.reload(); onChanged() }}>{text}</Commentable>)
+    : o.text != null ? (item.item.kind === 'sent' ? text : <Commentable title={item.name} item={item.item} text={o.text} onChanged={() => { void load.reload(); onChanged() }}>{text}</Commentable>)
     : IMAGE.test(item.name) ? <img className="lib-image" src={`data:image/${imageType(item.name)};base64,${o.data}`} alt={base(item.name)} />
     : <p className="hint">This file can’t be shown here. <button type="button" className="linkish" onClick={() => download(o)}>Download it</button> to open it.</p>
 
@@ -207,6 +209,7 @@ function Viewer({ item, from, canOpen, onClose, onChanged, onGone, openChat }: {
       {item.outside && <p className="hint warn"><Icon name="alert" size={13} />Written after reading outside content (a web page, an email, a file someone sent). Bots treat it as someone else’s words.</p>}
       <div className="lib-actions">
         <button type="button" className="btn btn-sm" onClick={openChat}><Icon name="chat" size={13} />Open its chat</button>
+        {o?.text?.trim() && <button type="button" className="btn btn-sm" onClick={onUseInProject}><Icon name="attach" size={13} />Use in project</button>}
         {o?.text != null && <button type="button" className="btn btn-sm lib-small" aria-label="Copy" title="Copy" onClick={() => copyText(o.text ?? '').then(() => tell('Copied.'), e => tell(`Couldn't copy: ${e}`))}><Icon name="copy" size={13} /><span>Copy</span></button>}
         {o && <button type="button" className="btn btn-sm lib-small" aria-label="Download" title="Download" onClick={() => download(o)}><Icon name="download" size={13} /><span>Download</span></button>}
         {canOpen && where != null && <button type="button" className="btn btn-sm" onClick={() => invoke('open_workspace', { chatId: where }).catch(e => tell(String(e)))}><Icon name="archive" size={13} />Open folder</button>}

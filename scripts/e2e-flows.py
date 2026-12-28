@@ -147,6 +147,18 @@ check("the handoff stays in project history", history == [first, second] and bef
 check("project requests spend the shared budget", next(p for p in api("projects") if p["id"] == team["id"])["used"] == 2)
 api("project_save", {"project": {**request, "archived": True}})
 
+# A memory is available by explicit choice. Its title and surrounding words are local.
+excerpt_project = api("project_save", {"project": {"name": "Move", "members": [1], "budget": 1}})
+memory_id = api("remember", {"chat_id": 0, "kind": "knowledge", "title": "Private heading", "body": "My address. West €660. Private code."})
+item = {"kind": "memory", "id": memory_id}
+preview = api("project_source", {"item": item})
+passage = {"item": item, "version": preview["version"], "text": "West €660"}
+result = api("project_ask", {"id": excerpt_project["id"], "updated_at": excerpt_project["updated_at"], "bot_id": 1, "source": passage, "prompt": "Quote?"})
+check("only the chosen memory passage reaches the member", "West €660" in result["answer"] and not any(w in result["answer"] for w in ["Private", "address"]), result)
+api("forget", {"chat_id": 0, "id": memory_id})
+check("forgotten memory leaves the picker", not any(s["item"] == item for s in api("project_sources")))
+api("project_save", {"project": {"id": excerpt_project["id"], "updated_at": excerpt_project["updated_at"], "archived": True}})
+
 # Per-bot threads
 mine = api("messages", {"chatId": 0, "botId": search_id})
 ada = api("messages", {"chatId": 0, "botId": 1})

@@ -1,6 +1,6 @@
 // Projects, inside Tasks: a project is yours. It has an objective, a private memory, the chats you point at (only as
 // references) and the bots you add as members. A member hears only what you send it here, explicitly: the objective,
-// your request, the saved answer you hand off (if any) and the project memory (only if you turned sharing on). No chat
+// your request, any excerpt you attach, the saved answer you hand off (if any) and the project memory (only if you turned sharing on). No chat
 // history, no other project, no tools. Every ask spends one reply from the project's budget, and every answer stays in
 // the project's conversation, in order, so it can be handed on or turned into a task.
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
@@ -11,13 +11,16 @@ import { Markdown } from '../markdown'
 import { LOCAL, useLoad } from '../shared'
 import { Avatar, Icon, Switch, ask } from '../ui'
 import type { Bot, Chat } from '../types'
-import { askProject, projectHistory, saveProject, saveTask, type Project, type ProjectReply, type Task, type TaskSource } from '../work'
+import { attachedSource as attached, choosingSource as choosing, type SourceChoice, askProject, projectHistory, saveProject, saveTask, type Project, type ProjectReply, type Task, type TaskSource } from '../work'
+import type { ItemRef } from '../items'
+import { SourcePicker } from './project-source'
 import './projects.css'
 
 type Props = {
   bots: Bot[]
   chats: Chat[]
   initialProject?: number
+  librarySource?: ItemRef
   projects: Project[]
   tasks: Task[]
   reload: () => void
@@ -51,7 +54,7 @@ const TASK_STATE: Record<Task['status'], string> = { open: 'Open', waiting: 'Wai
 
 // ---------------- the page ----------------
 
-export function ProjectsView({ initialProject, bots, chats, projects, tasks, reload, openTask, newTask, onSource }: Props) {
+export function ProjectsView({ librarySource, initialProject, bots, chats, projects, tasks, reload, openTask, newTask, onSource }: Props) {
   const [showArchived, setShowArchived] = useState(false)
   const [selected, setSelected] = useState<number | 'new' | null>(initialProject ?? null)
   const listed = projects.filter(p => showArchived || !p.archived).sort((a, b) => Number(a.archived) - Number(b.archived) || b.updated_at - a.updated_at)
@@ -68,6 +71,7 @@ export function ProjectsView({ initialProject, bots, chats, projects, tasks, rel
             <Icon name="plus" size={14} />New project
           </button>
         </div>
+        {librarySource && <p className="hint">Pick a project to preview your Library item. Nothing is attached yet.</p>}
         {listed.length ? (
           <ul className="proj-list" data-testid="project-list">
             {listed.map(p => {
@@ -107,13 +111,13 @@ export function ProjectsView({ initialProject, bots, chats, projects, tasks, rel
         {selected === 'new' ? (
           <ProjectForm onCancel={() => setSelected(null)} onSaved={p => { reload(); setSelected(p.id) }} />
         ) : current ? (
-          <ProjectDetail key={current.id} project={current} bots={bots} chats={chats} tasks={tasks.filter(t => t.project_id === current.id)}
+          <ProjectDetail librarySource={librarySource} key={current.id} project={current} bots={bots} chats={chats} tasks={tasks.filter(t => t.project_id === current.id)}
             reload={reload} openTask={openTask} newTask={newTask} onSource={onSource} back={() => setSelected(null)} />
         ) : (
           <div className="proj-pick">
             <span className="empty-icon" aria-hidden="true"><Icon name="branch" size={22} /></span>
             <h3>{projects.length ? 'Pick a project' : 'Start a project'}</h3>
-            <p>Members only hear what you send them from here: the objective, your request, and an answer you hand on. Nothing from your chats.</p>
+            <p>Check the project details, any attached passage and your request before asking a member.</p>
             {!projects.length && <button type="button" className="btn btn-primary" onClick={() => setSelected('new')}>New project</button>}
           </div>
         )}
@@ -164,8 +168,8 @@ function ProjectForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (p:
 
 type Tab = 'team' | 'tasks' | 'setup'
 
-function ProjectDetail({ project: p, bots, chats, tasks, reload, openTask, newTask, onSource, back }: {
-  project: Project; bots: Bot[]; chats: Chat[]; tasks: Task[]; reload: () => void
+function ProjectDetail({ librarySource, project: p, bots, chats, tasks, reload, openTask, newTask, onSource, back }: {
+  librarySource?: ItemRef; project: Project; bots: Bot[]; chats: Chat[]; tasks: Task[]; reload: () => void
   openTask: (id: number) => void; newTask: (projectId: number) => void; onSource: (s: TaskSource) => void; back: () => void
 }) {
   const [tab, setTab] = useState<Tab>('team')
@@ -221,7 +225,7 @@ function ProjectDetail({ project: p, bots, chats, tasks, reload, openTask, newTa
       </div>
 
       <div role="tabpanel" id={`${tabsId}-${tab}-panel`} aria-labelledby={`${tabsId}-${tab}`} className="proj-panel">
-        {tab === 'team' && <Team p={p} bots={bots} botName={botName} history={history} reload={reload} openTask={openTask} tasks={tasks} goSetup={() => setTab('setup')} />}
+        {tab === 'team' && <Team librarySource={librarySource} p={p} bots={bots} botName={botName} history={history} reload={reload} openTask={openTask} tasks={tasks} goSetup={() => setTab('setup')} />}
         {tab === 'tasks' && <ProjectTasks p={p} tasks={tasks} botName={botName} openTask={openTask} newTask={newTask} />}
         {tab === 'setup' && <Setup p={p} bots={bots} chats={chats} reload={reload} onSource={onSource} />}
       </div>
@@ -245,8 +249,8 @@ function Budget({ p }: { p: Project }) {
 
 // ---------------- the team: the conversation, the handoff and what gets sent ----------------
 
-function Team({ p, bots, botName, history, reload, openTask, tasks, goSetup }: {
-  p: Project; bots: Bot[]; botName: (id: number) => string
+function Team({ librarySource, p, bots, botName, history, reload, openTask, tasks, goSetup }: {
+  librarySource?: ItemRef; p: Project; bots: Bot[]; botName: (id: number) => string
   history: { data: ProjectReply[] | null; error: string | null; reload: () => Promise<void> }
   reload: () => void; openTask: (id: number) => void; tasks: Task[]; goSetup: () => void
 }) {
@@ -255,6 +259,7 @@ function Team({ p, bots, botName, history, reload, openTask, tasks, goSetup }: {
   const [botId, setBotId] = useState<number>(members[0] ?? 0)
   const [prompt, setPrompt] = useState('')
   const [parent, setParent] = useState<number | null>(null)
+  const [source, setSource] = useState<SourceChoice>(() => librarySource ? { preview: librarySource } : null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [made, setMade] = useState<Record<number, number>>({})
@@ -264,23 +269,23 @@ function Team({ p, bots, botName, history, reload, openTask, tasks, goSetup }: {
   const parentReply = parent != null ? replies.find(r => r.id === parent) ?? null : null
   const ids = { bot: useId(), prompt: useId(), shared: useId() }
 
-  useEffect(() => { if (!members.includes(botId)) setBotId(members[0] ?? 0) }, [members.join(','), botId]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!members.includes(botId)) { setSource(null); setBotId(members[0] ?? 0) } }, [members.join(','), botId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handOff = (r: ProjectReply) => {
     setParent(r.id)
     const next = members.find(id => id !== r.bot_id)
-    if (next != null && botId === r.bot_id) setBotId(next)
+    if (next != null && botId === r.bot_id) { setSource(null); setBotId(next) }
     requestAnimationFrame(() => { promptRef.current?.focus(); promptRef.current?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }) })
   }
 
   const send = (e: FormEvent) => {
     e.preventDefault()
-    if (why || busy) return
+    if (why || busy || choosing(source)) return
     if (!botId) { setError('Choose a member to ask.'); return }
     if (!prompt.trim()) { setError('Write what you’re asking.'); promptRef.current?.focus(); return }
     setBusy(true); setError(null)
-    askProject(p, botId, prompt.trim(), parent)
-      .then(() => { setPrompt(''); setParent(null); history.reload().then(() => endRef.current?.scrollIntoView({ block: 'nearest' })); reload() }, e => setError(err(e)))
+    askProject(p, botId, prompt.trim(), parent, undefined, attached(source))
+      .then(() => { setPrompt(''); setParent(null); setSource(null); history.reload().then(() => endRef.current?.scrollIntoView({ block: 'nearest' })); reload() }, e => setError(err(e)))
       .finally(() => setBusy(false))
   }
 
@@ -349,7 +354,7 @@ function Team({ p, bots, botName, history, reload, openTask, tasks, goSetup }: {
           <>
             <div className="proj-composer-row">
               <label className="field-label" htmlFor={ids.bot}><span>Member</span>
-                <select id={ids.bot} className="select" value={botId} onChange={e => setBotId(Number(e.target.value))} data-testid="project-ask-bot">
+                <select id={ids.bot} className="select" value={botId} disabled={busy} onChange={e => { setSource(null); setBotId(Number(e.target.value)) }} data-testid="project-ask-bot">
                   {members.map(id => <option key={id} value={id}>{botName(id)}</option>)}
                 </select>
               </label>
@@ -363,15 +368,16 @@ function Team({ p, bots, botName, history, reload, openTask, tasks, goSetup }: {
               )}
             </div>
             <label className="field-label" htmlFor={ids.prompt}><span>Request</span>
-              <textarea id={ids.prompt} ref={promptRef} className="textarea" rows={3} value={prompt} onChange={e => setPrompt(e.target.value)}
+              <textarea id={ids.prompt} ref={promptRef} disabled={busy} className="textarea" rows={3} value={prompt} onChange={e => setPrompt(e.target.value)}
                 placeholder={parentReply ? `What should ${botName(botId)} do with ${botName(parentReply.bot_id)}’s answer?` : `What do you want from ${botName(botId)}?`}
                 onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e) }} aria-describedby={ids.shared} data-testid="project-ask-prompt" />
             </label>
-            <Shared id={ids.shared} p={p} bot={botName(botId)} prompt={prompt} parent={parentReply} parentBot={parentReply ? botName(parentReply.bot_id) : ''} />
+            <SourcePicker choice={source} change={s => { setError(null); setSource(s) }} busy={busy} bot={botName(botId)} />
+            <Shared excerpt={attached(source)?.text} id={ids.shared} p={p} bot={botName(botId)} prompt={prompt} parent={parentReply} parentBot={parentReply ? botName(parentReply.bot_id) : ''} />
             {error && <p className="error" role="alert">{error}</p>}
             <div className="proj-actions">
               <span className="hint proj-cost">Uses 1 of {p.budget - p.used} replies left</span>
-              <button type="submit" className="btn btn-primary" disabled={busy || !prompt.trim()} data-testid="project-ask-send">
+              <button type="submit" className="btn btn-primary" disabled={busy || choosing(source) || !prompt.trim()} data-testid="project-ask-send">
                 {busy ? `Asking ${botName(botId)}…` : `Ask ${botName(botId)}`}
               </button>
             </div>
@@ -383,15 +389,16 @@ function Team({ p, bots, botName, history, reload, openTask, tasks, goSetup }: {
 }
 
 /** Exactly what goes to the member, before you send it: each part as it is, and what is not sent. */
-function Shared({ id, p, bot, prompt, parent, parentBot, expanded }: { expanded?: boolean; id: string; p: Project; bot: string; prompt: string; parent: ProjectReply | null; parentBot: string }) {
+function Shared({ id, p, bot, prompt, parent, parentBot, expanded, excerpt }: { excerpt?: string; expanded?: boolean; id: string; p: Project; bot: string; prompt: string; parent: ProjectReply | null; parentBot: string }) {
   const parts: { key: string; label: string; text: string; empty: string }[] = [
     { key: 'name', label: 'Project name', text: p.name, empty: '' },
     { key: 'objective', label: 'Project objective', text: p.objective, empty: 'None set' },
     { key: 'prompt', label: 'Your request', text: prompt.trim(), empty: 'Not written yet' },
   ]
+  if (excerpt) parts.push({ key: 'excerpt', label: 'Attached text', text: excerpt, empty: '' })
   if (parent) parts.push({ key: 'answer', label: `${parentBot}’s saved answer`, text: Array.from(parent.answer).slice(0, 8000).join(''), empty: '' })
   if (p.share_memory) parts.push({ key: 'memory', label: 'Project memory', text: p.memory, empty: 'Empty' })
-  const notSent = ['your chats and their history', 'other answers in this project', 'other projects', 'any tools']
+  const notSent = ['surrounding chat history', 'unselected source text', 'other answers in this project', 'other projects', 'any tools']
   if (!p.share_memory) notSent.unshift('project memory (sharing is off)')
   if (!parent) notSent.push('earlier answers (hand one off to include it)')
   return (
@@ -422,6 +429,7 @@ export function TaskRequest({ task, p, member, stale, reload }: { task: Task; p:
   const request = useLoad(async () => ({ reply: await invoke<AssignmentReply | null>('task_request', { id: task.id }) }), [task.id], 3500)
   const [draft, setDraft] = useState<string | null>(null)
   const [include, setInclude] = useState(false)
+  const [source, setSource] = useState<SourceChoice>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const shared = useId()
@@ -432,7 +440,8 @@ export function TaskRequest({ task, p, member, stale, reload }: { task: Task; p:
     setBusy(true)
     setError('')
     try {
-      await askProject(p, member.id, prompt, null, { id: task.id, updated_at: task.updated_at, previous: r?.id ?? null })
+      await askProject(p, member.id, prompt, null, { id: task.id, updated_at: task.updated_at, previous: r?.id ?? null }, attached(source))
+      setSource(null)
       setDraft(null)
     } catch (e) { setError(err(e)) }
     finally { await request.reload(); reload(); setBusy(false) }
@@ -453,12 +462,13 @@ export function TaskRequest({ task, p, member, stale, reload }: { task: Task; p:
             <textarea rows={3} value={draft} disabled={busy} onChange={e => setDraft(e.target.value)} />
           </label>
           {!!task.steps.length && <label><input type="checkbox" checked={include} disabled={busy} onChange={e => setInclude(e.target.checked)} /> Include checklist</label>}
-          <p className="hint">Task notes and source material stay out. {p.budget - p.used} of {p.budget} requests left in {p.name}.</p>
-          <Shared id={shared} p={p} bot={member.name} prompt={prompt} parent={null} parentBot="" expanded />
+          <p className="hint">Task notes and original messages stay out. {p.budget - p.used} of {p.budget} requests left in {p.name}.</p>
+          <SourcePicker choice={source} change={s => { setError(''); setSource(s) }} busy={busy} bot={member.name} />
+          <Shared excerpt={attached(source)?.text} id={shared} p={p} bot={member.name} prompt={prompt} parent={null} parentBot="" expanded />
           {Array.from(prompt).length > 4000 && <p className="error">Shorten the request to 4,000 characters.</p>}
           <div className="proj-turn-actions">
-            <button type="button" className="btn btn-primary" disabled={busy || !!blocked || !draft.trim() || Array.from(prompt).length > 4000} aria-describedby={shared} onClick={send}>Ask {member.name}</button>
-            <button type="button" className="btn" disabled={busy} onClick={() => { setDraft(null); setInclude(false); setError('') }}>Cancel</button>
+            <button type="button" className="btn btn-primary" disabled={busy || choosing(source) || !!blocked || !draft.trim() || Array.from(prompt).length > 4000} aria-describedby={shared} onClick={send}>Ask {member.name}</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => { setDraft(null); setSource(null); setInclude(false); setError('') }}>Cancel</button>
           </div>
         </>}
       </>}
