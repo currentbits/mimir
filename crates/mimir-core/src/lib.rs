@@ -274,6 +274,16 @@ fn routine_provider(db: &db::Db, provider: &Provider) -> Result<Provider> {
 
 /// Rehearsals use the id returned with their reply to find the steps even when another runs alongside.
 pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>) -> Result<(i64, String)> {
+    turn_with_start(provider, ctx, trigger, None).await
+}
+
+enum LocalStart {
+    Direct,
+    /// Only the worker finishing a reply supplies its run id. Manual sends use None.
+    Queued { revision: String, automatic_after: Option<i64> },
+}
+
+async fn turn_with_start(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_>, local: Option<LocalStart>) -> Result<(i64, String)> {
     let lighter;
     let provider = match &trigger {
         Trigger::Routine(_) => {
@@ -290,10 +300,11 @@ pub(crate) async fn turn_run(provider: &Provider, ctx: &ToolCtx, trigger: Trigge
         Trigger::Delegated { .. } => ("delegated", None),
         Trigger::Reported { .. } => ("reported", None),
     };
-    let run = match &trigger {
+    let run = match (&trigger, local) {
         // What was asked stays with its run until the reply is saved: a restart in between still owns up to it.
         // In a group's round, only its first reply saves the person's message (the others answer the same one).
-        Trigger::Message(t) => ctx.db.run_start_message(ctx.bot_id, ctx.chat_id, ctx.conv, &provider.name(), (!ctx.incognito() && ctx.group.as_ref().is_none_or(|g| g.first)).then_some(*t), ctx.held.as_deref())?,
+        (Trigger::Message(t), Some(start)) => ctx.db.start_local(ctx.bot_id, &provider.name(), t, start)?,
+        (Trigger::Message(t), None) => ctx.db.run_start_message(ctx.bot_id, ctx.chat_id, ctx.conv, &provider.name(), (!ctx.incognito() && ctx.group.as_ref().is_none_or(|g| g.first)).then_some(*t), ctx.held.as_deref())?,
         _ => ctx.db.run_start(ctx.bot_id, ctx.chat_id, kind, routine_id, &provider.name())?,
     };
     // Tied to the task it runs in, so Stop reaches this run and no other (`live::run_begin`). A reply's run finishing

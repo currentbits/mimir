@@ -10,7 +10,7 @@ import { Avatar, Icon, ask, tell } from '../ui'
 import type { Bot, Chat, Tab } from '../types'
 import { listProjects, listTasks, saveTask, type Project, type Task, type TaskSource } from '../work'
 import { FollowingView } from './following'
-import { ProjectsView } from './projects'
+import { ProjectsView, TaskRequest } from './projects'
 import './tasks.css'
 
 type Props = {
@@ -259,7 +259,7 @@ export function TasksView({ bots, chats, onSource, openChat, initial, initialPro
         <p className="hint">It may have been deleted. Nothing else changed.</p>
       </section>
     ) : (
-      <TaskEditor key={open.id === 'new' ? `new-${open.project}` : open.id} headingId={ids.detailHead}
+      <TaskEditor reload={reload} key={open.id === 'new' ? `new-${open.project}` : open.id} headingId={ids.detailHead}
         task={openedTask} presetProject={open.id === 'new' ? open.project : null}
         presetDue={open.id === 'new' ? (view === 'today' ? today : view === 'upcoming' ? addDays(today, 1) : '') : ''}
         tasks={tasks} projects={projects} bots={bots} chats={chats} today={today}
@@ -564,8 +564,8 @@ const draftOf = (t: Task | null, project: number | null, due: string): Draft => 
   steps: t.steps.map(s => ({ ...s })), depends_on: [...t.depends_on], bot_id: t.bot_id, project_id: t.project_id,
 } : { title: '', notes: '', due, priority: 'normal', waiting: false, repeat: 'none', steps: [], depends_on: [], bot_id: null, project_id: project }
 
-function TaskEditor({ task, presetProject, presetDue, tasks, projects, bots, chats, today, headingId, onSource, onClose, onSave, onComplete, onReopen, onDelete }: {
-  task: Task | null; presetProject: number | null; presetDue: string; tasks: Task[]; projects: Project[]; bots: Bot[]; chats: Chat[]; today: string
+function TaskEditor({ reload, task, presetProject, presetDue, tasks, projects, bots, chats, today, headingId, onSource, onClose, onSave, onComplete, onReopen, onDelete }: {
+  reload: () => void; task: Task | null; presetProject: number | null; presetDue: string; tasks: Task[]; projects: Project[]; bots: Bot[]; chats: Chat[]; today: string
   headingId: string; onSource: (s: TaskSource) => void; onClose: () => void
   onSave: (patch: Partial<Task>) => Promise<void>; onComplete: (t: Task) => void; onReopen: (t: Task) => Promise<Task | undefined>; onDelete: (t: Task) => Promise<void>
 }) {
@@ -587,6 +587,12 @@ function TaskEditor({ task, presetProject, presetDue, tasks, projects, bots, cha
   const proj = d.project_id != null ? projects.find(p => p.id === d.project_id) ?? null : null
   // Only a project's members can hold its tasks; the server checks this too.
   const botChoices = proj ? bots.filter(b => proj.members.includes(b.id)) : bots
+  // Keep the original recipient and draft visible if the project changes during review.
+  const [assignment] = useState(() => {
+    const member = proj && botChoices.find(b => b.id === task?.bot_id)
+    return task && proj && member ? { task, project: proj, member } : null
+  })
+  const stale = task?.updated_at !== revision || !botChoices.some(b => b.id === assignment?.member.id)
   const depChoices = tasks.filter(x => x.id !== task?.id && x.project_id === d.project_id && !x.depends_on.includes(task?.id ?? -1))
   const blockers = d.depends_on.map(id => tasks.find(x => x.id === id)).filter((x): x is Task => !!x && x.status !== 'done' && (x.repeat === 'none' || !x.completed.length))
   const projectChoices = projects.filter(p => !p.archived || p.id === d.project_id)
@@ -747,12 +753,12 @@ function TaskEditor({ task, presetProject, presetDue, tasks, projects, bots, cha
             </select>
           </label>
         </div>
-        <p className="task-assign-note" data-testid="task-assign-note">
+        {task && assignment && !dirty ? <TaskRequest task={stale ? assignment.task : task} p={proj ?? assignment.project} member={assignment.member} stale={stale} reload={reload} /> : <p className="task-assign-note" data-testid="task-assign-note">
           <Icon name="shield" size={13} />
           <span>{d.bot_id != null
             ? `This files the task with ${bots.find(b => b.id === d.bot_id)?.name ?? 'the bot'}. It won’t start working on it; ask in ${proj ? proj.name : 'a project'} to hand it over.`
             : proj ? `Only ${proj.name}’s members can be assigned its tasks.` : 'Assigning a bot only organizes the task. Handing work over happens in a project.'}</span>
-        </p>
+        </p>}
         {note && <p className="hint warn" role="status"><Icon name="alert" size={13} />{note}</p>}
 
         <fieldset className="task-fieldset">

@@ -136,6 +136,11 @@ does the same with the bot's own file: an export, then an import on this compute
   ("Searching memory…", "Reading a web page…", "Waiting for your OK…") and, after a few seconds, how long it's been
   working. You can keep typing while it works: what you send then ("actually, only this week") reaches the reply in
   progress, which says *Changing course…* and answers with it in mind, instead of finishing the old answer first.
+  Press Enter or **Change current reply** to do that. For a separate question, choose **Send after reply**.
+  You can queue one text message in your private built-in chat with that bot. Edit or remove it above the composer.
+  It starts a fresh turn after a successful reply, even if you leave the chat. Stop, a failed reply, an unresolved
+  approval or an uncertain result leaves it paused. Review the chat and choose **Send now** when ready.
+  Starting fresh, branching or clearing history discards the queued message.
   **Stop** cuts a reply off; what was written so far stays, marked *Stopped*. A reply that runs long (twice the bot's
   usual time, at least 2 and at most 5 minutes) gets a slim line above the message box: "Still working, 6 min" and what
   it's doing, with **Stop** and **Wait**. A reply has 10 minutes; each **Wait** gives it 10 more from when you press it,

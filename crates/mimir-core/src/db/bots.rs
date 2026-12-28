@@ -252,6 +252,9 @@ impl Db {
     pub fn chat_history_clear(&self, chat: i64) -> Result<usize> {
         let mut c = self.c();
         let tx = c.transaction()?;
+        if chat == crate::host::LOCAL_CHAT {
+            tx.execute("DELETE FROM followups", [])?;
+        }
         let n = tx.execute("DELETE FROM messages WHERE chat_id=?1", [chat])?;
         // This month's spending stays counted, as totals (budget.rs): clearing history doesn't reset a budget.
         budget::keep_spent(&tx, "chat_id = ?1 AND status != 'running'", [chat])?;

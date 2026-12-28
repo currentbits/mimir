@@ -4,7 +4,7 @@
 // history, no other project, no tools. Every ask spends one reply from the project's budget, and every answer stays in
 // the project's conversation, in order, so it can be handed on or turned into a task.
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
-import { inDesktop, remoteServer } from '../api'
+import { inDesktop, invoke, remoteServer } from '../api'
 import { ago, fullTime } from '../format'
 import { LoadingRows, StateLabel, type Tone } from '../foundation'
 import { Markdown } from '../markdown'
@@ -286,7 +286,7 @@ function Team({ p, bots, botName, history, reload, openTask, tasks, goSetup }: {
 
   // An outcome becomes a task in this project, assigned to the member who wrote it, with its answer as notes.
   const toTask = (r: ProjectReply) => {
-    const existing = made[r.id] ?? tasks.find(t => t.source?.kind === 'project' && t.source.key === `${p.id}:${r.id}`)?.id
+    const existing = tasks.find(t => t.id === r.task_id)?.id ?? made[r.id] ?? tasks.find(t => t.source?.kind === 'project' && t.source.key === `${p.id}:${r.id}`)?.id
     if (existing) { openTask(existing); return }
     const title = titleFrom(r.answer) || `Follow up on ${botName(r.bot_id)}’s answer`
     saveTask({ title, notes: Array.from(r.answer).slice(0, 10000).join(''), project_id: p.id,
@@ -305,7 +305,7 @@ function Team({ p, bots, botName, history, reload, openTask, tasks, goSetup }: {
         )}
         {replies.map(r => {
           const from = r.parent_id != null ? replies.find(x => x.id === r.parent_id) : null
-          const taskId = made[r.id] ?? tasks.find(t => t.source?.kind === 'project' && t.source.key === `${p.id}:${r.id}`)?.id
+          const taskId = tasks.find(t => t.id === r.task_id)?.id ?? made[r.id] ?? tasks.find(t => t.source?.kind === 'project' && t.source.key === `${p.id}:${r.id}`)?.id
           return (
             <li key={r.id} id={`project-reply-${r.id}`} className={'proj-turn' + (parent === r.id ? ' handing' : '')} data-testid={`project-reply-${r.id}`}>
               <div className="proj-ask">
@@ -383,7 +383,7 @@ function Team({ p, bots, botName, history, reload, openTask, tasks, goSetup }: {
 }
 
 /** Exactly what goes to the member, before you send it: each part as it is, and what is not sent. */
-function Shared({ id, p, bot, prompt, parent, parentBot }: { id: string; p: Project; bot: string; prompt: string; parent: ProjectReply | null; parentBot: string }) {
+function Shared({ id, p, bot, prompt, parent, parentBot, expanded }: { expanded?: boolean; id: string; p: Project; bot: string; prompt: string; parent: ProjectReply | null; parentBot: string }) {
   const parts: { key: string; label: string; text: string; empty: string }[] = [
     { key: 'name', label: 'Project name', text: p.name, empty: '' },
     { key: 'objective', label: 'Project objective', text: p.objective, empty: 'None set' },
@@ -395,7 +395,7 @@ function Shared({ id, p, bot, prompt, parent, parentBot }: { id: string; p: Proj
   if (!p.share_memory) notSent.unshift('project memory (sharing is off)')
   if (!parent) notSent.push('earlier answers (hand one off to include it)')
   return (
-    <details className="proj-shared" id={id} data-testid="project-shared">
+    <details open={expanded} className="proj-shared" id={id} data-testid="project-shared">
       <summary>
         <Icon name="eye" size={14} />
         <span className="proj-shared-title">Project details sent to {bot}</span>
@@ -412,6 +412,59 @@ function Shared({ id, p, bot, prompt, parent, parentBot }: { id: string; p: Proj
       <p className="proj-shared-not"><Icon name="shield" size={13} /><span><b>Not sent:</b> {notSent.join(', ')}. {bot} answers without tools.</span></p>
     </details>
   )
+}
+
+// A task contributes only what the person previews. The server receives a revision
+// and the previous failed request id alongside the prompt, never the task object.
+type AssignmentReply = Pick<ProjectReply, 'id' | 'prompt' | 'answer'> & { status: 'pending' | 'ok' | 'error' }
+
+export function TaskRequest({ task, p, member, stale, reload }: { task: Task; p: Project; member: Bot; stale: boolean; reload: () => void }) {
+  const request = useLoad(async () => ({ reply: await invoke<AssignmentReply | null>('task_request', { id: task.id }) }), [task.id], 3500)
+  const [draft, setDraft] = useState<string | null>(null)
+  const [include, setInclude] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const shared = useId()
+  const r = stale ? null : request.data?.reply
+  const prompt = (draft ?? '').trim() + (include ? '\n\n' + task.steps.map(x => `- [${x.done ? 'x' : ' '}] ${x.text}`).join('\n') : '')
+  const blocked = stale ? 'The task or its assignment changed. Reopen the task to check who will receive this request.' : blockedWhy(p)
+  const send = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      await askProject(p, member.id, prompt, null, { id: task.id, updated_at: task.updated_at, previous: r?.id ?? null })
+      setDraft(null)
+    } catch (e) { setError(err(e)) }
+    finally { await request.reload(); reload(); setBusy(false) }
+  }
+  return <div className="task-request" data-testid="task-request">
+    {request.error && <p className="error" role="alert">{request.error}</p>}
+    {request.data && <>
+      <strong role="status">{r?.status === 'ok' ? 'Ready for review' : r?.status === 'pending' || busy ? `Waiting for ${member.name}`
+        : r ? `${member.name} couldn’t finish` : stale ? 'Request on hold' : `Assigned to ${member.name} · No request sent`}</strong>
+      {r?.status === 'ok' ? <details>
+        <summary>See {member.name}’s answer</summary>
+        <p className="selectable">{r.prompt}</p>
+        <div className="md selectable"><Markdown text={r.answer} /></div>
+      </details> : r?.status !== 'pending' && task.status !== 'done' && <>
+        {blocked && <p className="hint">{blocked}</p>}
+        {draft === null ? !blocked && <button className="btn btn-sm" type="button" onClick={() => setDraft(r?.prompt ?? task.title)}>Prepare request</button> : <>
+          <label>Request for {member.name}
+            <textarea rows={3} value={draft} disabled={busy} onChange={e => setDraft(e.target.value)} />
+          </label>
+          {!!task.steps.length && <label><input type="checkbox" checked={include} disabled={busy} onChange={e => setInclude(e.target.checked)} /> Include checklist</label>}
+          <p className="hint">Task notes and source material stay out. {p.budget - p.used} of {p.budget} requests left in {p.name}.</p>
+          <Shared id={shared} p={p} bot={member.name} prompt={prompt} parent={null} parentBot="" expanded />
+          {Array.from(prompt).length > 4000 && <p className="error">Shorten the request to 4,000 characters.</p>}
+          <div className="proj-turn-actions">
+            <button type="button" className="btn btn-primary" disabled={busy || !!blocked || !draft.trim() || Array.from(prompt).length > 4000} aria-describedby={shared} onClick={send}>Ask {member.name}</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => { setDraft(null); setInclude(false); setError('') }}>Cancel</button>
+          </div>
+        </>}
+      </>}
+      {error && r?.status !== 'ok' && <p className="error" role="alert">{error}</p>}
+    </>}
+  </div>
 }
 
 // ---------------- tasks ----------------

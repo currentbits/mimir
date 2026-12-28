@@ -42,6 +42,10 @@ project tasks and notes stay in the app.
    calls across members. Provider fees can vary.
 3. In the project's **Tasks** tab, add work and assign it to a member. In **Team**, choose a bot and write a request.
    Expand the sharing details to review the project information going to that bot.
+   You can also open a saved task and choose **Prepare request**. Edit the title as a request, optionally include
+   the checklist and check the remaining budget. Notes, original messages and transcripts stay out. Only **Ask**
+   sends it. The answer appears on the task and in **Team**, where **Open task** takes you back. Review it before
+   marking the task done. If a request fails, you can prepare another one.
 4. To get a second opinion, hand one saved answer to another member and write a follow-up. For example, ask one
    bot for a packing checklist, then ask another what the checklist missed. Each request has a three-minute limit.
    The conversation records the handoffs. Review the answer yourself or turn it into a task.

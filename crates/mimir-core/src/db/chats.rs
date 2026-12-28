@@ -371,6 +371,9 @@ impl Db {
             // A fresh conversation also leaves behind whatever untrusted content the old one read; accounts that are
             // handed the history again (API keys) start from here too.
             None => {
+                if chat == crate::host::LOCAL_CHAT {
+                    c.execute("DELETE FROM followups WHERE bot_id=?1", [bot])?;
+                }
                 // In a group chat every bot's words (and the person's, logged under one of them) are before the start too.
                 let group = crate::host::is_group_chat(chat);
                 let last: i64 = c.query_row("SELECT coalesce(max(id), 0) FROM messages WHERE (bot_id=?1 OR ?3) AND chat_id=?2", params![bot, chat, group], |r| r.get(0))?;

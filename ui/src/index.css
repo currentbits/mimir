@@ -1568,3 +1568,13 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
   .place-nav .segmented button { flex: 1; justify-content: center; padding: 0 2px; font-size: 12px; }
   .place-nav .segmented .icon { display: none; }
 }
+
+.followup, .reply-actions {
+  max-width: 696px; margin: 0 auto 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+}
+.followup { background: var(--surface); padding: 6px 12px; border: 1px solid var(--line); border-radius: 14px; }
+.followup-copy { flex: 1 1 190px; min-width: 0; font-size: 13px; }
+.followup-copy span { display: block; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em; overflow-y: auto; }
+.followup textarea { width: 100%; resize: vertical; }
+.reply-actions { justify-content: flex-end; }
+.followup .btn, .reply-actions .btn { min-height: 44px; }

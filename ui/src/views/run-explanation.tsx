@@ -2,7 +2,7 @@ import type { MouseEvent } from 'react'
 import { tok, usd } from '../format'
 import { when } from '../shared'
 import { Icon } from '../ui'
-import { failure } from './inbox'
+import { failure, delivery, whereItWent } from './recovery'
 import type { Routine, Run } from '../types'
 import './run-explanation.css'
 
@@ -45,29 +45,6 @@ function resetAt(error: string): number | null {
 }
 
 const clock = (t: number) => new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-
-/** `runs.delivered`, split: where the result went, then any note the server keeps after " · " (the fallback account). */
-function delivery(d: string | null | undefined): { how: string | null; note: string | null } {
-  if (!d) return { how: null, note: null }
-  if (d.startsWith('on the fallback account')) return { how: null, note: d }
-  const i = d.indexOf(' · ')
-  return i < 0 ? { how: d, note: null } : { how: d.slice(0, i), note: d.slice(i + 3) }
-}
-
-/** Where a result went, in a sentence, and whether that's done, on its way or a problem. */
-function whereItWent(how: string): { text: string; state: 'done' | 'wait' | 'held' | 'failed' } {
-  const kind = (s: string) => capital(s.trim())
-  let m: RegExpExecArray | null
-  if ((m = /^sent to (\w+)/.exec(how))) return { text: `Sent to ${kind(m[1])}.`, state: 'done' }
-  if ((m = /^waiting to send to (\w+)/.exec(how))) return { text: `Waiting to be sent to ${kind(m[1])}: Mimir sends it as soon as it can.`, state: 'wait' }
-  if ((m = /^not sent to (\w+) yet, trying again/.exec(how))) return { text: `Not sent to ${kind(m[1])} yet. Mimir is trying again.`, state: 'wait' }
-  if ((m = /^not sent to (\w+)/.exec(how))) return { text: `Couldn’t be sent to ${kind(m[1])}, and Mimir has stopped trying.`, state: 'failed' }
-  if (how === 'in the digest') return { text: 'Saved for your next digest, not sent on its own.', state: 'held' }
-  if (how === 'only in the log') return { text: 'Kept only here in Activity: this routine doesn’t send its results.', state: 'held' }
-  if (how === 'on its card') return { text: 'Shown on its card.', state: 'done' }
-  if (how === 'in the app') return { text: 'Shown in this chat in the app.', state: 'done' }
-  return { text: capital(how) + '.', state: 'done' }
-}
 
 /** Why the run happened, from its trigger. */
 function why(run: Run, title: string, routine: Routine | undefined, routinesKnown: boolean, asker: string | null): string {
@@ -172,6 +149,7 @@ export function explainRun(run: Run, o: { title: string; routine?: Routine; rout
     if (how) facts.push({ key: 'notice', label: 'Failure note', text: whereItWent(how).text })
     if (reset) next.push({ text: `The usage limit resets at ${clock(reset)}.` })
     if (f.fix === 'bot') next.push({ text: 'Check the bot’s AI account or model.', href: `#bot-${run.bot_id}`, label: f.fixLabel ?? 'Open the bot' })
+    else if (run.tool_calls) next.push({ text: 'Review the steps below before repeating anything. Some changes may already have happened.' })
     else if (/took too long/i.test(f.title)) next.push({ text: 'Try again, maybe with a smaller ask.' })
     else if (failedTool) next.push({ text: `A step failed (${failedTool.summary}): its result is in the steps below.` })
     else if (!again) next.push({ text: run.trigger === 'message' ? 'Try again in the chat. If it keeps failing, the details below say what the AI reported.' : 'If it keeps failing, the details below say what the AI reported.' })

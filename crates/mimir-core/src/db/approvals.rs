@@ -599,7 +599,10 @@ impl Db {
                     seen.insert(key(&r), out.len());
                     let streak = r.routine_id.filter(|_| key(&r).ends_with(":failed")).and_then(|id| streaks.get(&id).copied()).unwrap_or(0);
                     let pauses = streak > 0 && r.routine_id.is_some_and(|id| self.routine(id).ok().flatten().is_some_and(|x| !x.for_goal));
-                    out.push(Run { streak, pauses, ..r });
+                    let last_change = if r.status == "error" && r.chat_id == crate::host::LOCAL_CHAT && r.tool_calls > 0 && !gone.contains(&r.id) {
+                        crate::receipts::changed(self, r.id)?.last().and_then(|s| plain_ask(s))
+                    } else { None };
+                    out.push(Run { streak, pauses, last_change, ..r });
                 }
             }
         }

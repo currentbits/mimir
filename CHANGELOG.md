@@ -4,6 +4,14 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Following up
+- **Prepare request** on a saved project task lets you review what the assignee will see, then ask for an answer.
+  The answer stays with the task and in Team. You decide when the task is done.
+- **See result** in Today and Inbox opens saved work when delivery fails. Failed runs can show a confirmed change
+  so you can check the steps before repeating anything.
+- **Send after reply** queues one editable text message in a private app chat. Enter still changes the current
+  reply. Stopping the reply pauses the queued message.
+
 ### A calmer app
 - **Today is one list.** What needs you, what's on today and what finished, each thing once. Switch to **This week** for
   the recap. Each section's ⋯ menu says whether you want more or less of it, and **Customize** brings hidden sections back.

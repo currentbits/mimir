@@ -19,6 +19,7 @@ mod tool_cards;
 mod chats;
 mod find;
 mod follow;
+mod followups;
 mod forecast;
 mod goals;
 mod grants;
@@ -77,7 +78,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 26;
+pub(crate) const VERSION: i64 = 27;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -294,6 +295,22 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 26 {
         skills::migrate_skills_v26(c)?;
+    }
+    if v < 27 {
+        followups::migrate_followups(c)?;
+        // Clearing history or deleting a bot can free run ids for the next turn.
+        // A selected-part edit must stay bound only to the run that started it.
+        c.execute_batch(
+            "DELETE FROM settings WHERE key GLOB 'comment_run:*'
+               AND NOT EXISTS(SELECT 1 FROM runs WHERE id=CAST(substr(settings.key,13) AS INTEGER));
+             CREATE TRIGGER IF NOT EXISTS comment_run_gone AFTER DELETE ON runs BEGIN
+               DELETE FROM settings WHERE key='comment_run:' || old.id;
+             END;",
+        )?;
+        if !c.prepare("SELECT 1 FROM pragma_table_info('project_replies') WHERE name='task_id'")?.exists([])? {
+            c.execute_batch("ALTER TABLE project_replies ADD COLUMN task_id INTEGER")?;
+        }
+        c.execute_batch("CREATE INDEX IF NOT EXISTS project_reply_task ON project_replies(task_id, id) WHERE task_id IS NOT NULL")?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {
@@ -763,6 +780,7 @@ impl Db {
     /// Closes out runs a crash left 'running'. Once at startup, before the scheduler's first pass, not on every open.
     pub fn close_interrupted(&self) -> Result<()> {
         self.note_interrupted()?;
+        self.c().execute("UPDATE project_replies SET status='error', error='interrupted' WHERE status='pending'", [])?;
         // Ended about when the last reply's watch noted the time (`live::guard`), never before it started.
         let alive: i64 = self.setting(crate::live::ALIVE_AT)?.and_then(|v| v.parse().ok()).unwrap_or(0);
         self.c().execute("UPDATE runs SET status='error', error='interrupted', ended_at=max(started_at, min(?1, ?2)) WHERE status='running'", [alive, now()])?;
