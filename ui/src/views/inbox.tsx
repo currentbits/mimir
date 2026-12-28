@@ -5,6 +5,7 @@ import { ago, ahead, amountOf, fullTime, IDLE } from '../format'
 import { Markdown, openLink } from '../markdown'
 import { ask, tell, Avatar, Empty, Icon, Row } from '../ui'
 import { runTitle } from './activity'
+import { failure, recovery } from './recovery'
 import { closeGoal } from './cards'
 import { goalTask, ownChat, SaveTask, titleOf } from './capture'
 import { toolLabel } from './settings'
@@ -12,7 +13,7 @@ import { UnreadRoutines } from './routine-advice'
 import { Bots, INCOGNITO } from '../shared'
 import { LoadingRows, StateLabel, type Tone } from '../foundation'
 import './inbox.css'
-import type { Approval, BudgetUse, Chat, Hold, Inbox, Run, Tab } from '../types'
+import type { Approval, BudgetUse, Chat, Hold, Inbox, Tab } from '../types'
 
 /** What an approval would do, in a few words, and whether it can become an "always allow". Only what the card above it
  *  doesn't already say: who asks, what and where are there; Always and its reach are said under Allow for…. */
@@ -519,22 +520,6 @@ export function inboxCounts(i: Inbox | null, troubled: number): Record<TierId, n
 /** A routine's failures in a row: at FAILS_FIX Needs you suggests a fix, at FAILS_PAUSE Mimir pauses it (db::FAILS_FIX, db::FAILS_PAUSE). */
 const FAILS_FIX = 3, FAILS_PAUSE = 10
 
-/** A failed run in plain words, with the fix that most likely helps. */
-export function failure(error: string | null, status?: Run['status'], delivered?: string | null): { title: string; fix: 'bot' | 'chat' | 'routines' | null; fixLabel?: string } {
-  if (status !== 'error' && delivered?.startsWith('not sent')) return { title: `A routine ran, but its result couldn't be sent ${delivered.replace(/^not sent to (\w+).*/, (_, k: string) => `to ${k[0].toUpperCase()}${k.slice(1)}`)}`, fix: 'chat', fixLabel: 'Read it in the chat' }
-  if (status === 'missed') return { title: error ?? 'A routine didn’t run on time', fix: 'routines', fixLabel: 'See routines' }
-  const e = (error ?? '').toLowerCase()
-  if (/usage limit|rate limit|quota|429/.test(e)) return { title: 'Hit the AI plan\'s usage limit', fix: 'bot', fixLabel: 'Use another account or model' }
-  if (/rejected|unauthor|401|logged in|log in|sign in|signed in|api key/.test(e)) return { title: 'The AI account isn\'t signed in or its key was rejected', fix: 'bot', fixLabel: 'Check the AI account' }
-  if (/failed to start|not installed|no such file|not found/.test(e)) return { title: 'Couldn\'t start the AI', fix: 'bot', fixLabel: 'Check the AI account' }
-  if (/error sending request|connect|connection refused|dns|unreachable/.test(e)) return { title: 'Couldn\'t reach the AI. Is it running?', fix: 'bot', fixLabel: 'Check the AI account' }
-  if (/pick a model/.test(e)) return { title: 'No model chosen', fix: 'bot', fixLabel: 'Choose a model' }
-  // A reply Mimir stopped at its time limit, or when nothing happened: said as the run log says it.
-  if (/^stopped(: nothing happened| at the time limit)/.test(e)) return { title: error!.trim(), fix: 'chat', fixLabel: 'Open the chat' }
-  if (/timed out|timeout/.test(e)) return { title: 'Took too long and was stopped', fix: 'chat', fixLabel: 'Open the chat' }
-  return { title: 'Something went wrong', fix: 'chat', fixLabel: 'Open the chat' }
-}
-
 type TierId = 'decide' | 'problems' | 'later'
 
 /** A count with what it counts said to a screen reader, not only the number. */
@@ -683,7 +668,7 @@ function staleWords(item: string, expired: boolean): string {
  *  suggestions that can wait. `focus` scrolls to and focuses one item: approval-<id> or run-<id> (a failed run). A new
  *  value opens it again. What bots are working on is in Tasks → Following. */
 export function InboxView({ data, troubled, reload, chats, chatName, openBot, openChat, openSettings, focus, loadError }: {
-  data: Inbox | null; troubled: { id: number; text: string }[]; reload: () => unknown; chats: Chat[]; chatName: (c: Chat) => string; openBot: (id: number) => void; openChat: (chat: number, view: Tab) => void; openSettings: (find?: string) => void
+  data: Inbox | null; troubled: { id: number; text: string }[]; reload: () => unknown; chats: Chat[]; chatName: (c: Chat) => string; openBot: (id: number) => void; openChat: (chat: number, view: Tab, ref?: number) => void; openSettings: (find?: string) => void
   focus?: string; loadError: string | null
 }) {
   const botOf = useContext(Bots)
@@ -786,13 +771,13 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
     <div className="inbox">
       {head}
       {notice}
-      <nav className="inbox-summary" aria-label="What needs you, by urgency">
+      {SUMMARY.filter(s => counts[s.id] > 0).length > 1 && <nav className="inbox-summary" aria-label="What needs you, by urgency">
         {SUMMARY.filter(s => counts[s.id] > 0).map(s => (
           <button key={s.id} type="button" className={'inbox-sum inbox-sum-' + s.id} onClick={() => jump(s.id)} aria-label={`${s.words(counts[s.id])}: go to them`}>
             <StateLabel tone={s.tone}>{s.words(counts[s.id])}</StateLabel>
           </button>
         ))}
-      </nav>
+      </nav>}
       {data.damage && <div className="group inbox-urgent" id="inbox-damage" role="alert">
         <div className="inbox-row">
           <span className="row-icon"><Icon name="alert" size={15} /></span>
@@ -867,8 +852,8 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
         </>}
       </Tier>}
 
-      {counts.problems - (data.damage ? 1 : 0) > 0 && <Tier id="problems" tone="blocked" title="Stopped working" state={plural(counts.problems - (data.damage ? 1 : 0), 'problem', 'problems')}
-        lead="Nothing here is done until it’s fixed, run again or dismissed.">
+      {counts.problems - (data.damage ? 1 : 0) > 0 && <Tier id="problems" tone="blocked" title="Needs attention" state={plural(counts.problems - (data.damage ? 1 : 0), 'problem', 'problems')}
+        lead="Check what finished before repeating a request.">
         {troubled.length > 0 && <>
           <Sub title="Can’t connect" count={troubled.length} of={['bot', 'bots']} />
           <div className="group">{troubled.map(t => {
@@ -883,9 +868,8 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
           })}</div>
         </>}
         {data.failed.length > 0 && <>
-          <Sub title="Didn’t work" count={data.failed.length} of={['run', 'runs']} />
           <div className="group">{data.failed.map(r => {
-            const f = failure(r.error, r.status, r.delivered)
+            const f = recovery(r, runTitle(r))
             const b = botOf(r.bot_id)
             const retry = r.status === 'error' ? r.error?.match(/(Trying again at [^.]+\.|This bot's routines wait until [^;]+)/)?.[1] : undefined
             return (
@@ -893,14 +877,14 @@ export function InboxView({ data, troubled, reload, chats, chatName, openBot, op
                 <Avatar id={b.id} name={b.name} size={28} mood="sad" />
                 <div className="inbox-main">
                   <div className="inbox-title">{f.title}</div>
-                  <div className="inbox-desc">{b.name} · {runTitle(r)} · {where(r.chat_id)} · {ago(r.started_at)}{(r.repeats ?? 1) > 1 ? ` · ${r.repeats} times` : ''}</div>
+                  <div className="inbox-desc">{f.detail} · {b.name} · {where(r.chat_id)} · {ago(r.started_at)}{(r.repeats ?? 1) > 1 ? ` · ${r.repeats} times` : ''}</div>
                   {retry && <div className="inbox-desc">{retry}</div>}
                   {(r.streak ?? 0) >= FAILS_FIX && <div className="inbox-desc">Failed {r.streak} times in a row.{f.fixLabel ? ` Suggested fix: ${f.fixLabel.toLowerCase()}.` : ''}{r.pauses ? ` After ${FAILS_PAUSE} in a row it pauses until you resume it.` : ''}</div>}
                   {r.delivered?.startsWith('not sent') && <details className="inbox-raw"><summary>Details</summary><code className="selectable">{r.delivered}</code></details>}
                   {r.error && r.status !== 'missed' && <details className="inbox-raw"><summary>Details</summary><code className="selectable">{r.error}</code></details>}
                 </div>
                 <div className="row-ctl">
-                  {f.fix && <button className="btn btn-sm" onClick={() => f.fix === 'bot' ? openBot(r.bot_id) : openChat(r.chat_id, f.fix === 'routines' ? 'routines' : 'chat')}>{f.fixLabel}</button>}
+                  <button className="btn btn-sm" onClick={() => f.fix === 'bot' ? openBot(r.bot_id) : f.fix === 'routines' ? openChat(r.chat_id, 'routines', r.routine_id ?? undefined) : openChat(r.chat_id, 'activity', r.id)}>{f.fixLabel}</button>
                   <button className="btn btn-sm btn-ghost" aria-label={`Dismiss: ${f.title}`} onClick={() => dismiss('run', r.id)}>Dismiss</button>
                 </div>
               </div>

@@ -13,7 +13,8 @@ import { useReadMarks } from './routine-advice'
 import { ComputerStrip, type ComputerNow } from './computer'
 import { ask, tell, Avatar, Empty, Icon, talkLabel, useHoldToTalk, type TalkState, type WebTalk } from '../ui'
 import { MAX_SECS } from '../dictate'
-import { failure, InlineApprovals } from './inbox'
+import { InlineApprovals } from './inbox'
+import { failure } from './recovery'
 import { Editor } from './memory'
 import { useLoad, Bots, skillSlug, when, INCOGNITO, LOCAL, CHANNEL } from '../shared'
 import type { Approval, Kind, Run, Skill, Routine, Chat, Bot, Busy, Member } from '../types'
@@ -22,6 +23,7 @@ import { openTask, ownChat, SaveTask, saveDraft, titleOf, type TaskDraft } from 
 import { TaskChats, type Task } from '../work'
 import type { ItemRef } from '../items'
 
+type Followup = { bot_id: number; revision: string; run_id: number; running: boolean; paused: boolean; text: string }
 type Action = { tool: string; summary: string; decision: string; ok: boolean; result?: string }
 
 /** The note under a reply that promised a reminder and set none (receipts.rs NO_REMINDER): it gets a Set it button. */
@@ -432,7 +434,11 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
   const [sentHere, setSentHere] = useState(false)
   const replying = (chat.chat_id === LOCAL || group) && !incognito && !sentHere ? running.find(w => w.chat_id === chat.chat_id && w.trigger === 'message' && (!only || w.bot_id === botId))?.bot_id ?? null : null
   useEffect(() => { if (!pending && !running.some(w => w.chat_id === chat.chat_id && w.trigger === 'message')) setSentHere(false) }, [running, pending, chat.chat_id])
-  const working = !!pending || replying !== null
+  const queueEnabled = cid === LOCAL && !group && !chat.guest
+  const queueBot = to ?? replying ?? botId
+  const queue = useLoad(() => queueEnabled ? invoke<Followup | null>('followup', { botId: queueBot }) : Promise.resolve(null), [queueEnabled, queueBot], queueEnabled ? 1200 : 0)
+  const slot = queueEnabled && queue.data?.bot_id === queueBot ? queue.data : null
+  const working = !!pending || replying !== null || !!slot?.running
   // What you sent while the reply was being written: it changes course to take them in (steering).
   const [steered, setSteered] = useState<string[]>([])
   useEffect(() => { if (!working) setSteered([]) }, [working])
@@ -527,7 +533,13 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
   useEffect(() => { if (back === undefined && conv.data) setBack(!incognito && conv.data.so_far ? { title: conv.data.title ?? '', line: conv.data.so_far } : null) }, [conv.data, back, incognito])
   const [fresh, setFresh] = useState<string | null>(null)
   const freshNote = (note: string, ms: number) => { conv.reload(); setBack(null); setFresh(note); setTimeout(() => setFresh(f => (f === note ? null : f)), ms) }
-  const startFresh = () => invoke('new_conversation', { botId, chatId: chat.chat_id }).then(() => freshNote('Fresh conversation. Your memories are kept.', 2600), e => setErr(String(e)))
+  const startFresh = async () => {
+    if (slot?.text && !await ask('Start fresh and remove the queued message?', 'Start fresh', true)) return
+    invoke('new_conversation', { botId, chatId: chat.chat_id }).then(() => {
+      void queue.reload()
+      freshNote('Fresh conversation. Your memories are kept.', 2600)
+    }, e => setErr(String(e)))
+  }
   // A new conversation that opens with the chat up to this message, to try another direction from there.
   const branchFrom = (m: Message) => invoke('branch', { botId: m.bot_id, chatId: chat.chat_id, messageId: m.id }).then(() => {
     if (!only) setBotId(m.bot_id)
@@ -744,6 +756,30 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
       .find(b => low.startsWith(b.name.toLowerCase()) && /^([\s,:]|$)/.test(low.slice(b.name.length)))
     return b ? [b, t.slice(1 + b.name.length).replace(/^[\s,:]+/, '')] : null
   }
+  const [editing, setEditing] = useState<{ revision: string; text: string } | null>(null)
+  const [changing, setChanging] = useState(false)
+  const edit = editing?.revision === slot?.revision ? editing : null
+  const changeQueue = async (value: string, action: 'queue' | 'edit' | 'save' | 'remove') => {
+    if (!slot || changing) return
+    setChanging(true)
+    setErr(null)
+    try {
+      // Pause before opening the editor. Finishing the current turn while typing
+      // must never send the old draft, even if another window is open.
+      const saved = await invoke<Followup | null>('update_followup', { botId: slot.bot_id, revision: slot.revision, text: value, pause: action === 'edit' })
+      if (action === 'queue') setText(t => t === value ? '' : t)
+      setEditing(action === 'edit' && saved ? { revision: saved.revision, text: saved.text } : null)
+    } catch (e) { setErr(String(e)) }
+    finally { await queue.reload(); setChanging(false) }
+  }
+  const resumeQueue = async () => {
+    if (!slot || changing) return
+    setChanging(true)
+    setErr(null)
+    try { await invoke('send_followup', { botId: slot.bot_id, revision: slot.revision }) }
+    catch (e) { if (!/^(Error: )?(stopped|cut off:)/i.test(String(e))) setErr(String(e)) }
+    finally { await queue.reload(); setChanging(false); log.reload(); conv.reload(); onTurn() }
+  }
   const send = async (value = text) => {
     if (working) {
       const t = value.trim()
@@ -794,7 +830,7 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
       // surprised face (that's for your own Stop).
       .then(() => flash('happy'), e => { if (/^(Error: )?cut off:/.test(String(e))) return; if (stopped(e)) flash('surprised', 900); else { setErr(String(e)); setFailed(t) } })
       // Swap the pending bubbles for the saved messages in one frame: no flash in between.
-      .finally(() => { ownSend.current = true; log.reload().finally(() => { setPending(null); setTo(null); setPick(null) }); conv.reload(); onTurn(); if (only && to !== botId) onBot?.(to) })
+      .finally(() => { ownSend.current = true; void queue.reload(); log.reload().finally(() => { setPending(null); setTo(null); setPick(null) }); conv.reload(); onTurn(); if (only && to !== botId) onBot?.(to) })
   }
   // "@Na…" completes to a bot's name: at the start of the message, or anywhere in a group's.
   const frag = incognito || bots.length < 2 ? null : group ? mentionAt(text) : /^@[^\s]*$/.test(text) ? text.slice(1) : null
@@ -1127,6 +1163,26 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
                   </button>
                 ))}</div>
               )}
+              {slot?.text && <div className="followup" data-testid="followup">
+                <div className="followup-copy" role="status">
+                  <strong>{slot.running && !slot.paused ? 'After this reply' : 'Paused'} · {botOf(slot.bot_id).name}</strong>
+                  {!edit && <span>{slot.text}</span>}
+                </div>
+                {edit ? <>
+                  <textarea aria-label="Edit follow-up" value={edit.text} autoFocus onChange={e => setEditing({ ...edit, text: e.target.value })} />
+                  <button type="button" className="btn btn-sm" disabled={changing || !edit.text.trim()} onClick={() => changeQueue(edit.text, 'save')}>Save follow-up</button>
+                  <button type="button" className="btn btn-sm btn-ghost" disabled={changing} onClick={() => changeQueue(slot.text, 'save')}>Cancel</button>
+                </> : <>
+                  {!working && <button type="button" className="btn btn-sm" disabled={changing} onClick={resumeQueue}>Send now</button>}
+                  {slot.running && slot.paused && <button type="button" className="btn btn-sm" disabled={changing} onClick={() => changeQueue(slot.text, 'save')}>Send after reply</button>}
+                  <button type="button" className="btn btn-sm btn-ghost" disabled={changing} onClick={() => changeQueue(slot.text, 'edit')}>Edit</button>
+                  <button type="button" className="btn btn-sm btn-ghost" disabled={changing} onClick={() => changeQueue('', 'remove')}>Remove</button>
+                </>}
+              </div>}
+              {working && steerable && text.trim() && <div className="reply-actions">
+                <button type="button" className="btn btn-sm" disabled={changing} onClick={() => send()}>Change current reply</button>
+                {queueEnabled && !slot?.text && <button type="button" className="btn btn-sm" disabled={changing || !slot?.running} onClick={() => changeQueue(text, 'queue')}>Send after reply</button>}
+              </div>}
               <form className={'composer' + (dragging ? ' dropping' : '') + (incognito ? ' incog' : '')} onSubmit={e => { e.preventDefault(); send() }} style={{ '--pig': pigment(me.id) } as React.CSSProperties}
                 // Photos are saved to disk, so incognito doesn't take them.
                 onDragOver={e => { if (!incognito && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true) } }}
@@ -1172,7 +1228,6 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
                   <button type="button" className={'incog-toggle' + (incognito ? ' on' : '')} aria-pressed={incognito} onClick={() => setIncognito(!incognito)}
                     title={incognito ? 'Back to the normal chat' : 'Incognito chat: no memory, nothing saved'}><Icon name="incognito" size={18} /></button>
                 )}
-                {working && steerable && text.trim() && <button className="send" aria-label="Send now: the reply changes course" title="Send now: the reply changes course"><Icon name="send" size={15} /></button>}
                 {working
                   ? <button type="button" className="send stop" aria-label="Stop" title="Stop" onClick={() => invoke('stop', { botId: replier, chatId: cid }).catch(e => setErr(`Couldn't stop it: ${e}`))}><span className="stop-square" /></button>
                   : <button className="send" aria-label="Send" disabled={!text.trim() && !photos.length}><Icon name="send" size={15} /></button>}

@@ -12,7 +12,8 @@ import { INCOGNITO, useLoad } from '../shared'
 import { Avatar, Icon, Segmented } from '../ui'
 import type { Bot, Chat, Inbox, Routine, Run, Tab } from '../types'
 import { RUN_TITLE, runTitle } from './activity'
-import { budgetHoldTitle, emailOf, failure } from './inbox'
+import { budgetHoldTitle, emailOf } from './inbox'
+import { recovery } from './recovery'
 import { RunRow, useRunning } from './running'
 import { byPref, Customize, prefRank, PrefChoices, PrefNotice, useBriefings, type BriefingCategory, type BriefingGo, type BriefingSection, type Briefings } from './briefing'
 import { OpportunityRows, OpportunitySettings, useOpportunities } from './opportunities'
@@ -142,12 +143,12 @@ function needsOf(p: Props, botName: (id: number) => string, where: (id: number) 
     })
   }
   for (const r of inbox.failed) {
-    const f = failure(r.error, r.status, r.delivered)
+    const f = recovery(r, runTitle(r))
     add({
       key: `run-${r.id}`, things: [`run-${r.id}`], also: r.routine_id ? [`next-${r.routine_id}`] : [], routine: r.routine_id,
       rank: 4, tone: r.status === 'missed' ? 'waiting' : 'blocked', lead: face(r.bot_id, true), title: f.title,
-      desc: `${botName(r.bot_id)} · ${runTitle(r)} · ${where(r.chat_id)} · ${ago(r.started_at)}${(r.repeats ?? 1) > 1 ? ` · ${r.repeats} times` : ''}`,
-      action: 'See what happened', go: () => openInbox(`run-${r.id}`),
+      desc: `${f.detail} · ${botName(r.bot_id)} · ${where(r.chat_id)} · ${ago(r.started_at)}${(r.repeats ?? 1) > 1 ? ` · ${r.repeats} times` : ''}`,
+      action: f.fixLabel, go: () => f.fix === 'bot' ? openBot(r.bot_id) : f.fix === 'routines' ? openChat(r.chat_id, 'routines', r.routine_id ?? undefined) : openChat(r.chat_id, 'activity', r.id),
     })
   }
   for (const m of inbox.mail ?? []) add({ key: `mail-${m.id}`, rank: 5, tone: 'waiting', lead: face(m.bot_id), title: `${m.from}: “${m.subject}”`, desc: `${botName(m.bot_id)} handed this reply to you · ${ago(m.at)}`, action: 'Open the chat', go: () => openChat(m.chat_id, 'chat') })
@@ -371,10 +372,9 @@ export function TodayView(props: Props) {
       </header>
 
       {view === 'week' ? <WeekView b={b} go={go} botName={botName} asks={inbox?.approvals ?? []} /> : <>
-        <Section title="Needs you" testid="today-attention" cls="attention"
+        {needs?.length !== 0 && <Section title="Needs you" testid="today-attention" cls="attention"
           menu={<MenuLink onClick={() => openInbox('needs')}>Open Inbox</MenuLink>}>
           {needs == null ? props.inboxError ? <Failed error={props.inboxError} retry={props.retryInbox} /> : <LoadingRows label="Loading what needs you" />
-            : !needs.length ? <p className="today-quiet-line" data-testid="today-attention-empty"><Icon name="check" size={15} />All caught up.</p>
             : <Reveal rows={needs.map(n => ({
                 key: n.key, things: n.things, node: (
                   <button type="button" className={'today-item tone-' + n.tone} onClick={n.go} data-testid="today-attention-item" data-key={n.key}>
@@ -387,7 +387,7 @@ export function TodayView(props: Props) {
                   </button>
                 ),
               }))} show={SHOW_NEEDS} noun="thing" testid="today-attention-more" />}
-        </Section>
+        </Section>}
 
         {dayEmpty ? <p className="today-quiet-line" data-testid="today-plan-empty">Nothing else is planned for today.</p>
           : <Section title="Today" testid="today-plan" cls="plan" headRef={planHead} id={ids.plan}

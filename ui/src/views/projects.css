@@ -209,3 +209,11 @@
 @media (prefers-reduced-motion: no-preference) {
   .proj-turn, .proj-item, .proj-task { animation: rise 420ms var(--spring) both; }
 }
+
+.task-request { display: grid; gap: 10px; padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; min-width: 0; overflow-wrap: anywhere; }
+.task-request > * { min-width: 0; }
+.task-request > button { justify-self: start; }
+.task-request summary { cursor: pointer; }
+.task-request textarea { display: block; width: 100%; margin-top: 6px; resize: vertical; }
+.task-request .proj-turn-actions { margin: 0; }
+.task-request .btn, .task-request summary { min-height: 44px; }

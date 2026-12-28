@@ -475,6 +475,10 @@ fix button: "Couldn't reach the AI. Is it running?" → *Check the AI account*),
 token, an AI account that's signed out; the bot's chat says so too, with a way to its settings), approvals nobody
 answered in time, memory suggestions, and [goals](#goals) that are over their budget or blocked on you.
 
+When a channel fails to deliver a saved answer, **See result** in Today or Inbox opens the original run in
+Activity. The row tells you whether Mimir is still trying to deliver it. If a private app run failed after
+making a change, **Review completed steps** shows the log so you can check what happened before trying again.
+
 A suggestion appears when you've allowed the same plain ask five times in 30 days and never denied it: **Allow…**
 sets that tool (or that tool on that site) to Allow for every bot, after saying so; it still asks after outside
 content. **Keep asking** dismisses it. For one bot or one task instead, use *Allow for…* on its next card.

@@ -42,7 +42,7 @@ export type Run = {
   id: number; bot_id: number; chat_id: number; reply?: string | null; parent_run?: number | null; trigger: 'message' | 'project' | 'routine' | 'rehearsal' | 'tidy' | 'delegated' | 'reported' | 'import' | 'know_me' | 'check' | 'catch_up'; routine_id: number | null; provider: string; model: string | null
   status: 'running' | 'ok' | 'error' | 'missed' | 'unchanged'; error: string | null; started_at: number; server_hour?: number | null; ended_at: number | null
   tokens_in: number; tokens_out: number; cost_usd: number | null; tool_calls: number
-  delivered?: string | null; repeats?: number; streak?: number; pauses?: boolean; cache_read?: number; cache_write?: number; estimated?: boolean
+  delivered?: string | null; last_change?: string; repeats?: number; streak?: number; pauses?: boolean; cache_read?: number; cache_write?: number; estimated?: boolean
   /** What it was asked, as one plain line the server cut (the person's message, the task, the routine's prompt); none for housekeeping. */
   asked?: string | null
   /** A task handed over: the bot whose run asked for it. */

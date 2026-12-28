@@ -142,6 +142,8 @@ struct Live {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
+type RunningReplies = Arc<Mutex<HashMap<(i64, i64), (tokio::task::AbortHandle, String)>>>;
+
 pub struct Host {
     pub db: Db,
     home: PathBuf,
@@ -151,7 +153,7 @@ pub struct Host {
     mode: &'static str,
     live: Mutex<HashMap<i64, Live>>,
     /// Chat turns in progress in the app, by (bot, chat): how to stop one, and what was asked.
-    running: Mutex<HashMap<(i64, i64), (tokio::task::AbortHandle, String)>>,
+    running: RunningReplies,
     /// Your inputs on the bots' computer, one at a time and in order (the app sends them without waiting).
     input: tokio::sync::Mutex<()>,
     /// Group chats' rounds in progress, by chat (`group_round`).
@@ -318,6 +320,41 @@ pub fn is_group_chat(chat: i64) -> bool {
     (GROUP_CHATS..API_CHATS).contains(&chat)
 }
 
+/// A queued message gets the same Stop, time limits and fresh ToolCtx as an ordinary message.
+async fn local_reply(db: &Db, running: &RunningReplies, bot: i64, chat: i64, text: String, images: Vec<PathBuf>, start: Option<crate::LocalStart>) -> Result<(i64, String)> {
+    let provider = Provider::for_bot(&db.bot(bot)?, db.dir())?;
+    let mut ctx = ToolCtx::new(db.clone(), bot, chat);
+    ctx.images = images;
+    let (task, watch, saved) = {
+        let mut active = running.lock().unwrap();
+        if chat == LOCAL_CHAT && active.get(&(bot, chat)).is_some_and(|(h, _)| !h.is_finished()) {
+            bail!("that bot is still replying");
+        }
+        let asked = text.clone();
+        let (task, watch) = crate::live::spawn_reply(boxed(move || async move {
+            crate::turn_with_start(&provider, &ctx, Trigger::Message(&text), start).await
+        }));
+        crate::live::guard(db.clone(), bot, chat, &watch);
+        let saved = save_if_cut(db, bot, chat, &asked, &watch);
+        active.insert((bot, chat), (task.abort_handle(), asked));
+        (task, watch, saved)
+    };
+    let me = task.id();
+    let out = task.await;
+    running.lock().unwrap().retain(|_, (h, _)| h.id() != me);
+    match out {
+        Ok(reply) => reply,
+        Err(e) if e.is_cancelled() => match watch.ended().await.why {
+            Some(why) => {
+                saved.await??;
+                bail!("cut off: {}", crate::db::cut_error(why))
+            }
+            None => bail!("stopped"),
+        },
+        Err(e) => bail!("the reply crashed: {e}"),
+    }
+}
+
 impl Host {
 
     /// What this chat's running turn is doing with the bots' computer, for the strip in the chat: "using" it (and on
@@ -440,7 +477,7 @@ impl Host {
                 }
             });
         }
-        Host { db, home, secrets, rt, mode, live: Mutex::new(HashMap::new()), running: Mutex::new(HashMap::new()), input: tokio::sync::Mutex::new(()), rounds: Mutex::new(HashMap::new()) }
+        Host { db, home, secrets, rt, mode, live: Mutex::new(HashMap::new()), running: RunningReplies::default(), input: tokio::sync::Mutex::new(()), rounds: Mutex::new(HashMap::new()) }
     }
 
     fn channels(&self, bot: i64) -> runtime::Channels {
@@ -2272,11 +2309,15 @@ impl Host {
             "projects" => ok(self.db.projects()?),
             "project_save" => ok(self.db.project_save(&a["project"])?),
             "project_history" => ok(self.db.project_history(arg(a, "id")?)?),
+            "task_request" => ok(self.db.task_request(arg(a, "id")?)?),
             "project_ask" => {
                 let (id, bot, parent) = (arg(a, "id")?, arg(a, "bot_id")?, arg(a, "parent_id")?);
                 let prompt: String = arg(a, "prompt")?;
                 let revision = arg(a, "updated_at")?;
-                ok(boxed(|| self.db.project_ask(id, bot, &prompt, parent, revision)).await?)
+                let task = arg(a, "task")?;
+                // Reloading the task while a member answers must not strand its reservation.
+                let db = self.db.clone();
+                ok(tokio::spawn(boxed(move || async move { db.project_ask(id, bot, &prompt, parent, revision, task).await })).await??)
             }
             "today" => ok(self.db.today(arg(a, "since")?, arg(a, "until")?)?),
             "briefing" => ok(self.db.briefing(a)?),
@@ -2563,42 +2604,51 @@ impl Host {
                     Err(e) => bail!("the reply crashed: {e}"),
                 }
             }
-            "send_local" => {
+            "followup" | "update_followup" | "send_followup" | "send_local" => {
                 let bot: i64 = arg(a, "bot_id")?;
-                // The built-in chat, or a chat API token's own (the server passes it).
                 let chat = arg::<Option<i64>>(a, "chat_id")?.unwrap_or(LOCAL_CHAT);
-                if chat != LOCAL_CHAT && !is_api_chat(chat) {
-                    bail!("send_local answers in the built-in chat or a chat API one");
+                if chat != LOCAL_CHAT && (cmd != "send_local" || !is_api_chat(chat)) {
+                    bail!("follow-ups are only available in the built-in chat");
                 }
-                let provider = self.provider(bot)?;
-                let text: String = arg(a, "text")?;
-                let images = self.media(a)?;
-                // Run as a task so Stop can cancel it (dropping it kills the CLI process too).
-                let (db, asked) = (self.db.clone(), text.clone());
-                let (task, watch) = crate::live::spawn_reply(boxed(move || async move {
-                    let mut ctx = ToolCtx::new(db, bot, chat);
-                    ctx.images = images;
-                    turn(&provider, &ctx, Trigger::Message(&text)).await
-                }));
-                crate::live::guard(self.db.clone(), bot, chat, &watch);
-                // A stopped reply is saved and its runs closed by Stop (`stop_local`); one Mimir cuts off by this, saying
-                // why, even once this request is gone; a crash's are left to the next start, as before.
-                let saved = save_if_cut(&self.db, bot, chat, &asked, &watch);
-                let me = task.id();
-                self.running.lock().unwrap().insert((bot, chat), (task.abort_handle(), asked));
-                let out = task.await;
-                self.finished((bot, chat), me);
-                match out {
-                    Ok(reply) => ok(reply?),
-                    Err(e) if e.is_cancelled() => match watch.ended().await.why {
-                        Some(why) => {
-                            saved.await??;
-                            bail!("cut off: {}", crate::db::cut_error(why))
+                if cmd == "followup" {
+                    return ok(self.db.followup(bot)?);
+                }
+                if cmd == "update_followup" {
+                    let revision: String = arg(a, "revision")?;
+                    let text: String = arg(a, "text")?;
+                    self.db.update_followup(bot, &revision, &text, arg::<Option<bool>>(a, "pause")?.unwrap_or(false))?;
+                    return ok(self.db.followup(bot)?);
+                }
+                let (text, images, start) = if cmd == "send_followup" {
+                    let revision: String = arg(a, "revision")?;
+                    let slot = self.db.followup(bot)?.filter(|s| s.revision == revision && !s.text.is_empty()).context("check the queued message again")?;
+                    (slot.text, vec![], Some(crate::LocalStart::Queued { revision, automatic: false }))
+                } else {
+                    (arg(a, "text")?, self.media(a)?, (chat == LOCAL_CHAT).then_some(crate::LocalStart::Direct))
+                };
+                // The worker outlives a disconnected browser. Return just the requested
+                // reply to this caller, even if a separate turn follows immediately.
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let (db, running) = (self.db.clone(), self.running.clone());
+                tokio::spawn(async move {
+                    let mut first = Some(tx);
+                    let mut next = (text, images, start);
+                    loop {
+                        let (text, images, start) = next;
+                        let result = boxed(|| local_reply(&db, &running, bot, chat, text, images, start)).await;
+                        let run = result.as_ref().ok().map(|(run, _)| *run);
+                        if let Some(tx) = first.take() {
+                            let _ = tx.send(result.map(|(_, reply)| reply));
+                        } else if let Err(e) = result {
+                            eprintln!("queued reply: {e:#}");
                         }
-                        None => bail!("stopped"),
-                    },
-                    Err(e) => bail!("the reply crashed: {e}"),
-                }
+                        let Some(run) = run.filter(|_| chat == LOCAL_CHAT) else { break };
+                        let Ok(Some(slot)) = db.followup(bot) else { break };
+                        if slot.run_id != run || slot.text.is_empty() || slot.paused { break }
+                        next = (slot.text, vec![], Some(crate::LocalStart::Queued { revision: slot.revision, automatic: true }));
+                    }
+                });
+                ok(rx.await??)
             }
             // Group chats (db/groups.rs, group.rs): yours alone, made and changed only here, in the app.
             "groups" => ok(self.db.groups()?.into_iter().map(|(chat, members)| Ok(json!({"chat_id": chat, "name": self.db.group_name(chat)?, "members": members}))).collect::<Result<Vec<_>>>()?),

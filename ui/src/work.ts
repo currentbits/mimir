@@ -41,11 +41,11 @@ export type Project = {
   archived: boolean
   updated_at: number
 }
-export type ProjectReply = { id: number; project_id: number; bot_id: number; prompt: string; answer: string; created_at: number; parent_id: number | null }
+export type ProjectReply = { id: number; project_id: number; bot_id: number; prompt: string; answer: string; created_at: number; parent_id: number | null; task_id: number | null }
 export const listTasks = () => invoke<Task[]>('tasks')
 export const listProjects = () => invoke<Project[]>('projects')
 export const saveTask = (task: Partial<Task>, today?: string) => invoke<Task>('task_save', { task: { ...task, today } })
 export const saveProject = (project: Partial<Project>) => invoke<Project>('project_save', { project })
 export const projectHistory = (id: number) => invoke<ProjectReply[]>('project_history', { id })
-export const askProject = ({ id, updated_at }: Project, bot_id: number, prompt: string, parent_id: number | null) =>
-  invoke<ProjectReply>('project_ask', { id, updated_at, bot_id, prompt, parent_id })
+export const askProject = ({ id, updated_at }: Project, bot_id: number, prompt: string, parent_id: number | null, task?: { id: number; updated_at: number; previous: number | null }) =>
+  invoke<ProjectReply>('project_ask', { id, updated_at, bot_id, prompt, parent_id, task })

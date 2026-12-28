@@ -45,6 +45,15 @@ pub struct ProjectReply {
     pub answer: String,
     pub created_at: i64,
     pub parent_id: Option<i64>,
+    pub task_id: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct TaskRequest {
+    id: i64,
+    updated_at: i64,
+    // A retry explicitly replaces the failure the person saw. A replay can't spend again.
+    previous: Option<i64>,
 }
 
 const NAME_MAX: usize = 120;
@@ -103,7 +112,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Project> {
 }
 
 fn reply_row(r: &rusqlite::Row) -> rusqlite::Result<ProjectReply> {
-    Ok(ProjectReply { id: r.get(0)?, project_id: r.get(1)?, bot_id: r.get(2)?, prompt: r.get(3)?, answer: r.get(4)?, created_at: r.get(5)?, parent_id: r.get(6)? })
+    Ok(ProjectReply { id: r.get(0)?, project_id: r.get(1)?, bot_id: r.get(2)?, prompt: r.get(3)?, answer: r.get(4)?, created_at: r.get(5)?, parent_id: r.get(6)?, task_id: r.get(7)? })
 }
 
 /// Chats a project may reference: the local app chat and your own chats, never a guest's (or a group's) or incognito.
@@ -276,15 +285,25 @@ impl Db {
         let c = self.c();
         Self::project_get(&c, id)?;
         let mut st = c.prepare(
-            "SELECT id, project_id, bot_id, prompt, answer, created_at, parent_id FROM project_replies WHERE project_id=?1 AND status='ok' ORDER BY id",
+            "SELECT id, project_id, bot_id, prompt, answer, created_at, parent_id, task_id FROM project_replies WHERE project_id=?1 AND status='ok' ORDER BY id",
         )?;
         let v = st.query_map([id], reply_row)?.collect::<Result<_, _>>()?;
         Ok(v)
     }
 
+    /// Only show the handoff for this assignment. Tasks use non-recycled ids.
+    pub fn task_request(&self, task: i64) -> Result<Option<Value>> {
+        Ok(self.c().query_row(
+            "SELECT r.id, r.status, r.prompt, r.answer FROM project_replies r JOIN tasks t ON t.id=r.task_id
+             WHERE t.id=?1 AND r.project_id=t.project_id AND r.bot_id=t.bot_id ORDER BY r.id DESC LIMIT 1",
+            [task], |r| Ok(serde_json::json!({"id": r.get::<_, i64>(0)?, "status": r.get::<_, String>(1)?,
+                "prompt": r.get::<_, String>(2)?, "answer": r.get::<_, String>(3)?})),
+        ).optional()?)
+    }
+
     /// Check a request and reserve one call of the budget for it, in one transaction: returns the pending reply's id,
     /// the project as it was then and the handed-over answer (with the bot that gave it).
-    fn project_reserve(&self, id: i64, bot: i64, prompt: &str, parent: Option<i64>, revision: i64) -> Result<(i64, Project, Option<Handoff>)> {
+    fn project_reserve(&self, id: i64, bot: i64, prompt: &str, parent: Option<i64>, revision: i64, task: Option<TaskRequest>) -> Result<(i64, Project, Option<Handoff>)> {
         let mut c = self.c();
         let tx = c.transaction()?;
         let p = Self::project_get(&tx, id)?;
@@ -304,6 +323,20 @@ impl Db {
         if p.used >= p.budget {
             bail!("this project has used its budget of {} requests", p.budget);
         }
+        if let Some(t) = &task {
+            if parent.is_some() || !tx.prepare(
+                "SELECT 1 FROM tasks WHERE id=?1 AND updated_at=?2 AND project_id=?3 AND bot_id=?4 AND status!='done'"
+            )?.exists(params![t.id, t.updated_at, id, bot])? {
+                bail!("check the saved task and its assignment again before asking");
+            }
+            let last = tx.query_row(
+                "SELECT id, status FROM project_replies WHERE task_id=?1 AND project_id=?2 AND bot_id=?3 ORDER BY id DESC LIMIT 1",
+                params![t.id, id, bot], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            ).optional()?;
+            if last != t.previous.map(|id| (id, "error".into())) {
+                bail!("this task already has a request; check its status");
+            }
+        }
         let handoff = match parent {
             Some(pid) => Some(
                 tx.query_row("SELECT bot_id, answer FROM project_replies WHERE id=?1 AND project_id=?2 AND status='ok'", params![pid, id], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -317,8 +350,8 @@ impl Db {
             bail!("this project has used its budget of {} requests", p.budget);
         }
         tx.execute(
-            "INSERT INTO project_replies(project_id, bot_id, prompt, parent_id, status, created_at) VALUES (?1,?2,?3,?4,'pending',?5)",
-            params![id, bot, prompt, parent, now()],
+            "INSERT INTO project_replies(project_id, bot_id, prompt, parent_id, status, created_at, task_id) VALUES (?1,?2,?3,?4,'pending',?5,?6)",
+            params![id, bot, prompt, parent, now(), task.map(|t| t.id)],
         )?;
         let reply = tx.last_insert_rowid();
         tx.commit()?;
@@ -351,7 +384,7 @@ impl Db {
             params![reply, answer],
         )?;
         let out = if ok == 1 {
-            Some(tx.query_row("SELECT id, project_id, bot_id, prompt, answer, created_at, parent_id FROM project_replies WHERE id=?1", [reply], reply_row)?)
+            Some(tx.query_row("SELECT id, project_id, bot_id, prompt, answer, created_at, parent_id, task_id FROM project_replies WHERE id=?1", [reply], reply_row)?)
         } else {
             tx.execute("UPDATE project_replies SET status='error', error='left the project' WHERE id=?1 AND status='pending'", [reply])?;
             None
@@ -362,7 +395,7 @@ impl Db {
 
     /// Ask one member bot, on your request: one fresh, tool-free call (see the module notes). Never holds the database
     /// across the model call.
-    pub async fn project_ask(&self, id: i64, bot_id: i64, prompt: &str, parent_id: Option<i64>, revision: i64) -> Result<ProjectReply> {
+    pub async fn project_ask(&self, id: i64, bot_id: i64, prompt: &str, parent_id: Option<i64>, revision: i64, task: Option<TaskRequest>) -> Result<ProjectReply> {
         let prompt = prompt.trim();
         if prompt.is_empty() {
             bail!("write what you'd like to ask");
@@ -374,7 +407,7 @@ impl Db {
             bail!("that bot is paused");
         }
         let bot = self.bot(bot_id)?;
-        let (reply, p, handoff) = self.project_reserve(id, bot_id, prompt, parent_id, revision)?;
+        let (reply, p, handoff) = self.project_reserve(id, bot_id, prompt, parent_id, revision, task)?;
         let provider = match Provider::for_bot(&bot, self.dir()) {
             Ok(pr) => pr,
             Err(e) => {
@@ -479,6 +512,36 @@ mod tests {
     }
 
     #[test]
+    fn only_a_current_assignment_can_spend_once_and_link_the_answer() -> Result<()> {
+        let db = db("assigned")?;
+        let a = bot(&db, "Ada")?;
+        let b = bot(&db, "Bea")?;
+        let p = db.project_save(&json!({"name":"Move","members":[a,b],"budget":8}))?;
+        let task = db.task_save(&json!({"title":"Compare quotes","notes":"private","bot_id":a}))?;
+        let reserve = |bot, updated_at, previous| db.project_reserve(p.id, bot, "Compare quotes", None, p.updated_at,
+            Some(TaskRequest { id: task.id, updated_at, previous }));
+        assert!(reserve(a, task.updated_at, None).is_err(), "personal");
+        let saved = db.task_save(&json!({"id":task.id,"project_id":p.id,"bot_id":a}))?;
+        assert!(reserve(a, task.updated_at, None).is_err(), "stale");
+        assert!(reserve(b, saved.updated_at, None).is_err(), "another member");
+        assert!(db.task_request(task.id)?.is_none());
+        let (first, _, _) = reserve(a, saved.updated_at, None)?;
+        assert!(reserve(a, saved.updated_at, None).is_err(), "double tap");
+        db.close_interrupted()?;
+        assert_eq!(db.task_request(task.id)?.unwrap()["status"], "error");
+        assert!(reserve(a, saved.updated_at, None).is_err(), "replaying a failed request");
+        let (second, _, _) = reserve(a, saved.updated_at, Some(first))?;
+        assert_eq!(db.task_request(task.id)?.unwrap()["status"], "pending");
+        db.project_answer(second, "My comparison")?;
+        assert!(reserve(a, saved.updated_at, Some(first)).is_err());
+        assert_eq!(db.project(p.id)?.used, 2);
+        assert_eq!(db.project_history(p.id)?[0].task_id, Some(task.id));
+        assert_eq!(db.task_request(task.id)?.unwrap()["answer"], "My comparison");
+        assert_eq!(db.task(task.id)?.status, "open");
+        Ok(())
+    }
+
+    #[test]
     fn saves_validate_and_patch() -> Result<()> {
         let db = db("save")?;
         let a = bot(&db, "A")?;
@@ -496,7 +559,7 @@ mod tests {
         let q = db.project_save(&json!({"id": p.id, "memory": "Budget 1500", "updated_at": p.updated_at}))?;
         assert_eq!((q.objective.as_str(), q.memory.as_str(), q.members.clone()), ("Find a flat", "Budget 1500", vec![a]));
         assert!(q.updated_at > p.updated_at);
-        assert!(db.project_reserve(p.id, a, "snapshot", None, p.updated_at).is_err());
+        assert!(db.project_reserve(p.id, a, "snapshot", None, p.updated_at, None).is_err());
         assert_eq!(db.project(q.id)?.used, 0, "an older screen cannot send new memory or spend the budget");
         // A stale screen can't overwrite the newer memory.
         assert!(db.project_save(&json!({"id": p.id, "memory": "old", "updated_at": p.updated_at})).is_err());
@@ -517,7 +580,7 @@ mod tests {
         let handles: Vec<_> = (0..12)
             .map(|_| {
                 let db = db.clone();
-                std::thread::spawn(move || db.project_reserve(p.id, a, "hi", None, p.updated_at).is_ok())
+                std::thread::spawn(move || db.project_reserve(p.id, a, "hi", None, p.updated_at, None).is_ok())
             })
             .collect();
         let ok = handles.into_iter().map(|h| h.join().unwrap()).filter(|x| *x).count();
@@ -537,21 +600,21 @@ mod tests {
         let (a, b) = (bot(&db, "A")?, bot(&db, "B")?);
         let p = db.project_save(&json!({"name": "P", "members": [a], "budget": 5}))?;
         let other = db.project_save(&json!({"name": "Q", "members": [a, b], "budget": 5}))?;
-        assert!(db.project_reserve(p.id, b, "hi", None, p.updated_at).is_err(), "not a member");
+        assert!(db.project_reserve(p.id, b, "hi", None, p.updated_at, None).is_err(), "not a member");
         let off = db.project_save(&json!({"name": "Off", "members": [a], "budget": 0}))?;
-        assert!(db.project_reserve(off.id, a, "hi", None, off.updated_at).is_err(), "budget 0 disables");
+        assert!(db.project_reserve(off.id, a, "hi", None, off.updated_at, None).is_err(), "budget 0 disables");
         // An answer in another project can't be handed over.
-        let (r, _, _) = db.project_reserve(other.id, a, "hi", None, other.updated_at)?;
+        let (r, _, _) = db.project_reserve(other.id, a, "hi", None, other.updated_at, None)?;
         let done = db.project_answer(r, "answer in Q")?.unwrap();
-        assert!(db.project_reserve(p.id, a, "go on", Some(done.id), p.updated_at).is_err());
-        let (r2, _, h) = db.project_reserve(other.id, b, "build on it", Some(done.id), other.updated_at)?;
+        assert!(db.project_reserve(p.id, a, "go on", Some(done.id), p.updated_at, None).is_err());
+        let (r2, _, h) = db.project_reserve(other.id, b, "build on it", Some(done.id), other.updated_at, None)?;
         assert_eq!(h, Some((a, "answer in Q".to_string())));
         // Taken off the project while answering: the answer is dropped.
         db.project_save(&json!({"id": other.id, "members": [a]}))?;
         assert!(db.project_answer(r2, "late")?.is_none());
         assert_eq!(db.project_history(other.id)?.iter().map(|r| r.id).collect::<Vec<_>>(), vec![done.id]);
         db.project_save(&json!({"id": p.id, "archived": true}))?;
-        assert!(db.project_reserve(p.id, a, "hi", None, p.updated_at).is_err(), "archived is read-only");
+        assert!(db.project_reserve(p.id, a, "hi", None, p.updated_at, None).is_err(), "archived is read-only");
         Ok(())
     }
 
@@ -560,9 +623,9 @@ mod tests {
         let db = db("pre")?;
         let a = bot(&db, "A")?;
         let p = db.project_save(&json!({"name": "P", "members": [a], "budget": 2}))?;
-        assert!(db.project_ask(p.id, a, "   ", None, p.updated_at).await.is_err());
+        assert!(db.project_ask(p.id, a, "   ", None, p.updated_at, None).await.is_err());
         db.pause_set(Some(a), 0)?;
-        assert!(db.project_ask(p.id, a, "hi", None, p.updated_at).await.is_err(), "paused");
+        assert!(db.project_ask(p.id, a, "hi", None, p.updated_at, None).await.is_err(), "paused");
         assert_eq!(db.project(p.id)?.used, 0, "nothing reserved");
         Ok(())
     }

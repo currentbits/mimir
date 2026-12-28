@@ -8,7 +8,7 @@ import { ask, Avatar, Empty, Icon } from '../ui'
 import { when, useLoad, Bots, RUN_DOT } from '../shared'
 import type { Run, Routine } from '../types'
 import { explainRun, RunExplanation, type ToolCall } from './run-explanation'
-import { failure } from './inbox'
+import { failure } from './recovery'
 import { markRead } from './routine-advice'
 
 type Totals = { runs: number; errors: number; tokens_in: number; tokens_out: number; cost_usd: number }
