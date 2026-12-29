@@ -887,8 +887,11 @@ await bot('Ada').click()
   await tab('Memory').click()
   await p.getByTestId('memory-files-library').click()
   check("Memory's files open the Library for that chat", await until(async () => (await lib.innerText().catch(() => '')).includes('Only from') && await row('OK hello Ada.md').isVisible()))
-  await p.keyboard.press('Escape')
+  await leavePage()
   await bot('Ada').click()
+  // The chat keeps its tool across visits to Today. Close Memory so Routines opens a new panel later.
+  await tab('Chat').click()
+  await p.locator('.side-panel').waitFor({ state: 'hidden' })
 }
 
 // Track one of Ada's tables. Only the scheduled run reads new inputs.
