@@ -526,12 +526,7 @@ async fn grok(ctx: &ToolCtx, home: &std::path::Path, model: Option<&str>, system
     // space in front isn't whitespace to grok, so the message reaches the model as written.
     let zw = if user.trim_start().starts_with('/') { "\u{200B}" } else { "" };
     prompt.insert(0, json!({"type": "text", "text": format!("{zw}{user}{note}")}));
-    let out = grok_turn(ctx, home, model, system, &prompt, session).await;
-    // Incognito leaves nothing behind, whether the turn worked, failed or timed out.
-    if ctx.incognito() {
-        forget_incognito_sessions(home);
-    }
-    match out? {
+    match grok_turn(ctx, home, model, system, &prompt, session).await? {
         Ok(r) => Ok(r),
         // grok ends the whole turn when the model reaches for a tool that isn't here (Claude would hand back a
         // denial instead). Resume once, telling it so, rather than failing the message.
@@ -610,6 +605,9 @@ async fn grok_turn(ctx: &ToolCtx, home: &std::path::Path, model: Option<&str>, s
         let wait = if ctx.stream { limits.most } else { limits.turn };
         cmd.arg(format!("--background-wait-timeout={wait}"));
     }
+    // Drop in reverse order, even when an outer timeout cancels this future: kill the child,
+    // remove its private transcript, then release the workspace lock for the next turn.
+    let _cleanup = ctx.incognito().then(|| IncognitoGrok(home));
     let mut child = cmd.spawn().context("failed to start `grok` — is Grok Build installed?")?;
     let mut lines = tokio::io::BufReader::new(child.stdout.take().context("no stdout")?).lines();
     // Read stderr alongside stdout: a chatty grok must never block on a full pipe.
@@ -766,6 +764,14 @@ fn grok_trust(home: &std::path::Path, dir: &std::path::Path) -> Result<()> {
         std::io::Write::write_all(&mut f, format!("\n{key}\ntrusted = true\ndecided_at = {}\n", crate::db::now()).as_bytes())?;
     }
     Ok(())
+}
+
+struct IncognitoGrok<'a>(&'a std::path::Path);
+
+impl Drop for IncognitoGrok<'_> {
+    fn drop(&mut self) {
+        forget_incognito_sessions(self.0);
+    }
 }
 
 /// Grok keeps transcripts in sessions/<url-encoded cwd>/<id>. After an incognito turn, every session from the
@@ -1724,6 +1730,54 @@ mod tests {
         assert_eq!((model.as_deref(), home.to_str()), (Some("haiku"), Some("/h")));
         let Provider::Claude { model, .. } = p.with_model(Some("")) else { panic!() };
         assert_eq!(model.as_deref(), Some("sonnet"), "blank keeps the bot's model");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn incognito_grok_timeout_removes_the_pending_transcript() {
+        use std::os::unix::fs::PermissionsExt;
+        let _cli = crate::tests::FAKE_CLI.lock().await;
+        let home = std::env::temp_dir().join(format!("mimir-grok-timeout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let sessions = grok_home(&home).join(".grok/sessions");
+        let keep = sessions.join("%2Fworkspace/ordinary");
+        let transcript = sessions.join("%2Fworkspace-incognito/private");
+        std::fs::create_dir_all(&keep).unwrap();
+        let fake = home.join("fake-grok");
+        std::fs::write(&fake, r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo "grok 1.0.60"; exit 0; fi
+dir="$HOME/.grok/sessions/%2Fworkspace-incognito"
+mkdir -p "$dir"
+echo "private excerpt" > "$dir/private"
+exec sleep 30
+"#).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let db = crate::db::Db::open(&home.join("mimir.db")).unwrap();
+        let provider = Provider::new("grok", None, None, None, home.clone()).unwrap();
+        let mut ctx = ToolCtx::new(db, 1, crate::INCOGNITO_CHAT);
+        ctx.tools_off = true;
+        let previous = std::env::var_os("MIMIR_GROK_BIN");
+        // SAFETY: tests that start claude or grok hold FAKE_CLI.
+        unsafe { std::env::set_var("MIMIR_GROK_BIN", &fake) };
+        let mut turn = Box::pin(provider.run(&ctx, "sys", &[], "private excerpt", None));
+        // Start the outer deadline only once the CLI has saved a transcript, even on a busy runner.
+        let ready = tokio::select! {
+            _ = &mut turn => false,
+            _ = tokio::time::sleep(Duration::from_secs(10)) => false,
+            _ = async { while !transcript.exists() { tokio::time::sleep(Duration::from_millis(10)).await } } => true,
+        };
+        unsafe {
+            match previous {
+                Some(bin) => std::env::set_var("MIMIR_GROK_BIN", bin),
+                None => std::env::remove_var("MIMIR_GROK_BIN"),
+            }
+        }
+        assert!(ready, "fake grok should still be running with a transcript");
+        assert!(tokio::time::timeout(Duration::ZERO, turn).await.is_err());
+        assert!(!transcript.exists(), "cancellation must delete the private transcript");
+        assert!(keep.exists(), "ordinary sessions must stay");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
