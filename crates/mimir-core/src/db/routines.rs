@@ -419,19 +419,23 @@ impl Db {
         };
         let mut c = self.c();
         let tx = c.transaction()?;
-        tx.execute(
-            &format!("INSERT INTO routines(id, bot_id, chat_id, cron, prompt, next_fire, quiet, once, ends, delivery, watch, urgent, only_when)
-                      VALUES ({NEW_ID},?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"),
-            params![bot, chat, r.cron, r.prompt, next, quiet, once, ends, r.delivery, r.watch, r.urgent, r.only_when],
-        )?;
-        r.id = tx.last_insert_rowid();
-        fresh_id(&tx, r.id)?;
+        Self::insert_routine(&tx, &mut r)?;
         if let Some(p) = options.phone.filter(|p| !p.is_empty()) {
             tx.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?1, ?2)", params![phone_key(r.id), p])?;
             r.phone = p;
         }
         tx.commit()?;
         Ok(r)
+    }
+
+    pub(super) fn insert_routine(tx: &Connection, r: &mut Routine) -> Result<()> {
+        tx.execute(
+            &format!("INSERT INTO routines(id, bot_id, chat_id, cron, prompt, next_fire, quiet, once, ends, delivery, watch, urgent, only_when)
+                      VALUES ({NEW_ID},?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"),
+            params![r.bot_id, r.chat_id, r.cron, r.prompt, r.next_fire, r.quiet, r.once, r.ends, r.delivery, r.watch, r.urgent, r.only_when],
+        )?;
+        r.id = tx.last_insert_rowid();
+        fresh_id(tx, r.id)
     }
 
     /// A routine a bot made after reading outside content: its prompt may carry someone else's words.

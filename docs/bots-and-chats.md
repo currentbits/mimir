@@ -324,6 +324,10 @@ totals or averages is left out of it, a column of phone numbers, IDs, years, pos
 neither is a number that reads two ways (€1.250 is 1250 in Dutch and 1.25 in English) unless another cell in its column
 settles it (€980,00 beside it, or 1.25).
 
+Choose **Track this in Library** under a comparison in the built-in chat to keep its rows, filters and
+stars. A [saved tracker](memory.md#saved-trackers) shows changes since your last review and can use
+future results from a routine.
+
 A bot can also draw a chart itself with the `chart` tool (spending by month, a price a check watched, a habit): a line
 or bars, up to four series and 100 points. In the app it shows under the reply with its numbers a tap away as a
 table; Telegram, Slack, Discord, Signal and WhatsApp get a picture of it after the reply, with one line in its place

@@ -374,7 +374,7 @@ export function Menu({ at, name, items, onClose }: { at: { x: number; y: number 
   )
 }
 
-export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top, asks = [], onDecided, openLibrary, group }: {
+export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incognito = false, setIncognito, openBot, openSettings, botId: chosen, onBot, troubleOf: trouble, only = false, busy: running = [], top, asks = [], onDecided, openLibrary, openTracker, group }: {
   chat: Chat; bots: Bot[]; onTurn: () => void; incognito?: boolean; setIncognito?: (on: boolean) => void; openBot?: (id: number) => void
   message?: { ref: number; ts?: number; n: number }
   // Text to put in the message box (⌘K's "ask <bot> …"), unless something is typed there already; never sent by itself.
@@ -393,6 +393,7 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
   // This conversation's live requests, shown at the end of its thread; onDecided reloads them.
   asks?: Approval[]; onDecided?: () => void
   // Open the Library at an item (a reply you kept).
+  openTracker?: (id: number) => void
   openLibrary?: (item: ItemRef) => void
   // A group chat's bots, in its order (those that left too, for the names on what they said).
   group?: Member[]
@@ -968,7 +969,8 @@ export function ChatView({ chat, message, prefill, bots: allBots, onTurn, incogn
           {!cont && <div className="msg-head"><b>{b.name}</b><time title={fullTime(m.ts)}>{ago(m.ts)}</time></div>}
           {text && (
             <div className="msg-line">
-              <div className={'msg-bubble msg-body' + (selecting === m.id ? ' text-select' : '')} title={cont ? fullTime(m.ts) : undefined} {...press(m, text, task)}><Markdown text={text} /></div>
+              <div className={'msg-bubble msg-body' + (selecting === m.id ? ' text-select' : '')} title={cont ? fullTime(m.ts) : undefined} {...press(m, text, task)}><Markdown text={text}
+                tracker={text.includes('|') && cid === LOCAL && !group && keepable(m) && openTracker ? { bot: m.bot_id, message: m.id, open: openTracker } : undefined} /></div>
               <span className="msg-tools">
                 {branchable(m) && <button type="button" className="msg-copy" onClick={() => branchFrom(m)} aria-label="Branch from here" title="Branch from here: a new conversation that picks up from this message"><Icon name="branch" size={13} /></button>}
                 {capture(task)}

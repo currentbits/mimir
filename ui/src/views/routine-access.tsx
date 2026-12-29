@@ -60,7 +60,8 @@ function Destination({ actions, request, openSettings }: { actions: Action[]; re
   </details>
 }
 
-export function RoutineAccess({ chatId, chatName, routineId, draft, onClose, onRehearse, openSettings }: {
+export function RoutineAccess({ chatId, chatName, routineId, draft, onClose, onRehearse, openSettings, confirm }: {
+  confirm?: { label: string; busy: boolean; run: () => void }
   chatId: number; chatName?: string; routineId?: number; draft?: Draft; onClose: () => void; onRehearse?: () => void; openSettings?: OpenSettings
 }) {
   const panel = useRef<HTMLElement>(null)
@@ -120,6 +121,10 @@ export function RoutineAccess({ chatId, chatName, routineId, draft, onClose, onR
       <label><input type="checkbox" checked={outside} onChange={e => setOutside(e.target.checked)} />After reading outside content</label>
       <label><input type="checkbox" checked={sensitive} onChange={e => setSensitive(e.target.checked)} />After reading a sensitive source</label>
     </div>
+    {confirm && data && <div className="ra-live">
+      <p>Scenarios above apply only to this preview. The routine uses real inputs and can use AI tokens.</p>
+      <button type="button" className="btn btn-primary" disabled={confirm.busy} onClick={confirm.run}>{confirm.label}</button>
+    </div>}
     {onRehearse && data && <div className="ra-live">
       <p>A rehearsal uses the saved routine and real inputs. It may read connected accounts and use AI tokens. Sends and changes are only described. Scenarios above don’t apply.</p>
       <button type="button" className="btn" onClick={onRehearse}>Rehearse with real inputs</button>

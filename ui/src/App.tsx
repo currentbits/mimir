@@ -812,6 +812,7 @@ function Main() {
             <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} message={jump?.tab === 'chat' ? jump : undefined} prefill={prefill} chat={chat} bots={botList} onTurn={chats.reload}
               incognito={incognito && chat.chat_id === LOCAL} setIncognito={setIncognito} openBot={openBot} openSettings={openSettings} top={top}
               botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} asks={asksHere} onDecided={inbox.reload} openLibrary={openLibrary}
+              openTracker={id => { go('library'); setFocus(`tracker:${id}`) }}
               group={chat.channel === 'group' ? membersOf(chat.chat_id) ?? [] : undefined} />
           )}
         </div>
@@ -838,7 +839,7 @@ function Main() {
               librarySource={focus?.startsWith('projects:') ? itemOf(focus.slice(9)) ?? undefined : undefined}
               initial={focus?.startsWith('project') ? 'projects' : focus === 'following' || focus === 'finished' ? focus : Number(focus) || undefined} />}
             {/* One view whatever is open: opening another item, or going back to the list, is a change of focus (kept for Back). */}
-            {view === 'library' && <LibraryView onUseInProject={key => { go('tasks'); setFocus(`projects:${key}`) }} initial={itemOf(focus)} chat={focus?.startsWith('chat:') ? Number(focus.slice(5)) : undefined} bots={botList} openChat={openChat} talkTo={talkTo}
+            {view === 'library' && <LibraryView tracker={focus?.startsWith('tracker:') ? Number(focus.slice(8)) : undefined} onUseInProject={key => { go('tasks'); setFocus(`projects:${key}`) }} initial={itemOf(focus)} chat={focus?.startsWith('chat:') ? Number(focus.slice(5)) : undefined} bots={botList} openChat={openChat} talkTo={talkTo}
               chatName={id => chatName(list.find(c => c.chat_id === id) ?? { chat_id: id, title: '', memories: 0, channel: 'local' })}
               onFocus={f => { const p = nav.previous(); if (p && spotKey(p) === spotKey({ ...spot, focus: f })) nav.back(); else setFocus(f) }} />}
             {view === 'inbox' && <InboxView key={inboxN} focus={focus} loadError={inbox.error} data={inbox.data} troubled={troubled} reload={inbox.reload} chats={list} chatName={chatName} openBot={openBot} openChat={openChat} openSettings={q => q ? openSettings(q) : go('settings')} />}

@@ -2689,6 +2689,10 @@ impl Host {
                 Box::pin(self.group_round(arg(a, "chat_id")?, arg(a, "text")?, arg(a, "bot_id")?, images)).await
             }
             // The Library (shelf.rs): what the bots made, from every bot, with earlier versions. For the person in the app only.
+            "trackers" => self.db.trackers(),
+            "tracker" => self.db.tracker(arg(a, "id")?),
+            "save_tracker" => self.db.save_tracker(a),
+            "update_tracker" => self.db.update_tracker(a),
             "shelf" => ok(json!({"items": crate::shelf::list(&self.db, &self.home)?, "can_open": is_desktop()})),
             "shelf_item" => ok(crate::shelf::open(&self.db, &self.home, &crate::shelf::Ref::from_json(&a["item"])?)?),
             "shelf_versions" => ok(crate::shelf::versions(&self.db, &self.home, &crate::shelf::Ref::from_json(&a["item"])?)?),
