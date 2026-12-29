@@ -348,7 +348,7 @@ export function RoutineAdvice({ chatId, items, routines, busy, onReview, onPause
                   {a.accept.kind === 'edit'
                     ? <button type="button" className="btn btn-sm btn-primary" disabled={!r} onClick={() => onReview(a)} data-testid="advice-review">{a.accept.label}</button>
                     : <button type="button" className="btn btn-sm" disabled={!r || busy === a.routineId} onClick={() => onPause(a)} data-testid="advice-pause"><Icon name="pause" size={13} />{a.accept.label}</button>}
-                  {a.rehearse && <button type="button" className="btn btn-sm btn-ghost" disabled={!r} title="Run it once without sending or changing anything" onClick={() => onRehearse(a.routineId)} data-testid="advice-rehearse"><Icon name="play" size={13} />Rehearse</button>}
+                  {a.rehearse && <button type="button" className="btn btn-sm btn-ghost" disabled={!r} title="Review access before rehearsing with real inputs" onClick={() => onRehearse(a.routineId)} data-testid="advice-rehearse"><Icon name="play" size={13} />Rehearse…</button>}
                   <button type="button" className="btn btn-sm btn-ghost" onClick={() => dismiss(a)} data-testid="advice-dismiss">Not now</button>
                 </div>
               </div>

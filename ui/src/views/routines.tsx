@@ -9,6 +9,7 @@ import { RUN_DOT, skillSlug, useLoad, Bots, when, RehearsalResult, LOCAL } from 
 import type { Run, Delivery, Bot, Skill, Routine, Rehearsed, Chat, Projection } from '../types'
 import { adviseRoutines, READ_TITLE, READ_WORD, RoutineAdvice, type Advice, type RoutinePatch, type RoutineStats } from './routine-advice'
 import { WorkflowGallery, WorkflowSetup, type Workflow, type WorkflowDraft } from './workflows'
+import { RoutineAccess } from './routine-access'
 import './forms.css'
 
 const RUN_WORD: Record<Run['status'], string> = { ok: 'Ran', error: 'Failed', missed: 'Missed', running: 'Running', unchanged: 'Nothing changed, so no AI run' }
@@ -170,8 +171,8 @@ function Summary({ draft, cron, bot, at, problem }: { draft: RoutineDraft; cron:
   )
 }
 
-function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills = [], banner }: {
-  draft: RoutineDraft; setDraft: (d: RoutineDraft) => void; bots: Bot[]; onCancel: () => void; onSave: () => Promise<unknown>; inline?: Routine; skills?: Skill[]
+function RoutineForm({ chatId, chatName, draft, setDraft, bots, onCancel, onSave, inline, skills = [], banner }: {
+  chatId: number; chatName?: string; draft: RoutineDraft; setDraft: (d: RoutineDraft) => void; bots: Bot[]; onCancel: () => void; onSave: () => Promise<unknown>; inline?: Routine; skills?: Skill[]
   /** Where this draft came from (a suggestion, a workflow) and what it changes, above the form. */
   banner?: ReactNode
 }) {
@@ -180,6 +181,7 @@ function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills =
   const cron = toCron(w)
   const when = (patch: Partial<When>) => setDraft({ ...draft, when: { ...w, ...patch } })
   const readable = schedule(cron)
+  const [checking, setChecking] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [now, setNow] = useState(() => Date.now())
@@ -364,6 +366,11 @@ function RoutineForm({ draft, setDraft, bots, onCancel, onSave, inline, skills =
         </div>
       </details>
 
+      {checking ? <RoutineAccess chatId={chatId} chatName={chatName} routineId={inline?.id} onClose={() => setChecking(false)}
+        draft={{ bot_id: draft.botId, quiet: draft.quiet, cron, at: at === null ? null : Math.floor(at / 1000),
+          watch: draft.quiet ? draft.watch.trim() : '', delivery: draft.delivery, urgent: !!draft.urgent.trim() }} />
+        : <button type="button" className="btn rf-fit" disabled={!valid} onClick={() => setChecking(true)}><Icon name="shield" size={15} />Check access</button>}
+
       <Summary draft={draft} cron={cron} at={at} problem={problem} bot={bots.length > 1 ? bots.find(b => b.id === draft.botId)?.name : undefined} />
 
       {error && <div role="alert" className="error">{error}</div>}
@@ -417,7 +424,7 @@ function DraftBanner({ kicker, title, children, testId, onBack, back }: { kicker
 }
 
 /** `initialRoutine`: a routine to bring into view once the list loads (from Today, say): scrolled to, lit and focused. */
-export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number; bots: Bot[]; initialRoutine?: number }) {
+export function RoutinesView({ chatId, bots, initialRoutine, openSettings }: { openSettings: (query: string) => void; chatId: number; bots: Bot[]; initialRoutine?: number }) {
   const rows = useLoad(() => invoke<Routine[]>('routines', { chatId }), [chatId])
   const stats = useLoad(() => invoke<RoutineStats[]>('routine_stats', { chatId }), [chatId], 30000)
   const costs = useLoad(() => invoke<Record<string, Projection>>('routine_costs', { chatId }), [chatId], 60000)
@@ -441,7 +448,8 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
   const [rehearsal, setRehearsal] = useState<{ id: number; r: Rehearsed | null } | null>(null)
   // A routine's less-used actions (rehearse, edit, delete), behind its ⋯ button.
   const [more, setMore] = useState<{ x: number; y: number; id: number } | null>(null)
-  const rehearse = (id: number) => { setRehearsal({ id, r: null }); invoke<Rehearsed>('rehearse', { chatId, routineId: id }).then(r => setRehearsal({ id, r }), e => { setRehearsal(null); setErr(String(e)) }) }
+  const [access, setAccess] = useState<number | null>(null)
+  const rehearse = (id: number) => { setAccess(null); setRehearsal({ id, r: null }); invoke<Rehearsed>('rehearse', { chatId, routineId: id }).then(r => setRehearsal({ id, r }), e => { setRehearsal(null); setErr(String(e)) }) }
   const skillRows = useLoad(() => invoke<Skill[]>('skills', { chatId }), [chatId])
   const list = rows.data ?? []
   const advice = useMemo(() => rows.data && stats.data ? adviseRoutines(rows.data, stats.data, runs.data ?? []) : [], [rows.data, stats.data, runs.data])
@@ -523,6 +531,7 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
     const r = list.find(x => x.id === a.routineId)
     if (!r || a.accept.kind !== 'edit') return
     setErr(null)
+    setAccess(null)
     setEditing({ id: r.id, draft: patched(r, a.accept.patch), advice: a })
   }
   return (
@@ -540,18 +549,18 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
           </div>
           <div className="rf-added-actions">
             <button type="button" className="btn btn-sm" data-testid="workflow-added-rehearse" disabled={rehearsal?.id === added.id && !rehearsal.r}
-              onClick={() => { const id = added.id; setAdded(null); setLit(id); rehearse(id) }}><Icon name="play" size={13} />Rehearse now</button>
+              onClick={() => { const id = added.id; setAdded(null); setLit(id); setAccess(id) }}><Icon name="shield" size={13} />Check access</button>
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAdded(null)}>Dismiss</button>
           </div>
         </div>
       )}
       {!draft && !setup && <RoutineAdvice key={chatId} chatId={chatId} items={advice} routines={list} busy={pausing}
-        onReview={review} onPause={pauseFor} onRehearse={id => { setLit(id); rehearse(id); listRef.current?.querySelector<HTMLElement>(`[data-routine="${id}"]`)?.scrollIntoView({ block: 'nearest' }) }} />}
+        onReview={review} onPause={pauseFor} onRehearse={id => { setLit(id); setAccess(id); listRef.current?.querySelector<HTMLElement>(`[data-routine="${id}"]`)?.scrollIntoView({ block: 'nearest' }) }} />}
       {gone && <p className="hint rf-gone" role="status">That routine isn’t here any more: it may have finished or been deleted.{' '}
         <button type="button" className="linkish" onClick={() => setGoneFor(undefined)}>Dismiss</button></p>}
       {setup && <WorkflowSetup key={setup.workflow.id} workflow={setup.workflow} values={setup.values} ownChat={ownChat} onCancel={() => setSetup(null)}
         onContinue={(d, values) => fromWorkflow(setup.workflow, d, values)} />}
-      {draft && <RoutineForm skills={skillRows.data ?? []} draft={draft} setDraft={setDraft} bots={bots} onCancel={() => { setDraft(null); setOrigin(null) }} onSave={add}
+      {draft && <RoutineForm chatId={chatId} chatName={here?.title} skills={skillRows.data ?? []} draft={draft} setDraft={setDraft} bots={bots} onCancel={() => { setDraft(null); setOrigin(null) }} onSave={add}
         banner={origin && <DraftBanner kicker="Guided workflow · step 2 of 2" title={`Review “${origin.workflow.title}”`} testId="workflow-draft"
           onBack={() => { setSetup({ workflow: origin.workflow, values: origin.values }); setOrigin(null); setDraft(null) }} back="Back to its setup">
           <p>Check the instructions, schedule and delivery before adding this routine. It starts on its next trigger. Turning off Quiet check allows the bot to use its usual action permissions.</p>
@@ -568,7 +577,7 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
               const b = botOf(r.bot_id)
               const held = pausedOf(r.bot_id)
               if (editing?.id === r.id) return (
-                <RoutineForm key={r.id} inline={r} skills={skillRows.data ?? []} draft={editing.draft} setDraft={d => setEditing({ ...editing, draft: d })} bots={bots} onCancel={() => setEditing(null)}
+                <RoutineForm chatId={chatId} chatName={here?.title} key={r.id} inline={r} skills={skillRows.data ?? []} draft={editing.draft} setDraft={d => setEditing({ ...editing, draft: d })} bots={bots} onCancel={() => setEditing(null)}
                   onSave={() => update(r, formValues(editing.draft))}
                   banner={editing.advice && <DraftBanner kicker="Suggested change" title={editing.advice.title} testId="advice-draft">
                     <ul className="rf-banner-change">{editing.advice.change.map(c => <li key={c.field}><b>{c.field}:</b> {c.from} → {c.to}</li>)}</ul>
@@ -598,9 +607,12 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
                       onClick={() => { setRunningId(r.id); invoke<string>('run_routine', { chatId, id: r.id }).then(() => setErr(null), e => setErr(String(e))).finally(() => { setRunningId(null); rows.reload(); stats.reload() }) }}>
                       <Icon name="play" size={13} />{runningId === r.id ? 'Running…' : 'Run now'}
                     </button>
-                    <button className="btn btn-ghost btn-sm icon-btn" title="Rehearse, edit or delete" aria-label="More for this routine" aria-haspopup="menu"
+                    <button className="btn btn-ghost btn-sm icon-btn" title="Check access, rehearse, edit or delete" aria-label="More for this routine" aria-haspopup="menu"
                       onClick={e => { const b = e.currentTarget.getBoundingClientRect(); setMore({ x: b.right - 190, y: b.bottom + 4, id: r.id }) }}><Icon name="more" size={16} /></button>
                   </div>
+                  {access === r.id && <RoutineAccess key={JSON.stringify(r)} chatId={chatId} chatName={here?.title} routineId={r.id}
+                    openSettings={draft || editing || setup ? undefined : openSettings} onClose={() => setAccess(null)}
+                    onRehearse={rehearsal && !rehearsal.r ? undefined : () => rehearse(r.id)} />}
                 </div>
               )
             })}
@@ -609,9 +621,10 @@ export function RoutinesView({ chatId, bots, initialRoutine }: { chatId: number;
       )}
 
       {more && (() => { const r = list.find(x => x.id === more.id); return r && <Menu at={more} name="Routine" onClose={() => setMore(null)} items={[
-                      ['play', 'Rehearse', () => { setMore(null); rehearse(r.id) }],
+                      ['shield', 'Check access', () => { setMore(null); setAccess(r.id) }],
+                      ['play', 'Rehearse…', () => { setMore(null); setAccess(r.id) }],
                       // A one-off has no schedule to edit: change its words by asking the bot, or delete it.
-                      ...(r.once ? [] : [['pencil', 'Edit', () => { setMore(null); setEditing({ id: r.id, draft: draftOf(r) }) }] as [string, string, () => void]]),
+                      ...(r.once ? [] : [['pencil', 'Edit', () => { setMore(null); setAccess(null); setEditing({ id: r.id, draft: draftOf(r) }) }] as [string, string, () => void]]),
                       ['trash', 'Delete…', () => { setMore(null); void ask('Delete this routine?', 'Delete', true).then(ok => { if (ok) void invoke('delete_routine', { chatId, id: r.id }).then(rows.reload, e => setErr(String(e))) }) }],
                     ]} /> })()}
       {!draft && !setup && <>

@@ -1936,6 +1936,7 @@ impl Host {
                 }
                 ok(out)
             }
+            "routine_access" => ok(tools::routine_access(&self.db, serde_json::from_value(a.clone())?)?),
             "routine_preview" => ok(crate::db::routine_preview(&arg::<String>(a, "cron")?, crate::db::now(), arg::<Option<i64>>(a, "ends")?.unwrap_or(0))?),
             // The editor uses a distinct command so an older remote server can't silently ignore the end or
             // delivery settings and start a routine with defaults. Keep the existing commands for other clients.
