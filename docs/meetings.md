@@ -44,6 +44,29 @@ A call that stays on your phone can't be heard by the computer. Take it on the c
 Mac (Continuity), Phone Link on Windows. Then it's transcribed like any other call. On speakerphone next to the
 computer it also works, but everything reads as **You** (both voices come through the microphone).
 
+## Bookmarks and questions
+
+During a call, choose **Mark this moment**. A private timestamp appears above the transcript. Click it during
+the call or in the saved meeting to review the two minutes leading up to that point. The × removes a bookmark.
+Deleting a meeting clears its bookmarks. Bookmarks stay separate from notes and summaries.
+
+To check a decision without sharing the whole meeting, choose **Review last 2 minutes** or **Choose lines**.
+Adjust **From** and **Through** and read the selected words. The preview stays fixed as new speech arrives.
+Close and reopen it to include newer lines. You can select up to 100 lines and 16 KB of transcript text.
+
+1. Type a question such as “Which date did we agree on?”
+2. Check the receiving bot, provider and model. This uses a bot configured on this computer, even if you are
+   connected to a Mimir server. For command-line providers the signed-in account is the one used by that program.
+3. Choose **Ask about excerpt** to spend AI tokens. Mimir sends the question and selected words with fixed
+   quoting instructions. Speaker labels, times, meeting title, notes, bookmarks, chat history and bot persona
+   are excluded. Names or other private details spoken in the selected words are still shared.
+4. The answer is a single matching transcript line with its local timestamp, or an indication that the
+   passage lacks an answer or agreement. Check the quote in context. Mimir verifies the words, but the AI
+   can still pick the wrong line. Closing the excerpt clears the answer.
+
+Questions cannot use tools, make reminders or send follow-ups. Activity records the run and its usage.
+The separate **When it ends** and **Summarise with** options still use the full meeting for notes.
+
 ## Permissions
 
 - **macOS** asks for the **Microphone** and, for the call's sound, for **System Audio Recording** the first time (it's

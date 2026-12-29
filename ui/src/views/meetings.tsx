@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { copyText, inDesktop, invoke, keystore, localInvoke, platform, remoteServer } from '../api'
+import { mmss } from '../format'
+import { MeetingExcerpt, type MeetingLine } from './meeting-excerpt'
 import { SaveTask } from './capture'
 import { Markdown } from '../markdown'
 import { ask, askText, tell, Icon, Switch } from '../ui'
 import { useLoad, LOCAL } from '../shared'
 import type { Bot } from '../types'
-
-type MeetingLine = { ts: number; who: string; text: string }
 
 type MeetingStatus = { recording: boolean; started_at: number; lines: MeetingLine[]; sources: string[]; pending: number; error?: string | null; warning?: string | null; mic_warning?: string | null; preparing?: string | null; meeting_id?: number | null }
 
@@ -18,8 +18,6 @@ type MeetingRow = { id: number; title: string; started_at: number; ended_at: num
 /** "You", a name the person gave, "Speaker 2" once voices are told apart, else "Others". */
 const speaker = (who: string, names: Record<string, string> = {}) =>
   who === 'you' ? 'You' : who.startsWith('others:') ? names[who] ?? `Speaker ${who.slice(7)}` : 'Others'
-
-const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 
 /** A transcript as plain text, for copying and for handing to a bot. */
 const transcriptText = (lines: MeetingLine[], start: number, names: Record<string, string> = {}) =>
@@ -130,6 +128,7 @@ export function MeetingsView({ bots, onSent, initialMeeting }: { bots: Bot[]; on
         {st?.error && <p className="error" style={{ margin: 0 }}>{st.error}</p>}
         {recording && [st!.mic_warning, st!.warning].filter(Boolean).map(w => <div key={w!} className="howto"><Icon name="alert" /><span>{w}</span></div>)}
       </div>
+      {recording && st!.meeting_id && <MeetingExcerpt key={st!.meeting_id} id={st!.meeting_id} start={st!.started_at} lines={st!.lines} bots={localBots} />}
       {recording && st!.meeting_id && <LiveNotes id={st!.meeting_id} />}
       {recording && st!.lines.length > 0 && <Transcript lines={st!.lines} start={st!.started_at} />}
       {saved.length > 0 && <>
@@ -142,7 +141,7 @@ export function MeetingsView({ bots, onSent, initialMeeting }: { bots: Bot[]; on
           </button>
         )) : <span className="hint">Nothing said matches.</span>}</div>}
         <div className="mem-list">{saved.map(m => (
-          <SavedMeeting key={m.id} m={m} open={open === m.id} toggle={() => setOpen(open === m.id ? null : m.id)} bots={bots} onSent={onSent} onChange={list.reload} />
+          <SavedMeeting key={m.id} m={m} open={open === m.id} toggle={() => setOpen(open === m.id ? null : m.id)} bots={bots} localBots={localBots} onSent={onSent} onChange={list.reload} />
         ))}</div>
       </>}
     </>
@@ -184,7 +183,7 @@ function Transcript({ lines, start, names, onName }: { lines: MeetingLine[]; sta
 
 const meetingTitle = (m: Pick<MeetingRow, 'title' | 'started_at'>) => m.title || `Meeting, ${new Date(m.started_at * 1000).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}`
 
-function SavedMeeting({ m, open, toggle, bots, onSent, onChange }: { m: MeetingRow; open: boolean; toggle: () => void; bots: Bot[]; onSent: (bot: number) => void; onChange: () => void }) {
+function SavedMeeting({ m, open, toggle, bots, localBots, onSent, onChange }: { m: MeetingRow; open: boolean; toggle: () => void; bots: Bot[]; localBots: Bot[]; onSent: (bot: number) => void; onChange: () => void }) {
   const detail = useLoad(() => open ? localInvoke<{ lines: MeetingLine[]; commitments: Commitment[] }>('meeting', { action: 'get', id: m.id }) : Promise.resolve(null), [open, m.id, m.summary], 60000)
   const [title, setTitle] = useState(m.title)
   const [jotted, setJotted] = useState(m.notes ?? '')
@@ -225,6 +224,7 @@ function SavedMeeting({ m, open, toggle, bots, onSent, onChange }: { m: MeetingR
         {!!detail.data?.commitments.length && <Commitments m={m} items={detail.data.commitments} bot={bot} bots={bots} onChange={detail.reload} />}
         <textarea className="input meeting-notes" placeholder="Your notes (what mattered to you)" aria-label="Your notes" value={jotted} rows={Math.min(8, Math.max(2, jotted.split('\n').length))}
           onChange={e => setJotted(e.target.value)} onBlur={() => { if (jotted !== m.notes) localInvoke('meeting', { action: 'notes', id: m.id, notes: jotted }).then(onChange, e => setNote(String(e))) }} />
+        <MeetingExcerpt id={m.id} start={m.started_at} end={m.ended_at} lines={lines} bots={localBots} />
         {lines.length ? <Transcript lines={lines} start={m.started_at} names={m.speakers} onName={key => {
           askText(`Who is ${speaker(key, m.speakers)}?`, m.speakers?.[key] ?? '').then(name => {
             if (name !== null) localInvoke('meeting', { action: 'speaker', id: m.id, key, name }).then(onChange, e => setNote(String(e)))

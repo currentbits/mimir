@@ -1851,6 +1851,105 @@ check('both cancellations are recorded', await until(async () => sql(`SELECT cou
   await p.keyboard.press('Control+k'); await box.fill('zebra'); await box.press('Escape')
   check('⌘K: Escape closes it and gives focus back', !(await box.count()) && await p.evaluate(() => document.activeElement?.tagName === 'TEXTAREA'))
 }
+// Shared desktop shell for meeting and voice checks. Each gets its own window and local storage.
+async function desktopWindow() {
+  const dc = await b.newContext({ viewport: { width: 1280, height: 860 }, timezoneId })
+  const dk = await dc.newPage()
+  dk.on('pageerror', e => errs.push('desktop: ' + e.message))
+  await dk.addInitScript(() => {
+    localStorage.setItem('mimir.onboarded', '1')
+    window.dictates = []; window.cancels = 0
+    window.__TAURI_INTERNALS__ = { metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } }, transformCallback: () => 0,
+      invoke: async (cmd, a) => {
+        if (cmd !== 'api') return null
+        if (a.cmd === 'dictate') { window.dictates.push(a.args.action); return a.args.action === 'stop' ? '' : null }
+        if (a.cmd === 'selftest') return false
+        if (a.cmd === 'meeting') return { recording: false }
+        const r = await fetch('/api/' + a.cmd, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer testtoken-abcdefghijklmnop' }, body: JSON.stringify(a.args ?? {}) })
+        const j = await r.json(); if (!r.ok) throw j.error; return j
+      } }
+    const synth = new EventTarget(); synth.getVoices = () => [{ name: 'Local', lang: 'en-GB', localService: true }]; synth.speak = () => {}; synth.cancel = () => { window.cancels++ }
+    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true })
+    window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t } }
+  })
+  return { dc, dk }
+}
+
+// A meeting does not need the optional dictation service.
+{
+  const { dc, dk } = await desktopWindow()
+  await dk.goto(`${SERVER}/#bot-1`)
+  // Live meeting and its saved copy. The desktop bridge is the only destination for excerpt requests.
+  await dk.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__
+    const invoke = bridge.invoke
+    const start = Math.floor(Date.now() / 1000) - 180
+    const lines = [
+      { ts: start + 5, who: 'you', text: 'Private preamble' },
+      { ts: start + 110, who: 'others', text: 'How about Monday?' },
+      { ts: start + 150, who: 'you', text: 'Or Tuesday?' },
+    ]
+    const row = { id: 33, started_at: start, ended_at: start + 180, notes: 'Private notes', title: 'Planning', words: 12 }
+    let marks = [], recording = true
+    window.excerptRequests = []
+    window.decide = () => lines.push({ ts: start + 179, who: 'you', text: 'Agreed on Wednesday.' })
+    bridge.invoke = async (cmd, a) => {
+      if (cmd !== 'api' || a.cmd !== 'meeting') return invoke(cmd, a)
+      const args = a.args
+      switch (args.action) {
+        case 'list': return [row]
+        case 'get': return { lines, commitments: [] }
+        case 'stop': recording = false; return { recording, meeting_id: row.id }
+        case 'status': return { recording, started_at: start, meeting_id: row.id, lines: [...lines], sources: ['Mic'], pending: 0 }
+        case 'engine': return { engine: 'local' }
+        case 'mics': return { mics: [] }
+        case 'offer': return false
+        case 'mark': marks = [start + 180]; return marks
+        case 'marks': return marks
+        case 'unmark': marks = marks.filter(t => t !== args.ts); return marks
+        case 'excerpt_account': return 'Desktop account · Example AI'
+        case 'ask_excerpt': {
+          const r = args.request
+          window.excerptRequests.push(r)
+          const line = r.lines.find(l => l.text === 'Agreed on Wednesday.')
+          return line ? { result: 'quote', ts: line.ts, text: line.text } : { result: 'no_agreement' }
+        }
+        default: return {}
+      }
+    }
+  })
+  const meetButton = name => dk.getByRole('button', { name, exact: true })
+  await dk.locator('.rail-tool[aria-label="Meetings"]').click()
+  await meetButton('Mark this moment').click()
+  await dk.locator('.passage-mark').waitFor()
+  await meetButton('Review last 2 minutes').click()
+  const passage = dk.locator('.passage-review')
+  await passage.getByText('Goes to Desktop account · Example AI').waitFor()
+  await passage.getByLabel('Question').fill('Which date did we agree on?')
+  await dk.evaluate(() => window.decide())
+  await dk.locator('.transcript').getByText('Agreed on Wednesday.').waitFor()
+  check('live preview stays fixed and previewing or bookmarking sends nothing',
+    await passage.locator('.passage-words > div').count() === 2 && !await dk.evaluate(() => window.excerptRequests.length))
+  await meetButton('Ask about excerpt').click()
+  await passage.getByText('No agreement in this excerpt.').waitFor()
+  const excerpt = await dk.evaluate(() => window.excerptRequests[0])
+  check('two proposed dates return no agreement and only the reviewed lines are selected',
+    excerpt.lines.map(l => l.text).join(' ') === 'How about Monday? Or Tuesday?' && excerpt.account === 'Desktop account · Example AI')
+  await meetButton('Close excerpt').click()
+  await dk.locator('.meeting-card').getByRole('button', { name: 'Stop', exact: true }).click()
+  await dk.locator('.mem-list .passage-mark').getByText('3:00').click()
+  await passage.getByRole('combobox', { name: 'From', exact: true }).selectOption('3')
+  await passage.getByLabel('Question').fill('When?')
+  await meetButton('Ask about excerpt').click()
+  await passage.locator('.passage-answer').waitFor()
+  check('a saved bookmark reopens the passage and a narrower question returns a timestamped quote',
+    (await passage.locator('.passage-answer').innerText()).includes('2:59 “Agreed on Wednesday.”') &&
+    await dk.evaluate(() => window.excerptRequests[1].lines.length === 1))
+  await meetButton('Close excerpt').click()
+  await meetButton('Remove bookmark at 3:00').click()
+  await dk.locator('.passage-mark').waitFor({ state: 'hidden' })
+  await dc.close()
+}
 // Dictation in a browser: Chromium's fake microphone (a beep) is recorded, decoded and resampled by the page, and the
 // fake AI's speech-to-text writes it out (the server runs with OPENAI_BASE_URL at the fake AI, as in CI). The words go
 // in at the cursor and nothing is sent; the microphone is let go of every time. Then Read aloud, with a stand-in for
@@ -2078,32 +2177,15 @@ else {
   await pc.close()
   // The desktop app's push-to-talk stops a reply being read too. Its shell stood in for: the app's commands go to this
   // server, push-to-talk's own ("dictate") are only counted.
-  const dc = await b.newContext({ viewport: { width: 1280, height: 860 }, timezoneId })
-  const dk = await dc.newPage()
-  dk.on('pageerror', e => errs.push('desktop: ' + e.message))
-  await dk.addInitScript(() => {
-    localStorage.setItem('mimir.onboarded', '1')
-    window.dictates = []; window.cancels = 0
-    window.__TAURI_INTERNALS__ = { metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } }, transformCallback: () => 0,
-      invoke: async (cmd, a) => {
-        if (cmd !== 'api') return null
-        if (a.cmd === 'dictate') { window.dictates.push(a.args.action); return a.args.action === 'stop' ? '' : null }
-        if (a.cmd === 'selftest') return false
-        if (a.cmd === 'meeting') return { recording: false }
-        const r = await fetch('/api/' + a.cmd, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer testtoken-abcdefghijklmnop' }, body: JSON.stringify(a.args ?? {}) })
-        const j = await r.json(); if (!r.ok) throw j.error; return j
-      } }
-    const synth = new EventTarget(); synth.getVoices = () => [{ name: 'Local', lang: 'en-GB', localService: true }]; synth.speak = () => {}; synth.cancel = () => { window.cancels++ }
-    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true })
-    window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t } }
-  })
+  const { dc, dk } = await desktopWindow()
   await dk.goto(`${SERVER}/#bot-1`); await dk.locator(`#m${ids[0]}`).waitFor(); await dk.locator(`#m${ids[0]}`).hover()
   await dk.locator(`#m${ids[0]} .msg-tools button[aria-label="Read aloud"]`).click()
   const talkAt = await dk.getByRole('button', { name: 'Hold to talk' }).boundingBox()
   await dk.mouse.move(talkAt.x + talkAt.width / 2, talkAt.y + talkAt.height / 2); await dk.mouse.down()
   check('read aloud: the desktop app’s push-to-talk stops it', await until(() => dk.evaluate(() => window.dictates.includes('start')), 3000)
     && await until(async () => !await dk.locator(`#m${ids[0]} .msg-tools button[aria-label="Stop reading aloud"]`).count() && await dk.evaluate(() => window.cancels > 0), 3000))
-  await dk.mouse.up(); await dc.close()
+  await dk.mouse.up()
+  await dc.close()
   sql(`DELETE FROM messages WHERE id IN (${ids.join(',')})`); fs.rmSync(`${media}/sent-0-abc-trip.pdf`)
 }
 // Phone: every control is at least 44 px to a finger, or has a 44 px touch area that answers 21 px from its middle

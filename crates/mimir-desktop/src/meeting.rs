@@ -266,9 +266,9 @@ impl Meeting {
         let id = {
             let mut st = self.status.lock().unwrap();
             if let Some(id) = st.meeting_id {
-                // Nothing said, and no notes typed either: nothing worth keeping.
+                // Keep even a quiet meeting if the person wrote notes or marked a moment.
                 let noted = db.meetings().ok().and_then(|v| v.into_iter().find(|m| m["id"] == id)).is_some_and(|m| !m["notes"].as_str().unwrap_or("").trim().is_empty());
-                if st.lines.is_empty() && !noted {
+                if st.lines.is_empty() && !noted && db.meeting_marks(id, st.started_at, None).is_ok_and(|marks| marks.is_empty()) {
                     let _ = db.meeting_delete(id);
                     let _ = std::fs::remove_file(tape_path(&db.dir(), id));
                     st.meeting_id = None;

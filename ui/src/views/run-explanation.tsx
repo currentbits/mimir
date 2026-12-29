@@ -52,6 +52,7 @@ function why(run: Run, title: string, routine: Routine | undefined, routinesKnow
   if (run.status === 'missed') return `A scheduled run was due.${schedule}`
   switch (run.trigger) {
     case 'message': return 'A message in this chat started it.'
+    case 'meeting': return 'You asked about a reviewed meeting excerpt. The answer stays in that view.'
     case 'project': return 'A project request started it.'
     case 'routine': return routine
       ? `This was a run of routine #${routine.id}.${schedule}`
@@ -108,7 +109,7 @@ export function explainRun(run: Run, o: { title: string; routine?: Routine; rout
   if (doing) facts.push({ key: 'did', label: run.status === 'running' ? 'So far' : 'What it did', text: doing })
   const next: Step[] = []
   const routineRun = run.trigger === 'routine'
-  const needsYou = run.trigger !== 'rehearsal' && run.trigger !== 'project'
+  const needsYou = run.trigger !== 'rehearsal' && run.trigger !== 'project' && run.trigger !== 'meeting'
   const asking = o.calls?.some(c => ASKED.has(c.decision) && !c.ok)
   const blocked = o.calls?.some(c => !ALLOWED.has(c.decision))
   const failedTool = o.calls?.find(c => !c.ok && ALLOWED.has(c.decision) && !ASKED.has(c.decision))
