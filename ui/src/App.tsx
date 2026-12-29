@@ -213,6 +213,7 @@ function Main() {
   }
   const openTasks = (target?: number | 'projects' | 'following' | 'finished') => { go('tasks'); setFocus(target?.toString()) }
   // An item, or only a chat's things (`chat:<id>`, from its Memory page).
+  const openTracker = (id?: number) => { go('library'); setFocus(id ? `tracker:${id}` : 'trackers') }
   const openLibrary = (item?: ItemRef, chat?: number) => { go('library'); setFocus(item ? itemKey(item) : chat !== undefined ? `chat:${chat}` : undefined) }
   // Following and Finished are in Tasks: older links and buttons that ask the inbox for them land there.
   const openInbox = (f?: string) => {
@@ -797,7 +798,7 @@ function Main() {
             <button type="button" className="phone-find" onClick={() => setPalette(true)} aria-label="Search or do something"><Icon name="search" size={19} /></button>
             {!bots.data && bots.error ? <p role="alert" className="error">{bots.error} <button className="btn btn-sm" onClick={bots.reload}>Retry</button></p>
               : !bots.data ? <LoadingRows label="Loading your bots" />
-              : <TodayView openTasks={openTasks} active={!pageOpen} inbox={inbox.data} troubled={troubled} bots={botList} inboxError={inbox.error} retryInbox={inbox.reload} chatName={chatName} openBot={openBot} openChat={openChat} openInbox={openInbox} talkTo={talkTo} />}
+              : <TodayView openTracker={openTracker} openTasks={openTasks} active={!pageOpen} inbox={inbox.data} troubled={troubled} bots={botList} inboxError={inbox.error} retryInbox={inbox.reload} chatName={chatName} openBot={openBot} openChat={openChat} openInbox={openInbox} talkTo={talkTo} />}
           </div>
         )}
 
@@ -812,7 +813,7 @@ function Main() {
             <ChatView key={`chat-${chat.chat_id}-${incognito && chat.chat_id === LOCAL}-${botChat ? current : 'all'}`} only={botChat} message={jump?.tab === 'chat' ? jump : undefined} prefill={prefill} chat={chat} bots={botList} onTurn={chats.reload}
               incognito={incognito && chat.chat_id === LOCAL} setIncognito={setIncognito} openBot={openBot} openSettings={openSettings} top={top}
               botId={chatBot ?? undefined} onBot={setChatBot} troubleOf={id => troubleOf(statusOf(id))} busy={busy.data ?? undefined} asks={asksHere} onDecided={inbox.reload} openLibrary={openLibrary}
-              openTracker={id => { go('library'); setFocus(`tracker:${id}`) }}
+              openTracker={openTracker}
               group={chat.channel === 'group' ? membersOf(chat.chat_id) ?? [] : undefined} />
           )}
         </div>
@@ -839,7 +840,7 @@ function Main() {
               librarySource={focus?.startsWith('projects:') ? itemOf(focus.slice(9)) ?? undefined : undefined}
               initial={focus?.startsWith('project') ? 'projects' : focus === 'following' || focus === 'finished' ? focus : Number(focus) || undefined} />}
             {/* One view whatever is open: opening another item, or going back to the list, is a change of focus (kept for Back). */}
-            {view === 'library' && <LibraryView tracker={focus?.startsWith('tracker:') ? Number(focus.slice(8)) : undefined} onUseInProject={key => { go('tasks'); setFocus(`projects:${key}`) }} initial={itemOf(focus)} chat={focus?.startsWith('chat:') ? Number(focus.slice(5)) : undefined} bots={botList} openChat={openChat} talkTo={talkTo}
+            {view === 'library' && <LibraryView showTrackers={focus === 'trackers'} tracker={focus?.startsWith('tracker:') ? Number(focus.slice(8)) : undefined} onUseInProject={key => { go('tasks'); setFocus(`projects:${key}`) }} initial={itemOf(focus)} chat={focus?.startsWith('chat:') ? Number(focus.slice(5)) : undefined} bots={botList} openChat={openChat} talkTo={talkTo}
               chatName={id => chatName(list.find(c => c.chat_id === id) ?? { chat_id: id, title: '', memories: 0, channel: 'local' })}
               onFocus={f => { const p = nav.previous(); if (p && spotKey(p) === spotKey({ ...spot, focus: f })) nav.back(); else setFocus(f) }} />}
             {view === 'inbox' && <InboxView key={inboxN} focus={focus} loadError={inbox.error} data={inbox.data} troubled={troubled} reload={inbox.reload} chats={list} chatName={chatName} openBot={openBot} openChat={openChat} openSettings={q => q ? openSettings(q) : go('settings')} />}

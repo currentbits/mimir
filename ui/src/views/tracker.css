@@ -14,6 +14,10 @@
 .track-diff { max-height: 250px; overflow-y: auto; margin: 8px 0; padding: 0; list-style: none; }
 .track-diff li { padding: 6px 0; border-bottom: 1px solid var(--line); }
 .track-diff b { display: block; }
+.track-star { color: var(--accent); }
+.track-today { gap: 5px; }
+.track-today .field-label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.track-today .select { flex: 1 1 165px; }
 .track-note { display: block; white-space: pre-wrap; min-width: 100px; max-width: 200px; color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
 .track-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .tracker .track-actions > :is(.input, .select) { flex: 1 1 130px; }

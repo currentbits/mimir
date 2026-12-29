@@ -33,6 +33,44 @@ pub(super) fn migrate_trackers(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+// Both Today and Library poll. Compute counts when a snapshot or shortlist changes so neither
+// screen needs to decode every saved table (or load any private notes) on each read.
+pub(super) fn migrate_tracker_reviews(c: &Connection) -> Result<()> {
+    if !c
+        .prepare("SELECT 1 FROM pragma_table_info('trackers') WHERE name='unreviewed'")?
+        .exists([])?
+    {
+        c.execute_batch(
+            "ALTER TABLE trackers ADD COLUMN unreviewed INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE trackers ADD COLUMN starred_changes INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE trackers ADD COLUMN today_mode TEXT NOT NULL DEFAULT 'all';",
+        )?;
+        let mut st = c.prepare("SELECT id,data FROM trackers ORDER BY id")?;
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            let data: Data = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+            let (total, starred) = data.changes();
+            c.execute(
+                "UPDATE trackers SET unreviewed=?2,starred_changes=?3 WHERE id=?1",
+                params![row.get::<_, i64>(0)?, total, starred],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub(super) struct TrackerUpdate {
+    id: i64,
+    bot_id: i64,
+    title: String,
+    checked: i64,
+    failed: bool,
+    unreviewed: i64,
+    starred_changes: i64,
+    today_mode: String,
+}
+
 type Table = Vec<Vec<String>>;
 
 #[derive(Serialize, Deserialize)]
@@ -62,6 +100,28 @@ struct Data {
 impl Data {
     fn keys(&self) -> impl Iterator<Item = &String> {
         self.rows.iter().skip(1).map(|row| &row[self.key])
+    }
+
+    // A reordering, a filter, a private note or a change that reverted since review counts as zero.
+    fn changes(&self) -> (i64, i64) {
+        let mut before: BTreeMap<_, _> = self.baseline.iter().skip(1).map(|row| (&row[self.key], row)).collect();
+        let picked: HashSet<_> = self.view.picked.iter().collect();
+        let mut total = 0;
+        let mut starred = 0;
+        let mut count = |key: &String| {
+            total += 1;
+            starred += i64::from(picked.contains(key));
+        };
+        for row in self.rows.iter().skip(1) {
+            let key = &row[self.key];
+            if before.remove(key) != Some(row) {
+                count(key);
+            }
+        }
+        for key in before.keys() {
+            count(key);
+        }
+        (total, starred)
     }
 
     fn set_view(&mut self, mut view: View) -> Result<()> {
@@ -163,10 +223,11 @@ fn read(c: &Connection, id: i64, revision: i64) -> Result<(i64, Data, Option<i64
 }
 
 fn apply(c: &Connection, id: i64, data: &Data, changed: bool) -> Result<()> {
+    let (total, starred) = data.changes();
     c.execute(
-        "UPDATE trackers SET data=?2, checked=?3, changed=CASE WHEN ?4 THEN ?3 ELSE changed END,
+        "UPDATE trackers SET data=?2, unreviewed=?5, starred_changes=?6, checked=?3, changed=CASE WHEN ?4 THEN ?3 ELSE changed END,
         revision=revision+1, pending_run=NULL,issue=NULL WHERE id=?1",
-        params![id, serde_json::to_string(data)?, now(), changed],
+        params![id, serde_json::to_string(data)?, now(), changed, total, starred],
     )?;
     Ok(())
 }
@@ -187,6 +248,7 @@ struct Save {
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Edit {
     Review,
+    Today { mode: String },
     View { view: View },
     Note { row: String, text: String },
     Move { from: String, to: String },
@@ -197,14 +259,43 @@ enum Edit {
 }
 
 impl Db {
+    // Unlike the recent run log, this is relative to each tracker's explicit review, independent
+    // of when the user last visited Today. Failed refreshes leave the last good counts intact.
+    pub(super) fn tracker_updates(&self, limit: usize) -> Result<Vec<TrackerUpdate>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT id,bot_id,title,checked,issue IS NOT NULL,unreviewed,starred_changes,today_mode
+            FROM trackers WHERE unreviewed>0 AND (today_mode='all' OR (today_mode='starred' AND starred_changes>0))
+            ORDER BY changed DESC,id DESC LIMIT ?1",
+        )?;
+        let updates = st
+            .query_map([limit as i64], |r| {
+                Ok(TrackerUpdate {
+                    id: r.get(0)?,
+                    bot_id: r.get(1)?,
+                    title: r.get(2)?,
+                    checked: r.get(3)?,
+                    failed: r.get(4)?,
+                    unreviewed: r.get(5)?,
+                    starred_changes: r.get(6)?,
+                    today_mode: r.get(7)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(updates)
+    }
+
     pub(crate) fn trackers(&self) -> Result<Value> {
         let c = self.c();
-        let mut st = c.prepare("SELECT id,bot_id,title,revision,checked,changed,routine_id,issue FROM trackers ORDER BY checked DESC,id DESC")?;
+        let mut st = c.prepare(
+            "SELECT id,bot_id,title,revision,checked,changed,routine_id,issue,unreviewed,starred_changes FROM trackers ORDER BY checked DESC,id DESC",
+        )?;
         let rows = st
             .query_map([], |r| {
                 Ok(json!({"id":r.get::<_,i64>(0)?,"bot_id":r.get::<_,i64>(1)?,"title":r.get::<_,String>(2)?,
             "revision":r.get::<_,i64>(3)?,"checked":r.get::<_,i64>(4)?,"changed":r.get::<_,i64>(5)?,
-            "routine_id":r.get::<_,Option<i64>>(6)?,"issue":r.get::<_,Option<String>>(7)?}))
+            "routine_id":r.get::<_,Option<i64>>(6)?,"issue":r.get::<_,Option<String>>(7)?,
+            "unreviewed":r.get::<_,i64>(8)?,"starred_changes":r.get::<_,i64>(9)?}))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Value::Array(rows))
@@ -214,13 +305,13 @@ impl Db {
         let c = self.c();
         let mut item: Value = c
             .query_row(
-                "SELECT bot_id,title,revision,checked,changed,routine_id,managed,issue,data FROM trackers WHERE id=?1",
+                "SELECT bot_id,title,revision,checked,changed,routine_id,managed,issue,data,today_mode FROM trackers WHERE id=?1",
                 [id],
                 |r| {
                     Ok(
                         json!({"id":id,"bot_id":r.get::<_,i64>(0)?,"title":r.get::<_,String>(1)?,"revision":r.get::<_,i64>(2)?,
                 "checked":r.get::<_,i64>(3)?,"changed":r.get::<_,i64>(4)?,"routine_id":r.get::<_,Option<i64>>(5)?,
-                "managed":r.get::<_,bool>(6)?,"issue":r.get::<_,Option<String>>(7)?,"data":r.get::<_,String>(8)?}),
+                "managed":r.get::<_,bool>(6)?,"issue":r.get::<_,Option<String>>(7)?,"data":r.get::<_,String>(8)?,"today_mode":r.get::<_,String>(9)?}),
                     )
                 },
             )
@@ -303,6 +394,12 @@ impl Db {
                 data.baseline.clone_from(&data.rows);
                 data.baseline_at = now();
             }
+            Edit::Today { mode } => {
+                if !matches!(mode.as_str(), "all" | "starred" | "off") {
+                    bail!("choose all changes, starred rows only or off");
+                }
+                tx.execute("UPDATE trackers SET today_mode=?2 WHERE id=?1", params![id, mode])?;
+            }
             Edit::View { view } => data.set_view(view)?,
             Edit::Note { row, text } => {
                 if !data.keys().any(|k| k == &row) && !data.notes.contains_key(&row) {
@@ -374,9 +471,10 @@ impl Db {
                 )?;
             }
         }
+        let (total, starred) = data.changes();
         tx.execute(
-            "UPDATE trackers SET data=?2,revision=revision+1 WHERE id=?1",
-            params![id, serde_json::to_string(&data)?],
+            "UPDATE trackers SET data=?2,revision=revision+1,unreviewed=?3,starred_changes=?4 WHERE id=?1",
+            params![id, serde_json::to_string(&data)?, total, starred],
         )?;
         tx.commit()?;
         Ok(json!(id))
@@ -460,6 +558,83 @@ mod tests {
         let run = db.run_start(1, 0, "routine", Some(r), "test")?;
         db.run_finish(run, Ok(&Usage::default()))?;
         db.refresh_trackers(run, text)
+    }
+
+    #[test]
+    fn tracker_today_respects_reviews_and_saved_stars() -> Result<()> {
+        let (db, id) = setup("today")?;
+        let today = || -> Result<Value> { Ok(serde_json::to_value(db.today(Some(now()), None)?)?["tracker_updates"].clone()) };
+        let r = db.routine_create(1, 0, "0 8 * * *", "test", true)?.id;
+        edit(&db, id, json!({"action":"link","routine_id":r}))?;
+        edit(&db, id, json!({"action":"note","row":"North","text":"private detail"}))?;
+        refresh(&db, r, "|Shop|Price|\n|West|$60|\n|North|$80|\n|South|$70|")?;
+        assert_eq!(today()?, json!([]));
+        refresh(&db, r, &START.replace("$70", "$75"))?;
+        let snapshot = db.tracker(id)?;
+        let updates = today()?;
+        assert_eq!(updates[0]["unreviewed"], 1, "includes rows hidden by a filter");
+        assert_eq!(updates[0]["starred_changes"], 0);
+        for private in ["private detail", "North", "$75"] {
+            assert!(!updates.to_string().contains(private));
+        }
+        assert_eq!(db.tracker(id)?, snapshot, "visiting Today is read-only");
+        edit(&db, id, json!({"action":"today","mode":"starred"}))?;
+        assert_eq!(today()?, json!([]));
+        assert_eq!(db.trackers()?[0]["unreviewed"], 1);
+        assert!(
+            db.update_tracker(&json!({"id":id,"revision":snapshot["revision"],"action":"today","mode":"off"}))
+                .is_err()
+        );
+        assert!(edit(&db, id, json!({"action":"today","mode":"invalid"})).is_err());
+        refresh(&db, r, "| Shop | Price |\n| South | $75 |\n| West | $60 |\n| East | $50 |")?;
+        assert_eq!(today()?[0]["unreviewed"], 3, "added, changed and missing");
+        assert_eq!(today()?[0]["starred_changes"], 1, "missing starred row counts");
+        edit(
+            &db,
+            id,
+            json!({"action":"view","view":{"picked":["South"],"only":true,"sort":null,"query":""}}),
+        )?;
+        assert_eq!(today()?[0]["starred_changes"], 2, "saved stars and missing stars both count");
+        refresh(&db, r, "No table")?;
+        assert_eq!(today()?[0]["failed"], true);
+        assert_eq!(today()?[0]["starred_changes"], 2);
+        edit(&db, id, json!({"action":"today","mode":"off"}))?;
+        assert_eq!(today()?, json!([]));
+        assert_eq!(db.tracker(id)?["routine_id"], r);
+        assert!(!db.routine(r)?.unwrap().paused);
+        edit(&db, id, json!({"action":"today","mode":"all"}))?;
+        refresh(&db, r, START)?;
+        assert_eq!(today()?, json!([]), "back to the baseline");
+        refresh(&db, r, &START.replace("$80", "$99"))?;
+        assert_eq!(today()?[0]["failed"], false);
+        edit(&db, id, json!({"action":"review"}))?;
+        assert_eq!(today()?, json!([]));
+        assert_eq!(db.trackers()?[0]["unreviewed"], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn tracker_reviews_backfill_existing_manual_changes() -> Result<()> {
+        let (db, id) = setup("upgrade")?;
+        let reply = START.replace("$80", "$90");
+        db.log(1, 0, "assistant", &reply, None)?;
+        db.save_tracker(&json!({"id":id,"revision":1,"bot_id":1,"message_id":db.messages(0,1)?[0].id,"rows":tables(&reply)[0]}))?;
+        let before = db.tracker(id)?;
+        assert_eq!(db.trackers()?[0]["starred_changes"], 1);
+        let path = db.c().path().unwrap().to_string();
+        db.c().execute_batch(
+            "ALTER TABLE trackers DROP COLUMN unreviewed;
+            ALTER TABLE trackers DROP COLUMN starred_changes;
+            ALTER TABLE trackers DROP COLUMN today_mode;
+            PRAGMA user_version=29;",
+        )?;
+        drop(db);
+        let db = Db::open(Path::new(&path))?;
+        assert_eq!(db.tracker(id)?, before);
+        let updates = db.tracker_updates(1)?;
+        assert_eq!((updates[0].unreviewed, updates[0].starred_changes), (1, 1));
+        assert_eq!(db.trackers()?[0]["unreviewed"], 1);
+        Ok(())
     }
 
     #[test]

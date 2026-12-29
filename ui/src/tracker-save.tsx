@@ -4,7 +4,13 @@ import { plain, savedView, type TableView } from './comparison.core'
 import { Icon } from './ui'
 
 export type TrackerSource = { bot: number; message: number; open: (id: number) => void }
-export type TrackerRow = { id: number; revision: number; title: string; bot_id: number; checked: number; changed: number; routine_id: number | null; issue: string | null }
+export type TrackerRow = {
+  id: number; revision: number; title: string; bot_id: number; checked: number; changed: number; routine_id: number | null; issue: string | null
+}
+export type TrackerSummary = TrackerRow & { unreviewed: number; starred_changes: number }
+export type TrackerUpdate = Pick<TrackerSummary, 'id' | 'title' | 'bot_id' | 'checked' | 'unreviewed' | 'starred_changes'> & {
+  today_mode: 'all' | 'starred'; failed: boolean
+}
 export function TrackButton({ source, rows, view }: { source: TrackerSource; rows: string[][]; view: TableView }) {
   const [open, setOpen] = useState(false)
   const [choices, setChoices] = useState<TrackerRow[]>([])

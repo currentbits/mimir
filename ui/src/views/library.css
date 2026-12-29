@@ -60,6 +60,9 @@
 .lib-name { font-size: 14px; font-weight: 550; line-height: 1.38; overflow-wrap: anywhere; }
 .lib-meta, .lib-about { display: flex; flex-wrap: wrap; gap: 2px 0; color: var(--text-3); font-size: 12px; line-height: 1.5; }
 .lib-meta > span + span::before, .lib-about > span + span::before { content: "·"; margin: 0 6px; }
+.lib-update { color: var(--accent); font-weight: 550; }
+.lib-changes { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 13px; cursor: pointer; }
+.lib-changes input { accent-color: var(--accent); }
 .lib-outside { color: var(--pending); }
 .lib-more { justify-self: center; }
 
