@@ -42,21 +42,9 @@ function Notes({ t, busy, update }: Controls) {
   const { rows, key, notes } = t.data
   const keys = rows.slice(1).map(r => r[key])
   const missing = Object.keys(notes).filter(k => !keys.includes(k))
-  const [active, setActive] = useState(keys[0])
-  const [text, setText] = useState(() => Object.hasOwn(notes, active) ? notes[active] : '')
-  const [target, setTarget] = useState('')
-  const choose = (row: string) => {
-    setActive(row)
-    setText(Object.hasOwn(notes, row) ? notes[row] : '')
-    setTarget('')
-  }
-  const move = async () => {
-    if (target && await ask(`Move the note from “${active}” to “${target}”?`, 'Move note') &&
-      await update({ action: 'move', from: active, to: target })) {
-      setActive(target)
-      setTarget('')
-    }
-  }
+  const [selected, choose] = useState(keys[0])
+  const active = keys.includes(selected) || missing.includes(selected) ? selected : keys[0]
+  const saved = Object.hasOwn(notes, active) ? notes[active] : ''
   return <details className="track-fold">
     <summary>Private notes · {Object.keys(notes).length}{missing.length > 0 && ` · ${missing.length} on missing rows`}</summary>
     <div className="track-stack">
@@ -64,21 +52,39 @@ function Notes({ t, busy, update }: Controls) {
       <label className="field-label">Row<select className="select" value={active} onChange={e => choose(e.target.value)}>
         {[...keys, ...missing].map(k => <option key={k} value={k}>{k}{missing.includes(k) && ' (missing)'}</option>)}
       </select></label>
-      <label className="field-label">Private note<textarea className="textarea" maxLength={1000} value={text} onChange={e => setText(e.target.value)} /></label>
-      <div className="track-actions">
-        <button type="button" className="btn" disabled={busy || (!text.trim() && !Object.hasOwn(notes, active))}
-          onClick={async () => { if (await update({ action: 'note', row: active, text }) && !text.trim()) choose(keys[0]) }}>
-          {text.trim() || !Object.hasOwn(notes, active) ? 'Save note' : 'Remove note'}</button>
-      </div>
-      {missing.includes(active) && <div className="track-actions">
-        <select className="select" aria-label="Move note to" value={target} onChange={e => setTarget(e.target.value)}>
-          <option value="">Move saved note to…</option>
-          {keys.filter(k => !Object.hasOwn(notes,k)).map(k => <option key={k} value={k}>{k}</option>)}
-        </select>
-        <button type="button" className="btn" disabled={busy || !target || text !== notes[active]} onClick={move}>Move note</button>
-      </div>}
+      {/* Reload changes to this note even when the table is identical. Unrelated revisions keep the draft. */}
+      <NoteEditor key={JSON.stringify([active, saved])} active={active} saved={saved} keys={keys} notes={notes}
+        busy={busy} update={update} choose={choose} />
     </div>
   </details>
+}
+
+function NoteEditor({ active, saved, keys, notes, busy, update, choose }: {
+  active: string; saved: string; keys: string[]; notes: Snapshot['notes']; busy: boolean; update: Update; choose: (row: string) => void
+}) {
+  const [text, setText] = useState(saved)
+  const [target, setTarget] = useState('')
+  const move = async () => {
+    if (target && await ask(`Move the note from “${active}” to “${target}”?`, 'Move note') &&
+      await update({ action: 'move', from: active, to: target })) {
+      choose(target)
+    }
+  }
+  return <>
+    <label className="field-label">Private note<textarea className="textarea" maxLength={1000} value={text} onChange={e => setText(e.target.value)} /></label>
+    <div className="track-actions">
+      <button type="button" className="btn" disabled={busy || (!text.trim() && !Object.hasOwn(notes, active))}
+        onClick={async () => { if (await update({ action: 'note', row: active, text }) && !text.trim()) choose(keys[0]) }}>
+        {text.trim() || !Object.hasOwn(notes, active) ? 'Save note' : 'Remove note'}</button>
+    </div>
+    {!keys.includes(active) && <div className="track-actions">
+      <select className="select" aria-label="Move note to" value={target} onChange={e => setTarget(e.target.value)}>
+        <option value="">Move saved note to…</option>
+        {keys.filter(k => !Object.hasOwn(notes,k)).map(k => <option key={k} value={k}>{k}</option>)}
+      </select>
+      <button type="button" className="btn" disabled={busy || !target || text !== saved} onClick={move}>Move note</button>
+    </div>}
+  </>
 }
 
 function Refresh({ t, busy, update }: Controls) {
