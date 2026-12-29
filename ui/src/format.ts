@@ -41,6 +41,7 @@ export function dayLabel(ts: number) {
   return (d.getFullYear() === now.getFullYear() ? LONG : LONG_Y).format(d)
 }
 
+export const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 export const fullTime = (ts: number) => FULL_TIME.format(new Date(ts * 1000))
 
 /** A routine's end: "Thu 30 Oct" when it's through that day (23:59), else the date and time. */

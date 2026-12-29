@@ -14,7 +14,7 @@ import { markRead } from './routine-advice'
 type Totals = { runs: number; errors: number; tokens_in: number; tokens_out: number; cost_usd: number }
 
 /** What started a run, in a word or two. */
-export const RUN_TITLE: Record<Run['trigger'], string> = { message: 'Reply', project: 'Project request', routine: 'Routine', rehearsal: 'Rehearsal', tidy: 'Memory tidy-up', delegated: 'Task from another bot', reported: 'Report on a handed-over task', import: 'Memory import', know_me: 'Getting to know you', check: 'Checked a suggestion', catch_up: 'Chat title' }
+export const RUN_TITLE: Record<Run['trigger'], string> = { message: 'Reply', meeting: 'Meeting question', project: 'Project request', routine: 'Routine', rehearsal: 'Rehearsal', tidy: 'Memory tidy-up', delegated: 'Task from another bot', reported: 'Report on a handed-over task', import: 'Memory import', know_me: 'Getting to know you', check: 'Checked a suggestion', catch_up: 'Chat title' }
 
 /** Runs Mimir does for itself rather than for something asked (the server's HOUSEKEEPING): Activity tucks them away. */
 export const HOUSEKEEPING = new Set<Run['trigger']>(['tidy', 'catch_up', 'import', 'check', 'know_me'])

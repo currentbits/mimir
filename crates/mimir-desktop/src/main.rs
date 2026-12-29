@@ -209,6 +209,28 @@ async fn api(app: AppHandle, host: State<'_, Host>, cmd: String, args: Value) ->
                 Ok(json!({"meeting_mic": host.db.setting("meeting_mic").ok().flatten(), "meeting_notes": host.db.setting("meeting_notes").ok().flatten()}))
             }
             // Meetings live in this computer's Mimir (they're recorded here), even when the app shows a server.
+            "marks" | "mark" | "unmark" => {
+                let id = args["id"].as_i64().ok_or("choose a meeting")?;
+                let start = args["start"].as_i64().ok_or("missing meeting start")?;
+                let change = match action {
+                    "mark" => {
+                        let st = m.status();
+                        if !st.recording || st.meeting_id != Some(id) || st.started_at != start {
+                            return Err("this meeting has ended".into());
+                        }
+                        Some((mimir_core::db::now().max(start), true))
+                    }
+                    "unmark" => Some((args["ts"].as_i64().ok_or("choose a bookmark")?, false)),
+                    _ => None,
+                };
+                host.db.meeting_marks(id, start, change).map(|v| json!(v)).map_err(|e| format!("{e:#}"))
+            }
+            "excerpt_account" => host.db.meeting_account(args["bot_id"].as_i64().ok_or("choose a bot")?)
+                .map(|v| json!(v)).map_err(|e| format!("{e:#}")),
+            "ask_excerpt" => {
+                let request = serde_json::from_value(args["request"].clone()).map_err(|e| e.to_string())?;
+                Box::pin(host.db.ask_excerpt(request)).await.map_err(|e| format!("{e:#}"))
+            }
             "list" => host.db.meetings().map(|v| json!(v)).map_err(|e| format!("{e:#}")),
             "search" => host.db.meeting_search(args["query"].as_str().unwrap_or(""), 50)
                 .map(|v| json!(v.into_iter().map(|(id, title, started_at, ts, who, text)| json!({"id": id, "title": title, "started_at": started_at, "ts": ts, "who": who, "text": text})).collect::<Vec<_>>()))

@@ -1157,6 +1157,21 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 
 /* Meetings: the recorder card, the live transcript (you vs others) and saved meetings. */
 .meeting-card { display: grid; gap: 10px; padding: 14px 16px; border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-sm); border: 0.5px solid var(--line); margin-bottom: 14px; }
+.meeting-passage, .passage-review, .passage-review label { display: grid; min-width: 0; gap: 10px; }
+.meeting-passage { margin: 12px 0; overflow-wrap: anywhere; }
+.passage-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.passage-actions strong + .hint { margin-right: auto; }
+.passage-mark { display: inline-flex; background: var(--sunken); border-radius: 9px; font-variant-numeric: tabular-nums; }
+.passage-mark .btn + .btn { padding-inline: 5px; }
+.passage-review { background: var(--surface); padding: 14px; border: 1px solid var(--line); border-radius: 14px; font-size: 13px; }
+.passage-review label { gap: 5px; font-weight: 500; }
+.passage-review :is(.input, .select) { min-width: 0; width: 100%; }
+.passage-range { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 8px; }
+.passage-words { display: grid; gap: 8px; max-height: 240px; overflow: auto; background: var(--sunken); border-radius: 10px; padding: 12px; }
+.passage-words > div { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 6px; white-space: pre-wrap; line-height: 1.5; }
+.passage-words .mono { color: var(--text-2); font: 12px/1.6 var(--mono); }
+.passage-destination .hint { margin-top: 4px; }
+.passage-answer { padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--sunken); border-radius: 4px 10px 10px 4px; }
 .meeting-card.live { border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
 .mc-head { display: flex; align-items: center; gap: 10px; }
 .mc-head .btn { margin-left: auto; }

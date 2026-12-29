@@ -2103,7 +2103,77 @@ else {
   await dk.mouse.move(talkAt.x + talkAt.width / 2, talkAt.y + talkAt.height / 2); await dk.mouse.down()
   check('read aloud: the desktop app’s push-to-talk stops it', await until(() => dk.evaluate(() => window.dictates.includes('start')), 3000)
     && await until(async () => !await dk.locator(`#m${ids[0]} .msg-tools button[aria-label="Stop reading aloud"]`).count() && await dk.evaluate(() => window.cancels > 0), 3000))
-  await dk.mouse.up(); await dc.close()
+  await dk.mouse.up()
+  // Live meeting and its saved copy. The desktop bridge is the only destination for excerpt requests.
+  await dk.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__
+    const invoke = bridge.invoke
+    const start = Math.floor(Date.now() / 1000) - 180
+    const lines = [
+      { ts: start + 5, who: 'you', text: 'Private preamble' },
+      { ts: start + 110, who: 'others', text: 'How about Monday?' },
+      { ts: start + 150, who: 'you', text: 'Or Tuesday?' },
+    ]
+    const row = { id: 33, started_at: start, ended_at: start + 180, notes: 'Private notes', title: 'Planning', words: 12 }
+    let marks = [], recording = true
+    window.excerptRequests = []
+    window.decide = () => lines.push({ ts: start + 179, who: 'you', text: 'Agreed on Wednesday.' })
+    bridge.invoke = async (cmd, a) => {
+      if (cmd !== 'api' || a.cmd !== 'meeting') return invoke(cmd, a)
+      const args = a.args
+      switch (args.action) {
+        case 'list': return [row]
+        case 'get': return { lines, commitments: [] }
+        case 'stop': recording = false; return { recording, meeting_id: row.id }
+        case 'status': return { recording, started_at: start, meeting_id: row.id, lines: [...lines], sources: ['Mic'], pending: 0 }
+        case 'engine': return { engine: 'local' }
+        case 'mics': return { mics: [] }
+        case 'offer': return false
+        case 'mark': marks = [start + 180]; return marks
+        case 'marks': return marks
+        case 'unmark': marks = marks.filter(t => t !== args.ts); return marks
+        case 'excerpt_account': return 'Desktop account · Example AI'
+        case 'ask_excerpt': {
+          const r = args.request
+          window.excerptRequests.push(r)
+          const line = r.lines.find(l => l.text === 'Agreed on Wednesday.')
+          return line ? { result: 'quote', ts: line.ts, text: line.text } : { result: 'no_agreement' }
+        }
+        default: return {}
+      }
+    }
+  })
+  const meetButton = name => dk.getByRole('button', { name, exact: true })
+  await dk.locator('.rail-tool[aria-label="Meetings"]').click()
+  await meetButton('Mark this moment').click()
+  await dk.locator('.passage-mark').waitFor()
+  await meetButton('Review last 2 minutes').click()
+  const passage = dk.locator('.passage-review')
+  await passage.getByText('Goes to Desktop account · Example AI').waitFor()
+  await passage.getByLabel('Question').fill('Which date did we agree on?')
+  await dk.evaluate(() => window.decide())
+  await dk.locator('.transcript').getByText('Agreed on Wednesday.').waitFor()
+  check('live preview stays fixed and previewing or bookmarking sends nothing',
+    await passage.locator('.passage-words > div').count() === 2 && !await dk.evaluate(() => window.excerptRequests.length))
+  await meetButton('Ask about excerpt').click()
+  await passage.getByText('No agreement in this excerpt.').waitFor()
+  const excerpt = await dk.evaluate(() => window.excerptRequests[0])
+  check('two proposed dates return no agreement and only the reviewed lines are selected',
+    excerpt.lines.map(l => l.text).join(' ') === 'How about Monday? Or Tuesday?' && excerpt.account === 'Desktop account · Example AI')
+  await meetButton('Close excerpt').click()
+  await dk.locator('.meeting-card').getByRole('button', { name: 'Stop', exact: true }).click()
+  await dk.locator('.mem-list .passage-mark').getByText('3:00').click()
+  await passage.getByRole('combobox', { name: 'From', exact: true }).selectOption('3')
+  await passage.getByLabel('Question').fill('When?')
+  await meetButton('Ask about excerpt').click()
+  await passage.locator('.passage-answer').waitFor()
+  check('a saved bookmark reopens the passage and a narrower question returns a timestamped quote',
+    (await passage.locator('.passage-answer').innerText()).includes('2:59 “Agreed on Wednesday.”') &&
+    await dk.evaluate(() => window.excerptRequests[1].lines.length === 1))
+  await meetButton('Close excerpt').click()
+  await meetButton('Remove bookmark at 3:00').click()
+  await dk.locator('.passage-mark').waitFor({ state: 'hidden' })
+  await dc.close()
   sql(`DELETE FROM messages WHERE id IN (${ids.join(',')})`); fs.rmSync(`${media}/sent-0-abc-trip.pdf`)
 }
 // Phone: every control is at least 44 px to a finger, or has a 44 px touch area that answers 21 px from its middle

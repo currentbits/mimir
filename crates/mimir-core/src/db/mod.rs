@@ -25,6 +25,7 @@ mod goals;
 mod grants;
 mod groups;
 mod meetings;
+mod meeting_excerpts;
 mod memory;
 mod messages;
 mod opportunities;
@@ -54,6 +55,7 @@ pub use goals::*;
 pub use grants::*;
 pub use groups::*;
 pub use meetings::*;
+pub use meeting_excerpts::*;
 pub use memory::*;
 pub use messages::*;
 pub use outbox::*;
@@ -81,7 +83,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 28;
+pub(crate) const VERSION: i64 = 29;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -317,6 +319,9 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 28 {
         trackers::migrate_trackers(c)?;
+    }
+    if v < 29 {
+        c.execute_batch("CREATE TABLE IF NOT EXISTS meeting_marks(meeting_id INTEGER NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(meeting_id, ts))")?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {

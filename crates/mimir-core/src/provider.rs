@@ -257,6 +257,10 @@ impl Provider {
 /// The Anthropic API key, when the bot's page says to use it (`api_credits:<bot>`: "limit" or "routines"), with whether
 /// this run starts on it: a routine (nobody watching) on a bot set to run routines on the monthly API credits.
 fn api_credits(ctx: &ToolCtx) -> Option<(String, bool)> {
+    // An isolated meeting question is approved for the displayed account only.
+    if ctx.incognito() && ctx.tools_off {
+        return None;
+    }
     let mode = ctx.db.setting(&format!("api_credits:{}", ctx.bot_id)).ok()?.filter(|m| !m.is_empty())?;
     Some((crate::host::api_key("anthropic")?, mode == "routines" && ctx.unattended))
 }

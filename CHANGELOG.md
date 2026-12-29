@@ -4,6 +4,11 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Meeting bookmarks and questions
+- **Mark this moment** saves a private timestamp during a call. Reopen it later to review the preceding two minutes.
+- On desktop, select transcript lines and check the receiving AI account before asking a question. Answers quote a
+  timestamped line or say when the excerpt lacks evidence. Asking never starts a follow-up.
+
 ### Saved comparisons
 - Choose **Track this in Library** under a comparison table in the built-in chat. Keep your shortlist,
   filter, sort and private notes. See what changed across all rows since your last review.

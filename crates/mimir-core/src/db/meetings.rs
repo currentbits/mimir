@@ -109,10 +109,14 @@ impl Db {
     }
 
     pub fn meeting_delete(&self, id: i64) -> Result<bool> {
-        let c = self.c();
+        let mut conn = self.c();
+        let c = conn.transaction()?;
+        c.execute("DELETE FROM meeting_marks WHERE meeting_id=?1", [id])?;
         c.execute("DELETE FROM meeting_lines WHERE meeting_id=?1", [id])?;
         c.execute("DELETE FROM settings WHERE key=?1", [format!("meeting_follow:{id}")])?;
-        Ok(c.execute("DELETE FROM meetings WHERE id=?1", [id])? > 0)
+        let deleted = c.execute("DELETE FROM meetings WHERE id=?1", [id])? > 0;
+        c.commit()?;
+        Ok(deleted)
     }
 }
 
