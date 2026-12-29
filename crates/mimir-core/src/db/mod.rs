@@ -38,6 +38,7 @@ mod today;
 mod unread;
 pub(crate) use today::MY_CHATS;
 mod tasks;
+mod trackers;
 mod project_sources;
 mod projects;
 
@@ -80,7 +81,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 27;
+pub(crate) const VERSION: i64 = 28;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -313,6 +314,9 @@ fn migrate(c: &Connection) -> Result<()> {
             c.execute_batch("ALTER TABLE project_replies ADD COLUMN task_id INTEGER")?;
         }
         c.execute_batch("CREATE INDEX IF NOT EXISTS project_reply_task ON project_replies(task_id, id) WHERE task_id IS NOT NULL")?;
+    }
+    if v < 28 {
+        trackers::migrate_trackers(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {

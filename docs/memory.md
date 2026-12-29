@@ -102,7 +102,7 @@ directory" of its own, like `~/.mimir/workspace`: that's only where it starts, a
 
 **Library** (in the sidebar, on a phone under **More**, or Ctrl+K / ⌘K) holds what all your bots made for you, newest
 first: the files in your chats' workspaces and in each bot's own folder, the cards pinned in your chats, files bots
-sent you, and replies you kept. Filter by kind (All, Files, Cards, Kept, Sent) or by bot, or type part of a name. Open
+sent you, replies you kept and saved comparisons. Filter by kind (All, Trackers, Files, Cards, Kept, Sent) or by bot, or type part of a name. Open
 one to read it (Markdown as it's meant to look, a card's checklist you can tick, a photo as a photo, anything else to
 download), copy it, open its chat, open its folder (desktop app) or delete it. Nothing from a guest's chat, a family
 group, incognito or a chat API token is in it.
@@ -126,7 +126,36 @@ group, incognito or a chat API token is in it.
 | Files bots wrote, kept replies, cards | Until you (or a bot) delete them |
 | Earlier versions of a file | The last 20 per file; they count towards the chat's 50 MB, and go when the file is deleted |
 | Earlier versions of a card | The last 20 per card (only a bot's rewrite makes one, not your ticks); they go when the card is removed |
+| Trackers and their private notes | Until you delete the tracker or its bot |
 | Files bots sent | 60 days, then deleted with the photos (the Library says when each one goes) |
+
+## Saved trackers
+
+In the built-in chat, ask for a Markdown comparison table with at least three data rows and two columns.
+Choose **Track this in Library**, name it and pick a column with a stable, unique value for each row.
+For example, match by product ID if two shops can use the same name. The tracker saves the full table
+along with the current filter, sort and stars. A chart made by the chart tool needs a separate Markdown
+table to track its values.
+
+Open **Library → Trackers** to see saved values. Filtering, sorting, charting and reopening the tracker
+use no AI tokens. **Save view** keeps changes to your filter, sort and shortlist. **Private notes** stay
+in the tracker, outside the bot’s instructions and spreadsheet exports. If an identifier changes, the old
+note stays under the missing row until you choose where to move it.
+
+The change list compares every row with the **Reviewed snapshot**, even when a filter hides it. Three
+updates while you’re away still give you one comparison. Missing rows are listed separately from changed
+values. **Mark all reviewed** replaces that snapshot with the latest successful one.
+
+- **Manual update.** On a new table from the same bot, choose **Track this in Library** and select the
+  existing tracker under **Save to**. Keep the column headings and their order the same.
+- **Automatic refresh.** Link an existing recurring routine from that bot, or create a daily or Monday
+  Quiet routine. For a new routine, write the instructions yourself, including where to look and which
+  columns to return. Review the schedule, permissions and potential AI usage before enabling it.
+  The new routine logs results in Activity. An existing routine keeps its delivery settings.
+- **Failed check.** If the routine fails, needs approval, returns duplicate identifiers or omits the
+  matching table, you’ll still see the last good values with their timestamp. Rehearsals never update a tracker.
+- **Stop refreshing.** Disconnecting or deleting the tracker pauses a routine created for it. A routine
+  you linked separately keeps running. Manage or delete the routine itself in **Routines**.
 
 ## Changing and removing
 

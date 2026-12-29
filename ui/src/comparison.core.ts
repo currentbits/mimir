@@ -231,3 +231,11 @@ export function fingerprint(rows: string[][]): string {
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) }
   return (h >>> 0).toString(36) + ':' + s.length
 }
+
+/** Tracker preferences follow row keys across reordering. The in-memory table uses row indexes. */
+export type TrackerView = { query: string; sort: Sort; picked: string[]; only: boolean }
+export type TableView = Omit<TrackerView, 'picked'> & { picked: ReadonlySet<number> }
+
+export function savedView(rows: string[][], key: number, view: TableView): TrackerView {
+  return { ...view, picked: [...view.picked].map(i => rows[i + 1][key]).sort() }
+}

@@ -419,6 +419,11 @@ async fn turn_with_start(provider: &Provider, ctx: &ToolCtx, trigger: Trigger<'_
     };
     if let Err(e) = logged {
         eprintln!("run log: {e:#}");
+    } else if kind == "routine" && ctx.chat_id == host::LOCAL_CHAT
+        && let Ok((text, _)) = &out
+        && let Err(e) = ctx.db.refresh_trackers(run, text)
+    {
+        eprintln!("tracker refresh: {e:#}");
     }
     task.finish();
     // The chat's title and "so far" line, by the routine model, after the reply is out. Not for a guest mode reply,

@@ -5,6 +5,7 @@
 // Small tables stay plain; see `interactive` in comparison.core. A table a chart makes sense for (or a `chart` tool's
 // numbers) also switches to a chart (chart.tsx).
 import './comparison.css'
+import { TrackButton, type TrackerSource } from './tracker-save'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { copyText, saveDownload } from './api'
 import { Icon, tell } from './ui'
@@ -12,7 +13,7 @@ import { Chart } from './chart'
 import { fromTable, type ChartData } from './chart.core'
 import {
   FILTER_ROWS, decimalOf, kindOf, matches, nextSort, plain, sortRows, toCsv, toTsv, visibleRows,
-  type ColumnKind, type Sort,
+  savedView, type ColumnKind, type Sort, type TrackerView,
 } from './comparison.core'
 
 const HAS_LINK = /\[[^\]\n]+\]\(https?:\/\/|https?:\/\//
@@ -24,10 +25,12 @@ type Props = {
   render: (md: string) => ReactNode[]
   /** A `chart` tool's numbers: shown as a chart first, with this table a tap away. */
   chart?: ChartData
+  source?: TrackerSource
+  tracked?: { key: number; view: TrackerView; notes: Record<string, string>; save: (view: TrackerView) => void; busy: boolean }
 }
 
 /** Mount it with `key={fingerprint(rows)}`: new content starts from a clean sort, filter and shortlist. */
-export function ComparisonTable({ rows: all, render, chart: given }: Props) {
+export function ComparisonTable({ rows: all, render, chart: given, source, tracked }: Props) {
   const header = useMemo(() => all[0] ?? [], [all])
   const body = useMemo(() => all.slice(1), [all])
   const width = header.length
@@ -36,10 +39,18 @@ export function ComparisonTable({ rows: all, render, chart: given }: Props) {
   const marks = useMemo(() => header.map((_, j) => decimalOf(body.map(r => plain(r[j] ?? '')))), [header, body])
   const names = useMemo(() => header.map((h, j) => plain(h) || `Column ${j + 1}`), [header])
 
-  const [sort, setSort] = useState<Sort>(null)
-  const [query, setQuery] = useState('')
-  const [picked, setPicked] = useState<ReadonlySet<number>>(() => new Set())
-  const [onlyPicked, setOnlyPicked] = useState(false)
+  const [sort, setSort] = useState<Sort>(tracked?.view.sort ?? null)
+  const [query, setQuery] = useState(tracked?.view.query ?? '')
+  const [picked, setPicked] = useState<ReadonlySet<number>>(() => {
+    const keys = new Set(tracked?.view.picked)
+    return new Set(body.flatMap((r, i) => tracked && keys.has(r[tracked.key]) ? [i] : []))
+  })
+  const [onlyPicked, setOnlyPicked] = useState(tracked?.view.only ?? false)
+  const state = { query, picked, only: onlyPicked, sort }
+  const current = tracked && savedView(all, tracked.key, state)
+  const changed = tracked && current && (current.query !== tracked.view.query || current.only !== tracked.view.only ||
+    current.sort?.col !== tracked.view.sort?.col || current.sort?.dir !== tracked.view.sort?.dir ||
+    JSON.stringify(current.picked) !== JSON.stringify(tracked.view.picked.filter(k => body.some(r => r[tracked.key] === k)).sort()))
   const [done, setDone] = useState<'copy' | 'csv' | null>(null)
   const [said, setSaid] = useState('')
   // Only offered where a chart makes sense; the table stays the default for a table the bot wrote.
@@ -50,7 +61,7 @@ export function ComparisonTable({ rows: all, render, chart: given }: Props) {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
 
-  const showOnly = onlyPicked && picked.size > 0
+  const showOnly = onlyPicked && (picked.size > 0 || !!tracked?.view.picked.length)
   const order = useMemo(() => sortRows(body, sort, kinds, marks)
     .filter(i => (!showOnly || picked.has(i)) && matches(body[i], query)), [body, sort, kinds, marks, showOnly, picked, query])
   const narrowed = order.length !== body.length
@@ -98,14 +109,14 @@ export function ComparisonTable({ rows: all, render, chart: given }: Props) {
             <button type="button" className={charted ? 'on' : undefined} aria-pressed={charted} onClick={() => show('chart')}>Chart</button>
           </div>
         )}
-        {!charted && body.length >= FILTER_ROWS && (
+        {!charted && (tracked || body.length >= FILTER_ROWS) && (
           <label className="cmp-filter">
             <Icon name="search" size={13} />
             <input className="input" type="search" value={query} placeholder="Filter rows" aria-label="Filter rows"
               onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery('') } }} />
           </label>
         )}
-        {!charted && picked.size > 0 && (
+        {!charted && (picked.size > 0 || showOnly) && (
           <button type="button" className={`cmp-chip${showOnly ? ' on' : ''}`} aria-pressed={showOnly} onClick={() => setOnlyPicked(v => !v)}
             title={showOnly ? 'Show every row' : 'Show only shortlisted rows'}>
             <Star on={showOnly} />Shortlist<span className="cmp-n">{picked.size}</span>
@@ -125,10 +136,11 @@ export function ComparisonTable({ rows: all, render, chart: given }: Props) {
         </button>
         </span>
       </div>
+      {tracked && current && changed && <div className="track-actions"><button type="button" className="btn btn-sm" disabled={tracked.busy} onClick={() => tracked.save(current)}>Save view</button><span className="hint">Keep this filter, sort and shortlist.</span></div>}
       <span id={hint} className="cmp-sr">Press to sort; press again to reverse, a third time for the original order.</span>
       <span className="cmp-sr" role="status" aria-live="polite">{said}</span>
 
-      {charted ? <Chart data={drawn} /> : <div className="md-table cmp-scroll"><table>
+      {charted ? <>{tracked && narrowed && <p className="hint">Chart includes all rows. Filters apply to the table.</p>}<Chart data={drawn} /></> : <div className="md-table cmp-scroll"><table>
         <thead><tr>
           <th scope="col" className="cmp-pick"><span className="cmp-sr">Shortlist</span></th>
           {header.map((c, j) => {
@@ -159,18 +171,21 @@ export function ComparisonTable({ rows: all, render, chart: given }: Props) {
                   </button>
                 </td>
                 {Array.from({ length: Math.max(width, r.length) }, (_, k) =>
-                  <td key={k} className={kinds[k] === 'number' ? 'num' : undefined}>{render(r[k] ?? '')}</td>)}
+                  <td key={k} className={kinds[k] === 'number' ? 'num' : undefined}>{render(r[k] ?? '')}
+                    {tracked && k === tracked.key && Object.hasOwn(tracked.notes, r[k]) && <small className="track-note">{tracked.notes[r[k]]}</small>}
+                  </td>)}
               </tr>
             )
           })}
           {!order.length && (
             <tr><td colSpan={width + 1} className="cmp-empty">
-              {query ? <>No rows match “{query}”.</> : 'No rows to show.'}{' '}
+              {query ? <>No rows match “{query}”.</> : showOnly ? 'No shortlisted rows in this update.' : 'No rows to show.'}{' '}
               <button type="button" className="cmp-link" onClick={clear}>Show all rows</button>
             </td></tr>
           )}
         </tbody>
       </table></div>}
+      {source && <TrackButton source={source} rows={all} view={state} />}
     </div>
   )
 }

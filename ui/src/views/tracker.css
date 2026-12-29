@@ -1,0 +1,26 @@
+.tracker, .track-save, .track-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; overflow-wrap: anywhere; }
+.tracker, .track-save { color: var(--text-2); font-size: 13px; line-height: 1.5; }
+.track-save { padding: 14px; background: var(--hover); border-radius: var(--radius); margin-top: 8px; }
+.tracker :is(.lib-title, b, summary) { color: var(--text); }
+.tracker p { margin: 0; }
+.track-stats { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); padding: 12px 0; border-radius: var(--radius); background: var(--hover); }
+.track-stats > div { padding: 0 12px; font-size: 12px; }
+.track-stats > div + div { border-left: 1px solid var(--line); }
+.track-stats b { display: block; font-size: 21px; font-variant-numeric: tabular-nums; }
+.track-stats > div:nth-child(2) b { color: var(--accent); }
+.track-fold { border-top: 1px solid var(--line); }
+.track-fold > summary { cursor: pointer; min-height: 44px; padding: 12px 0; font-weight: 600; }
+.track-warning { border-left: 3px solid var(--pending); padding: 8px 12px; background: var(--pending-soft); }
+.track-diff { max-height: 250px; overflow-y: auto; margin: 8px 0; padding: 0; list-style: none; }
+.track-diff li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.track-diff b { display: block; }
+.track-note { display: block; white-space: pre-wrap; min-width: 100px; max-width: 200px; color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+.track-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tracker .track-actions > :is(.input, .select) { flex: 1 1 130px; }
+:is(.track-stack, .track-save) :is(.input, .textarea, .select) { width: 100%; max-width: 100%; min-width: 0; min-height: 44px; font-size: 16px; }
+:is(.track-stack, .track-save) .field-label { min-width: 0; }
+.tracker .md { min-width: 0; }
+.tracker .track-stack code { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (pointer: coarse), (max-width: 760px) {
+  .track-this.btn, .tracker .btn, .track-save .btn { min-height: 44px; }
+}

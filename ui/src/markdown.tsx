@@ -84,7 +84,7 @@ export function openLink(e: React.MouseEvent<HTMLAnchorElement>) {
 
 const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\s][^*\n]*\*)|((?<![\w])_[^_\s][^_\n]*_(?![\w]))|(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))|(https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]'"])/g
 
-function inline(text: string): ReactNode[] {
+export function inline(text: string): ReactNode[] {
   const out: ReactNode[] = []
   let last = 0
   let k = 0
@@ -118,7 +118,7 @@ const lines = (at: Lines) => `${at[0]}-${at[1]}`
 
 // memo: a chat redraws on every poll, and its old replies haven't changed.
 // onTick: checklist items can be ticked (a pinned card), with the line's number and text as written.
-export const Markdown = memo(function Markdown({ text, caret, onTick }: { text: string; caret?: boolean; onTick?: (line: number, was: string) => void }) {
+export const Markdown = memo(function Markdown({ text, caret, onTick, tracker }: { tracker?: import('./tracker-save').TrackerSource; text: string; caret?: boolean; onTick?: (line: number, was: string) => void }) {
   const bs = blocks(text)
   const src = text.replace(/\r/g, '').split('\n')
   const item = (it: { text: string; line: number }) => {
@@ -149,7 +149,7 @@ export const Markdown = memo(function Markdown({ text, caret, onTick }: { text: 
               return <div key={`${i}:${fingerprint(b.rows)}`} data-lines={at}><ComparisonTable rows={rows} render={inline} chart={drawn} /></div>
             }
             const title = b.chart?.title ? <p className="md-h">{b.chart.title}</p> : null
-            return !end && interactive(b.rows) ? <div key={`${i}:${fingerprint(b.rows)}`} data-lines={at}>{title}<ComparisonTable rows={b.rows} render={inline} /></div> : (
+            return !end && interactive(b.rows) ? <div key={`${i}:${fingerprint(b.rows)}`} data-lines={at}>{title}<ComparisonTable source={b.chart ? undefined : tracker} rows={b.rows} render={inline} /></div> : (
             <div key={i} className="md-table" data-lines={at}>{title}<table>
               <thead><tr data-lines={lines([b.at_rows[0], b.at_rows[0]])}>{b.rows[0]?.map((c, j) => <th key={j}>{inline(c)}</th>)}</tr></thead>
               <tbody>{b.rows.slice(1).map((r, j) => <tr key={j} data-lines={lines([b.at_rows[j + 1], b.at_rows[j + 1]])}>{r.map((c, k) => <td key={k}>{inline(c)}</td>)}</tr>)}</tbody>

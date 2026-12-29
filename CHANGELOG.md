@@ -4,6 +4,12 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Saved comparisons
+- Choose **Track this in Library** under a comparison table in the built-in chat. Keep your shortlist,
+  filter, sort and private notes. See what changed across all rows since your last review.
+- Update the tracker from a new reply or schedule a refresh after checking access and expected AI usage.
+  A failed check leaves the last good snapshot visible.
+
 ### Checking routine access
 - **Check access** in the editor or a saved routine’s **⋯** menu shows what the bot can read, what
   would need approval and what is blocked. Try an example website or recipient without contacting it.

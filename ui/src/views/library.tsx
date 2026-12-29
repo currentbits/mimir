@@ -10,6 +10,8 @@ import { useLoad } from '../shared'
 import { ask, Empty, Icon, tell } from '../ui'
 import { diffLines, folded, said } from '../diff.core'
 import { Commentable } from './comment'
+import { TrackerDetail } from './tracker'
+import type { TrackerRow } from '../tracker-save'
 import './library.css'
 
 type Section = 'file' | 'card' | 'kept' | 'sent'
@@ -19,10 +21,10 @@ export type ShelfItem = {
 }
 type Opened = { item: ShelfItem; text: string | null; data?: string | null; folder?: string | null }
 type Version = { id: string; at: number; outside: boolean; size: number }
-type Filter = 'all' | Section
+type Filter = 'all' | 'tracker' | Section
 
 const FILTERS: { id: Filter; label: string; icon: string }[] = [
-  { id: 'all', label: 'All', icon: 'archive' }, { id: 'file', label: 'Files', icon: 'file' }, { id: 'card', label: 'Cards', icon: 'pin' },
+  { id: 'all', label: 'All', icon: 'archive' }, { id: 'tracker', label: 'Trackers', icon: 'clock' }, { id: 'file', label: 'Files', icon: 'file' }, { id: 'card', label: 'Cards', icon: 'pin' },
   { id: 'kept', label: 'Kept', icon: 'check' }, { id: 'sent', label: 'Sent', icon: 'attach' },
 ]
 const ICON: Record<Section, string> = { file: 'file', card: 'pin', kept: 'check', sent: 'attach' }
@@ -44,9 +46,10 @@ function download(o: Opened) {
   done.then(where => tell(`Saved ${name} to ${where}.`), e => tell(`Couldn't save it: ${e}`))
 }
 
-export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, onFocus, onUseInProject }: {
+export function LibraryView({ initial, tracker, chat, bots, openChat, talkTo, chatName, onFocus, onUseInProject }: {
   onUseInProject: (key: string) => void
   initial?: ItemRef | null
+  tracker?: number
   /** Only what's in this chat (from its Memory page). */
   chat?: number
   bots: { id: number; name: string }[]
@@ -57,6 +60,7 @@ export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, o
   onFocus: (key?: string) => void
 }) {
   const shelf = useLoad(() => invoke<{ items: ShelfItem[]; can_open: boolean }>('shelf'), [], 10000)
+  const trackers = useLoad(() => invoke<TrackerRow[]>('trackers'), [], 10000)
   const [filter, setFilter] = useState<Filter>('all')
   const [bot, setBot] = useState('')
   const [query, setQuery] = useState('')
@@ -65,16 +69,19 @@ export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, o
   // Opened for a chat (its Memory page): that chat's things, until you ask for everything. Opening an item keeps it.
   if (shownChat !== chat) { setShownChat(chat); if (chat !== undefined) setInChat(chat) }
   const [more, setMore] = useState(1)
-  const openKey = initial ? itemKey(initial) : null
+  const openKey = tracker ? 'tracker:' + tracker : initial ? itemKey(initial) : null
   const botName = (id: number | null) => bots.find(b => b.id === id)?.name ?? null
   const from = (i: ShelfItem) => botName(i.bot_id) ?? (i.chat_id != null ? chatName(i.chat_id) : 'Unknown')
   const items = useMemo(() => shelf.data?.items ?? [], [shelf.data])
   const words = query.trim().toLowerCase()
-  const shown = items.filter(i => (filter === 'all' || i.section === filter) && (!bot || String(i.bot_id) === bot)
+  const combined = [...items, ...(trackers.data ?? []).map(t => ({
+    ...t, key: 'tracker:' + t.id, section: 'tracker' as const, name: t.title, chat_id: 0, at: t.checked, versions: 0, expires: null, outside: false,
+  }))].sort((a,b) => b.at - a.at)
+  const shown = combined.filter(i => (filter === 'all' || i.section === filter) && (!bot || String(i.bot_id) === bot)
     && (inChat === undefined || i.chat_id === inChat) && (!words || i.name.toLowerCase().includes(words)))
-  const botsHere = bots.filter(b => items.some(i => i.bot_id === b.id))
+  const botsHere = bots.filter(b => combined.some(i => i.bot_id === b.id))
   const listRef = useRef<HTMLDivElement>(null)
-  const open = (i: ShelfItem) => onFocus(i.key)
+  const open = (i: { key: string }) => onFocus(i.key)
   // Back to the list: focus goes back to the row it came from.
   const close = () => {
     const was = openKey
@@ -103,6 +110,7 @@ export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, o
       {inChat !== undefined && <p className="lib-only">
         <span>Only from <b>{chatName(inChat)}</b></span>
         <button type="button" className="linkish" onClick={() => { setInChat(undefined); if (!openKey) onFocus(undefined) }}>Show everything</button></p>}
+      {trackers.error && <p className="error">{trackers.error}</p>}
       {shelf.error && <p className="error">{shelf.error}</p>}
       {!shelf.data && !shelf.error && <p className="hint" role="status">Loading…</p>}
       {shelf.data && (shown.length ? (
@@ -112,11 +120,12 @@ export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, o
               <li key={i.key}>
                 <button type="button" className={'lib-row' + (i.key === openKey ? ' selected' : '')} aria-current={i.key === openKey ? 'true' : undefined}
                   data-key={i.key} onClick={() => open(i)} style={{ '--pig': i.bot_id != null ? pigment(i.bot_id) : 'var(--text-3)' } as React.CSSProperties}>
-                  <span className="lib-icon"><Icon name={ICON[i.section]} size={15} /></span>
+                  <span className="lib-icon"><Icon name={i.section === 'tracker' ? 'clock' : ICON[i.section]} size={15} /></span>
                   <span className="lib-row-text">
-                    <span className="lib-name">{i.section === 'card' ? i.name : base(i.name)}</span>
+                    <span className="lib-name">{i.section === 'card' || i.section === 'tracker' ? i.name : base(i.name)}</span>
                     <span className="lib-meta">
-                      <span>{from(i)}</span><span title={fullTime(i.at)}>{ago(i.at)}</span>
+                      <span>{i.section === 'tracker' ? 'Tracker · ' + (botName(i.bot_id) ?? 'Unknown') : from(i)}</span>
+                      {i.section === 'tracker' && i.issue && <span className="lib-outside">Check failed</span>}<span title={fullTime(i.at)}>{ago(i.at)}</span>
                       {i.versions > 0 && <span>{i.versions} earlier {i.versions === 1 ? 'version' : 'versions'}</span>}
                       {i.expires && <span>goes in {days(i.expires)} {days(i.expires) === 1 ? 'day' : 'days'}</span>}
                       {i.outside && <span className="lib-outside" title="Written after reading outside content: bots treat it as someone else's words">outside content</span>}
@@ -128,7 +137,9 @@ export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, o
           </ul>
           {shown.length > more * PAGE && <button type="button" className="btn btn-sm lib-more" onClick={() => setMore(m => m + 1)}>Show more ({shown.length - more * PAGE} left)</button>}
         </>
-      ) : items.length ? (
+      ) : filter === 'tracker' && !trackers.data?.length ? (
+        <Empty icon="clock" title="Track a comparison">In the built-in chat, ask for a comparison table with at least three rows. Choose “Track this in Library” below it.</Empty>
+      ) : combined.length ? (
         <Empty icon="search" title="Nothing here matches">Try another name, or show everything.</Empty>
       ) : (
         <Empty icon="archive" title="Nothing in the Library yet">
@@ -141,10 +152,12 @@ export function LibraryView({ initial, chat, bots, openChat, talkTo, chatName, o
 
   const opened = initial ? items.find(i => i.key === openKey) : undefined
   return (
-    <div className={'shelf' + (initial ? ' has-detail' : '')} data-testid="library">
-      <div className="page-head"><div><h1 className="display">Library</h1><p className="lead">Files, cards and replies you kept, from all your bots.</p></div></div>
-      <div className={'lib-split' + (initial ? ' open' : '')}>
+    <div className={'shelf' + (openKey ? ' has-detail' : '')} data-testid="library">
+      <div className="page-head"><div><h1 className="display">Library</h1><p className="lead">Saved comparisons, files, cards and replies from your bots.</p></div></div>
+      <div className={'lib-split' + (openKey ? ' open' : '')}>
         {list}
+        {tracker && <TrackerDetail key={tracker} id={tracker} latest={trackers.data?.find(t => t.id === tracker)?.revision} onClose={close}
+          onChanged={trackers.reload} onGone={() => { void trackers.reload(); close() }} />}
         {initial && (shelf.data && !opened
           ? <section className="lib-detail" aria-labelledby="lib-head" data-testid="library-item">
             <div className="lib-detail-top"><button type="button" className="btn btn-ghost btn-sm lib-back" onClick={close}><Icon name="chevron" size={14} className="flip" />Back</button></div>
