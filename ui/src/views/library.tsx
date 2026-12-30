@@ -11,7 +11,7 @@ import { ask, Empty, Icon, tell } from '../ui'
 import { diffLines, folded, said } from '../diff.core'
 import { Commentable } from './comment'
 import { TrackerDetail } from './tracker'
-import type { TrackerRow } from '../tracker-save'
+import type { TrackerSummary } from '../tracker-save'
 import './library.css'
 
 type Section = 'file' | 'card' | 'kept' | 'sent'
@@ -46,10 +46,11 @@ function download(o: Opened) {
   done.then(where => tell(`Saved ${name} to ${where}.`), e => tell(`Couldn't save it: ${e}`))
 }
 
-export function LibraryView({ initial, tracker, chat, bots, openChat, talkTo, chatName, onFocus, onUseInProject }: {
+export function LibraryView({ initial, tracker, showTrackers, chat, bots, openChat, talkTo, chatName, onFocus, onUseInProject }: {
   onUseInProject: (key: string) => void
   initial?: ItemRef | null
   tracker?: number
+  showTrackers?: boolean
   /** Only what's in this chat (from its Memory page). */
   chat?: number
   bots: { id: number; name: string }[]
@@ -60,8 +61,9 @@ export function LibraryView({ initial, tracker, chat, bots, openChat, talkTo, ch
   onFocus: (key?: string) => void
 }) {
   const shelf = useLoad(() => invoke<{ items: ShelfItem[]; can_open: boolean }>('shelf'), [], 10000)
-  const trackers = useLoad(() => invoke<TrackerRow[]>('trackers'), [], 10000)
-  const [filter, setFilter] = useState<Filter>('all')
+  const trackers = useLoad(() => invoke<TrackerSummary[]>('trackers'), [], 10000)
+  const [filter, setFilter] = useState<Filter>(showTrackers || tracker ? 'tracker' : 'all')
+  const [changesOnly, setChangesOnly] = useState(false)
   const [bot, setBot] = useState('')
   const [query, setQuery] = useState('')
   const [inChat, setInChat] = useState(chat)
@@ -78,6 +80,7 @@ export function LibraryView({ initial, tracker, chat, bots, openChat, talkTo, ch
     ...t, key: 'tracker:' + t.id, section: 'tracker' as const, name: t.title, chat_id: 0, at: t.checked, versions: 0, expires: null, outside: false,
   }))].sort((a,b) => b.at - a.at)
   const shown = combined.filter(i => (filter === 'all' || i.section === filter) && (!bot || String(i.bot_id) === bot)
+    && (filter !== 'tracker' || !changesOnly || (i.section === 'tracker' && i.unreviewed > 0))
     && (inChat === undefined || i.chat_id === inChat) && (!words || i.name.toLowerCase().includes(words)))
   const botsHere = bots.filter(b => combined.some(i => i.bot_id === b.id))
   const listRef = useRef<HTMLDivElement>(null)
@@ -107,6 +110,10 @@ export function LibraryView({ initial, tracker, chat, bots, openChat, talkTo, ch
           {botsHere.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
         </select>}
       </div>
+      {filter === 'tracker' && !!trackers.data?.length && <label className="lib-changes">
+        <input type="checkbox" checked={changesOnly} onChange={e => { setChangesOnly(e.target.checked); setMore(1) }} />
+        Only trackers with changes
+      </label>}
       {inChat !== undefined && <p className="lib-only">
         <span>Only from <b>{chatName(inChat)}</b></span>
         <button type="button" className="linkish" onClick={() => { setInChat(undefined); if (!openKey) onFocus(undefined) }}>Show everything</button></p>}
@@ -125,6 +132,7 @@ export function LibraryView({ initial, tracker, chat, bots, openChat, talkTo, ch
                     <span className="lib-name">{i.section === 'card' || i.section === 'tracker' ? i.name : base(i.name)}</span>
                     <span className="lib-meta">
                       <span>{i.section === 'tracker' ? 'Tracker · ' + (botName(i.bot_id) ?? 'Unknown') : from(i)}</span>
+                      {i.section === 'tracker' && i.unreviewed > 0 && <span className="lib-update">{i.unreviewed} to review{i.starred_changes > 0 && ` · ${i.starred_changes} starred`}</span>}
                       {i.section === 'tracker' && i.issue && <span className="lib-outside">Check failed</span>}<span title={fullTime(i.at)}>{ago(i.at)}</span>
                       {i.versions > 0 && <span>{i.versions} earlier {i.versions === 1 ? 'version' : 'versions'}</span>}
                       {i.expires && <span>goes in {days(i.expires)} {days(i.expires) === 1 ? 'day' : 'days'}</span>}
@@ -139,6 +147,8 @@ export function LibraryView({ initial, tracker, chat, bots, openChat, talkTo, ch
         </>
       ) : filter === 'tracker' && !trackers.data?.length ? (
         <Empty icon="clock" title="Track a comparison">In the built-in chat, ask for a comparison table with at least three rows. Choose “Track this in Library” below it.</Empty>
+      ) : filter === 'tracker' && changesOnly && !bot && !words && inChat === undefined ? (
+        <Empty icon="check" title="All changes reviewed">Turn off the filter to see every tracker.</Empty>
       ) : combined.length ? (
         <Empty icon="search" title="Nothing here matches">Try another name, or show everything.</Empty>
       ) : (

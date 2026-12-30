@@ -16,6 +16,8 @@ pub(crate) struct Today {
     recent: Vec<Run>,
     recent_count: i64,
     quiet: i64,
+    tracker_updates: Vec<trackers::TrackerUpdate>,
+    tracker_updates_more: bool,
     chats: Vec<Chat>,
     since: i64,
 }
@@ -96,7 +98,10 @@ impl Db {
             r.reply = r.reply.as_deref().map(|s| crate::tools::truncate(s, 400));
         }
         let chats = self.chats()?.into_iter().filter(|c| !c.guest && c.chat_id != crate::INCOGNITO_CHAT).collect();
-        Ok(Today { upcoming, upcoming_count, recent, recent_count, quiet, chats, since })
+        let mut tracker_updates = self.tracker_updates(LIMIT + 1)?;
+        let tracker_updates_more = tracker_updates.len() > LIMIT;
+        tracker_updates.truncate(LIMIT);
+        Ok(Today { upcoming, upcoming_count, recent, recent_count, quiet, tracker_updates, tracker_updates_more, chats, since })
     }
 }
 

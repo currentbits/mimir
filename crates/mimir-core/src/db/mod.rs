@@ -83,7 +83,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 29;
+pub(crate) const VERSION: i64 = 30;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -322,6 +322,9 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 29 {
         c.execute_batch("CREATE TABLE IF NOT EXISTS meeting_marks(meeting_id INTEGER NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(meeting_id, ts))")?;
+    }
+    if v < 30 {
+        trackers::migrate_tracker_reviews(c)?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {

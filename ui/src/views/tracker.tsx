@@ -15,27 +15,28 @@ type Snapshot = {
   key: number; rows: string[][]; baseline: string[][]; baseline_at: number
   view: TrackerView; notes: Record<string, string>
 }
-type Tracker = TrackerRow & { data: Snapshot; managed: boolean }
+type Tracker = TrackerRow & { data: Snapshot; managed: boolean; today_mode: 'all' | 'starred' | 'off' }
 type Update = (edit: Record<string, unknown>) => Promise<boolean>
 type Controls = { t: Tracker; busy: boolean; update: Update }
 
 // Always compare the whole table, even when the saved view hides some rows.
-function changes({ rows, baseline, key }: Snapshot) {
+function changes({ rows, baseline, key, view }: Snapshot) {
+  const picked = new Set(view.picked)
   const before = new Map(baseline.slice(1).map(row => [row[key], row]))
-  const list: { name: string; detail: string }[] = []
+  const list: { name: string; detail: string; starred: boolean }[] = []
   for (const row of rows.slice(1)) {
     const old = before.get(row[key])
-    const name = exported(row[key])
-    if (!old) list.push({ name, detail: 'Added' })
+    const name = exported(row[key]), starred = picked.has(row[key])
+    if (!old) list.push({ name, starred, detail: 'Added' })
     else {
       const differences = row.flatMap((v, j) => v === old[j] ? [] :
         [`${plain(rows[0][j]) || 'Column ' + (j + 1)} · ${exported(old[j]) || 'empty'} → ${exported(v) || 'empty'}`])
-      if (differences.length) list.push({ name, detail: differences.join(' · ') })
+      if (differences.length) list.push({ name, starred, detail: differences.join(' · ') })
     }
     before.delete(row[key])
   }
-  for (const name of before.keys()) list.push({ name: exported(name), detail: 'Missing from latest check' })
-  return list
+  for (const name of before.keys()) list.push({ name: exported(name), starred: picked.has(name), detail: 'Missing from latest check' })
+  return list.sort((a, b) => Number(b.starred) - Number(a.starred))
 }
 
 function Notes({ t, busy, update }: Controls) {
@@ -199,16 +200,30 @@ export function TrackerDetail({ id, latest, onClose, onChanged, onGone }: {
         <summary>Changes since your last review · {diff.length}</summary>
         <p>Across all rows since {fullTime(t.data.baseline_at)}.</p>
         {diff.length ? <>
-          <ul className="track-diff">{diff.map((item,i) => <li key={i}><b>{item.name}</b> {item.detail}</li>)}</ul>
+          <ul className="track-diff">{diff.map((item,i) => <li key={i}><b>{item.starred && <span className="track-star" aria-label="Starred" role="img">★ </span>}{item.name}</b> {item.detail}</li>)}</ul>
           <button className="btn" disabled={busy} onClick={() => update({ action: 'review' })}>Mark all reviewed</button>
         </> : <p>No changes to review.</p>}
       </details>
+      {t.today_mode && <div className="track-stack track-today">
+        <label className="field-label">Show on Today
+          <select className="select" value={t.today_mode} disabled={busy}
+            onChange={e => void update({ action: 'today', mode: e.target.value })}>
+            <option value="all">All changes</option>
+            <option value="starred">Starred rows only</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+        <p className="hint">{t.today_mode === 'starred' && !t.data.view.picked.length
+          ? 'Star a row and save the view to see its changes on Today.'
+          : 'This controls the Today list. Your refresh schedule and notifications stay the same.'}</p>
+      </div>}
       <details className="track-fold" onToggle={e => setBaseline(e.currentTarget.open)}>
         <summary>Reviewed snapshot · {fullTime(t.data.baseline_at)}</summary>
         {baseline && <div className="md"><ComparisonTable key={fingerprint(t.data.baseline)} rows={t.data.baseline} render={inline} /></div>}
       </details>
       <div className="md">
-        <ComparisonTable key={fingerprint(t.data.rows)} rows={t.data.rows} render={inline}
+        {/* A saved shortlist can change in another window even when the table values stay the same. */}
+        <ComparisonTable key={fingerprint(t.data.rows) + JSON.stringify(t.data.view)} rows={t.data.rows} render={inline}
           tracked={{ key: t.data.key, view: t.data.view, notes: t.data.notes, busy, save: view => update({ action: 'view', view }) }} />
       </div>
       <Notes key={fingerprint(t.data.rows)} t={t} busy={busy} update={update} />

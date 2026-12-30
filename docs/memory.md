@@ -144,7 +144,26 @@ note stays under the missing row until you choose where to move it.
 
 The change list compares every row with the **Reviewed snapshot**, even when a filter hides it. Three
 updates while you’re away still give you one comparison. Missing rows are listed separately from changed
-values. **Mark all reviewed** replaces that snapshot with the latest successful one.
+values. Starred changes appear first. **Mark all reviewed** replaces that snapshot with the latest
+successful one, including rows hidden by your current filter.
+
+### Reviewing updates on Today
+
+**Today → Tracker updates** lists trackers with changes since you last marked them reviewed. Open one
+to see the differences in Library. Visiting Today or opening a tracker leaves the comparison intact.
+A row counts once even if several cells changed. Reordering rows or returning to the reviewed values
+doesn’t count as a change. A failed refresh leaves the last successful comparison in place.
+
+Choose **Show on Today** in each tracker. **All changes** is the default. **Starred rows only** uses
+your saved shortlist, including starred rows missing from the latest check. After changing stars,
+choose **Save view**. **Off** hides the tracker from this list. These choices leave refresh schedules,
+routine delivery and notifications alone. The tracker entry on Today shows counts and check status
+without copying row values or private notes.
+
+In **Library → Trackers**, select **Only trackers with changes** to see all unreviewed trackers,
+including any you hid from Today.
+
+### Refreshing trackers
 
 - **Manual update.** On a new table from the same bot, choose **Track this in Library** and select the
   existing tracker under **Save to**. Keep the column headings and their order the same.

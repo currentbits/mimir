@@ -4,6 +4,11 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Reviewing tracker updates
+- **Today → Tracker updates** opens the changes since your last review. Choose all changes, starred rows only
+  or off for each tracker. Refresh schedules and notifications stay the same.
+- **Library → Trackers** can show only trackers with changes. Starred rows come first in the change list.
+
 ### Meeting bookmarks and questions
 - **Mark this moment** saves a private timestamp during a call. Reopen it later to review the preceding two minutes.
 - On desktop, select transcript lines and check the receiving AI account before asking a question. Answers quote a

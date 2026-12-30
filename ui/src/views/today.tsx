@@ -5,6 +5,7 @@
 // and `opportunities` commands: nothing is made up and nothing asks an AI.
 import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
 import { invoke } from '../api'
+import type { TrackerUpdate } from '../tracker-save'
 import type { Task } from '../work'
 import { ago, time } from '../format'
 import { LoadingRows, type Tone } from '../foundation'
@@ -22,10 +23,14 @@ import './today.css'
 
 
 /** What the `today` command answers (crates' `today`): later today, finished since `since`, and the chats they're in. */
-type TodayData = { upcoming: Routine[]; recent: Run[]; quiet: number; since: number; upcoming_count: number; recent_count: number; chats: Chat[] }
+type TodayData = {
+  upcoming: Routine[]; recent: Run[]; quiet: number; since: number; upcoming_count: number; recent_count: number; chats: Chat[]
+  tracker_updates?: TrackerUpdate[]; tracker_updates_more?: boolean
+}
 
 type Props = {
   active: boolean
+  openTracker: (id?: number) => void
   openTasks: (id?: number) => void
   inbox: Inbox | null | undefined
   inboxError: string | null
@@ -188,10 +193,11 @@ export function TodayView(props: Props) {
   }, [visit.since])
 
   const today = useLoad(() => {
+    if (!props.active) return Promise.resolve(null)
     const midnight = new Date()
     midnight.setHours(24, 0, 0, 0)
     return invoke<TodayData>('today', { since: visit.since, until: midnight.getTime() / 1000 })
-  }, [visit.since], 30_000)
+  }, [visit.since, props.active], 30_000)
   const data = today.data
   // Due and done tasks; a date-only deadline is a calendar day on the viewer's device. Refresh when a page over Today closes.
   const day = new Date(clock.getTime() - clock.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
@@ -306,6 +312,19 @@ export function TodayView(props: Props) {
   const tomorrowItems = (tomorrow?.items ?? []).filter(it => !claimed.has(it.key) && !claimed.has(it.key.replace('routine-', 'next-')))
   const tomorrowCount = tomorrowItems.length + (tomorrow?.more ?? 0)
 
+  // Tracker reviews persist across visits, independently of the recent activity window.
+  const updates: Row[] = (data?.tracker_updates ?? []).map(t => {
+    const count = t.today_mode === 'starred' ? plural(t.starred_changes, 'starred row') :
+      plural(t.unreviewed, 'row') + (t.starred_changes ? ` · ${t.starred_changes} starred` : '')
+    const status = t.failed ? 'Latest check failed' : `Checked ${ago(t.checked)}`
+    return {
+      key: `tracker-${t.id}`, things: [`tracker-${t.id}`],
+      node: <Item testid="today-tracker" data={{ 'data-tracker': t.id }} onClick={() => props.openTracker(t.id)}
+        lead={<Avatar id={t.bot_id} name={botName(t.bot_id)} size={28} still />}
+        title={t.title} desc={`${count} · ${status} · ${botName(t.bot_id)}`} />,
+    }
+  })
+
   // ---- Finished: results and tasks done since you were away, newest first ----
   const doneTasks = (tasks.data ?? []).map(t => ({ t, at: t.completed.filter(c => c >= visit.since) }))
     .filter(x => x.at.length).map(x => ({ ...x, last: Math.max(...x.at) }))
@@ -341,6 +360,7 @@ export function TodayView(props: Props) {
   const parts = [
     needs?.length ? `${plural(needs.length, 'thing')} ${needs.length === 1 ? 'needs' : 'need'} you` : '',
     plan.length ? `${plan.length} on today’s list` : '',
+    updates.length ? `${data?.tracker_updates_more ? `${updates.length}+ trackers` : plural(updates.length, 'tracker')} to review` : '',
     finished.length ? `${finished.length} finished ${visit.first ? 'in the last day' : 'since you were away'}` : '',
   ].filter(Boolean)
   const summary = !needs || !data ? props.inboxError || today.error ? 'Couldn’t load all of your day.' : 'Getting your day together…'
@@ -410,6 +430,12 @@ export function TodayView(props: Props) {
                 {!tomorrowCount && emptyLines(['tomorrow'])}
               </>}
           </Section>}
+
+        {updates.length > 0 && <Section title="Tracker updates" note="Since your last review" testid="today-trackers" cls="trackers"
+          menu={<MenuLink onClick={() => props.openTracker()}>All trackers in Library</MenuLink>}>
+          <Reveal rows={updates} show={3} noun="tracker" testid="today-trackers-more" />
+          {data?.tracker_updates_more && <button className="today-reveal" onClick={() => props.openTracker()}>See all trackers in Library<Icon name="chevron" size={13} /></button>}
+        </Section>}
 
         {/* Today's section shows the loading and any error for both. */}
         {data && tasks.data && (finished.length > 0 || quiet > 0 || always('changed') || always('done')) && (
