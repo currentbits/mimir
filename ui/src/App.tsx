@@ -128,12 +128,15 @@ const linkOf = (h: string): Link => {
 
 /** Where you are, for Back: what's open, which chat, who you talk to there, and the tool open beside it. */
 type Jump = { tab: Tab; ref: number; n: number; ts?: number }
+type TrackerList = { filter: 'all' | 'changes'; visit: number }
 type Spot = {
+  trackerList?: TrackerList
   view: View; base: 'chat' | 'today'; chatId: number; chatBot: number | null; viaBot: boolean; botId: number
   focus?: string; phoneList: boolean; pageChatId?: number; panel: Tool | null; jump: Jump | null
 }
 const spotKey = (s: Spot) => JSON.stringify([
   s.view, s.base, s.chatId, s.viaBot ? s.chatBot : null, s.viaBot, s.view === 'bot' ? s.botId : 0,
+  s.view === 'library' ? s.trackerList?.filter : null,
   s.view === 'inbox' || s.view === 'tasks' || s.view === 'meetings' || s.view === 'library' ? s.focus ?? '' : '', s.phoneList, s.pageChatId, s.panel, s.jump?.ref,
 ])
 
@@ -186,6 +189,10 @@ function Main() {
   const [view, setView] = useState<View>(() => { const l = linkOf(location.hash); return l && 'view' in l ? l.view : l && 'bot' in l ? 'chat' : 'today' })
   // A task, project list, Following (or its finished goals), meeting, Library item (itemKey), or the inbox card to show ('approval-<id>', 'run-<id>').
   const [focus, setFocus] = useState<string | undefined>(() => { const l = linkOf(location.hash); return l && 'view' in l ? l.focus : undefined })
+  // A palette shortcut starts a fresh list even inside Library. Keep that list while opening
+  // rows and restore the chosen filter when navigating Back between shortcuts.
+  const [trackerList, setTrackerList] = useState<TrackerList>()
+  const libraryVisit = useRef(0)
   // Each explicit "open the inbox" starts it afresh, even on the same card.
   const [inboxN, setInboxN] = useState(0)
   // A run or routine to show when a section opens (from Today or the inbox), once.
@@ -206,14 +213,21 @@ function Main() {
   const go = (v: View, pageId?: number) => {
     setPhoneList(false)
     setView(v)
+    setTrackerList(undefined)
     setFocus(undefined)
     setJump(null)
     setPageChatId(pageId)
     if (v === 'today' || v === 'chat') setBase(v)
   }
   const openTasks = (target?: number | 'projects' | 'following' | 'finished') => { go('tasks'); setFocus(target?.toString()) }
+  const openTracker = (id?: number, filter: TrackerList['filter'] = 'all') => {
+    // Reopening the same search result must keep any unsaved note in its editor.
+    if (id && view === 'library' && focus === `tracker:${id}`) return
+    go('library')
+    setTrackerList({ filter, visit: ++libraryVisit.current })
+    if (id) setFocus(`tracker:${id}`)
+  }
   // An item, or only a chat's things (`chat:<id>`, from its Memory page).
-  const openTracker = (id?: number) => { go('library'); setFocus(id ? `tracker:${id}` : 'trackers') }
   const openLibrary = (item?: ItemRef, chat?: number) => { go('library'); setFocus(item ? itemKey(item) : chat !== undefined ? `chat:${chat}` : undefined) }
   // Following and Finished are in Tasks: older links and buttons that ask the inbox for them land there.
   const openInbox = (f?: string) => {
@@ -245,9 +259,10 @@ function Main() {
   }
 
   // Back: the browser's, a phone's back gesture, a mouse's back button, ⌘[, or the sidebar's arrow.
-  const spot: Spot = { view, base, chatId, chatBot, viaBot, botId, focus, phoneList, pageChatId, panel, jump }
+  const spot: Spot = { view, trackerList, base, chatId, chatBot, viaBot, botId, focus, phoneList, pageChatId, panel, jump }
   const nav = useBackStack(spot, spotKey, s => {
     setView(s.view)
+    setTrackerList(s.trackerList)
     setBase(s.base)
     setChatId(s.chatId)
     setChatBot(s.chatBot)
@@ -621,6 +636,8 @@ function Main() {
     { key: 'projects', label: 'Projects', sub: 'Shared work and team handoffs', icon: <NavIcon name="tasks" size={15} />, run: () => openTasks('projects') },
     { key: 'tasks', label: 'Tasks', sub: 'To-dos, projects and deadlines', icon: <NavIcon name="tasks" size={15} />, run: () => openTasks() },
     { key: 'library', label: 'Library', sub: 'Files, cards and replies you kept', icon: <Icon name="file" size={15} />, run: () => openLibrary() },
+    { key: 'trackers', label: 'Trackers', sub: 'Saved comparisons in Library', icon: <Icon name="clock" size={15} />, run: () => openTracker() },
+    { key: 'review-trackers', label: 'Review tracker changes', sub: 'Only trackers with changes, including those hidden from Today', icon: <Icon name="check" size={15} />, run: () => openTracker(undefined, 'changes') },
     ...tools.map(t => ({ key: t.id, label: t.label, icon: <Icon name={t.icon} size={15} />,
       sub: t.id === 'routines' ? 'Workflow templates and suggestions' : t.id === 'activity' ? 'Run history and explanations' : undefined,
       hint: shortcut(String(TABS.indexOf(t) + 1)), run: () => go(t.id) })),
@@ -650,6 +667,7 @@ function Main() {
       case 'memory': openChat(chat, 'memory'); setMark(`.mem[data-entry="${h.id}"]`); break
       case 'file': openLibrary({ kind: 'file', ws: h.ws ?? chat, path: h.path ?? '' }); break
       case 'sent': openLibrary({ kind: 'sent', chat, name: h.path ?? '' }); break
+      case 'tracker': openTracker(h.id); break
       case 'card': openLibrary({ kind: 'card', chat, id: h.id }); break
       case 'meeting': go('meetings'); setFocus(String(h.id)); if (h.ts) setMark(`.tl[data-ts="${h.ts}"]`); break
       case 'routine': openChat(chat, 'routines', h.id); break
@@ -840,7 +858,7 @@ function Main() {
               librarySource={focus?.startsWith('projects:') ? itemOf(focus.slice(9)) ?? undefined : undefined}
               initial={focus?.startsWith('project') ? 'projects' : focus === 'following' || focus === 'finished' ? focus : Number(focus) || undefined} />}
             {/* One view whatever is open: opening another item, or going back to the list, is a change of focus (kept for Back). */}
-            {view === 'library' && <LibraryView showTrackers={focus === 'trackers'} tracker={focus?.startsWith('tracker:') ? Number(focus.slice(8)) : undefined} onUseInProject={key => { go('tasks'); setFocus(`projects:${key}`) }} initial={itemOf(focus)} chat={focus?.startsWith('chat:') ? Number(focus.slice(5)) : undefined} bots={botList} openChat={openChat} talkTo={talkTo}
+            {view === 'library' && <LibraryView key={trackerList?.visit} trackerList={trackerList?.filter} tracker={focus?.startsWith('tracker:') ? Number(focus.slice(8)) : undefined} onUseInProject={key => { go('tasks'); setFocus(`projects:${key}`) }} initial={itemOf(focus)} chat={focus?.startsWith('chat:') ? Number(focus.slice(5)) : undefined} bots={botList} openChat={openChat} talkTo={talkTo}
               chatName={id => chatName(list.find(c => c.chat_id === id) ?? { chat_id: id, title: '', memories: 0, channel: 'local' })}
               onFocus={f => { const p = nav.previous(); if (p && spotKey(p) === spotKey({ ...spot, focus: f })) nav.back(); else setFocus(f) }} />}
             {view === 'inbox' && <InboxView key={inboxN} focus={focus} loadError={inbox.error} data={inbox.data} troubled={troubled} reload={inbox.reload} chats={list} chatName={chatName} openBot={openBot} openChat={openChat} openSettings={q => q ? openSettings(q) : go('settings')} />}

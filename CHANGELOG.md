@@ -4,6 +4,11 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Finding saved comparisons
+- Press **Ctrl+K** (**⌘K** on Mac) or tap the magnifier and type a tracker’s title to open it in Library.
+  Search results show pending and starred counts. Tracker rows and private notes stay out of these results.
+- Choose **Review tracker changes** to see every tracker awaiting review, including ones hidden from Today.
+
 ### Reviewing tracker updates
 - **Today → Tracker updates** opens the changes since your last review. Choose all changes, starred rows only
   or off for each tracker. Refresh schedules and notifications stay the same.

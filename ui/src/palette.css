@@ -21,6 +21,7 @@
 .pi-text b { font-size: 13px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-item.off .pi-text b { font-weight: 450; }
 .pi-text small { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-group[data-section="trackers"] .pi-text small { white-space: normal; overflow-wrap: anywhere; }
 .palette mark { background: none; color: inherit; font-weight: 700; text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 1.5px; text-underline-offset: 2px; }
 .palette-none { margin: 0; padding: 18px 12px; font-size: 13px; color: var(--text-3); }
 

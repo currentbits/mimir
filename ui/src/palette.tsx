@@ -1,19 +1,20 @@
-// ⌘K: one box to find anything of yours (messages, tasks, memories, files, cards, meetings, routines, projects) and to
+// ⌘K: one box to find anything of yours (messages, tasks, memories, files, cards, trackers, meetings, routines, projects) and to
 // do common things ("new task call the bank", "pause Scout", "run the morning brief", "ask Scout …").
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ago, ahead } from './format'
+import { ago, ahead, trackerCounts } from './format'
 import { Icon } from './ui'
 import './palette.css'
 
 export type PaletteItem = { key: string; label: string; sub?: string; icon: ReactNode; hint?: string; run: () => void }
 
-export type FindKind = 'messages' | 'tasks' | 'memories' | 'files' | 'cards' | 'meetings' | 'routines' | 'projects'
-export const FIND_KINDS: FindKind[] = ['messages', 'tasks', 'memories', 'files', 'cards', 'meetings', 'routines', 'projects']
+export type FindKind = 'messages' | 'tasks' | 'memories' | 'files' | 'cards' | 'trackers' | 'meetings' | 'routines' | 'projects'
+export const FIND_KINDS: FindKind[] = ['messages', 'tasks', 'memories', 'files', 'cards', 'trackers', 'meetings', 'routines', 'projects']
 /** One thing `find` found (crates/mimir-core/src/db/find.rs `Hit`). */
 export type Hit = {
-  kind: 'message' | 'task' | 'memory' | 'file' | 'sent' | 'card' | 'meeting' | 'routine' | 'project'
+  kind: 'message' | 'task' | 'memory' | 'file' | 'sent' | 'card' | 'tracker' | 'meeting' | 'routine' | 'project'
   id: number; title: string; excerpt: string; at: number
   bot_id?: number; chat_id?: number; ws?: number; path?: string; ts?: number
+  tracker?: { unreviewed: number; starred_changes: number; failed: boolean }
   note?: 'you' | 'done' | 'unconfirmed' | 'paused' | 'reminder' | 'archived'
 }
 export type FindGroup = { kind: FindKind; hits: Hit[]; more: boolean }
@@ -46,10 +47,10 @@ export type PaletteCtx = {
 type Row = { key: string; label: ReactNode; sub?: ReactNode; icon: ReactNode; hint?: string; run?: () => void; fill?: string; keep?: boolean; off?: boolean }
 type Section = { id: string; title: string; rows: Row[] }
 
-const TITLES: Record<FindKind, string> = { messages: 'Messages', tasks: 'Tasks', memories: 'Memories', files: 'Files', cards: 'Cards', meetings: 'Meetings', routines: 'Routines', projects: 'Projects' }
-const WHAT: Record<Hit['kind'], string> = { message: 'Reply', task: 'Task', memory: 'Memory', file: 'File', sent: 'File a bot sent', card: 'Card', meeting: 'Meeting', routine: 'Routine', project: 'Project' }
+const TITLES: Record<FindKind, string> = { messages: 'Messages', tasks: 'Tasks', memories: 'Memories', files: 'Files', cards: 'Cards', trackers: 'Trackers', meetings: 'Meetings', routines: 'Routines', projects: 'Projects' }
+const WHAT: Record<Hit['kind'], string> = { message: 'Reply', task: 'Task', memory: 'Memory', file: 'File', sent: 'File a bot sent', card: 'Card', tracker: 'Tracker', meeting: 'Meeting', routine: 'Routine', project: 'Project' }
 const NOTE: Record<string, string> = { done: 'Task, done', unconfirmed: 'Memory, not confirmed yet', paused: 'Routine, paused', reminder: 'Reminder', archived: 'Project, archived' }
-const ICON: Record<Hit['kind'], string> = { message: 'chat', task: 'check', memory: 'memory', file: 'file', sent: 'attach', card: 'pin', meeting: 'mic', routine: 'clock', project: 'archive' }
+const ICON: Record<Hit['kind'], string> = { message: 'chat', task: 'check', memory: 'memory', file: 'file', sent: 'attach', card: 'pin', tracker: 'clock', meeting: 'mic', routine: 'clock', project: 'archive' }
 /** The pause in typing before the box asks for more than the bots, chats and places it already has. */
 const DELAY = 220
 /** Words a routine's request is said with, not words of the routine ("run the morning brief"). */
@@ -201,7 +202,9 @@ export function Palette({ items, ctx, onClose }: { items: PaletteItem[]; ctx: Pa
         const what = h.kind === 'message' ? (h.note === 'you' ? (w.bot ? `You, to ${w.bot}` : 'You') : w.bot ?? WHAT.message) : NOTE[h.note ?? ''] ?? WHAT[h.kind]
         const who = h.kind === 'message' ? undefined : h.kind === 'memory' && w.bot ? `saved by ${w.bot}` : w.bot
         const when = h.kind === 'routine' ? h.at ? `next ${ahead(h.at)}` : undefined : h.at ? ago(h.at) : undefined
-        const meta = [what, who, w.chat, when].filter(Boolean).join(' · ')
+        const meta = (h.tracker
+          ? [h.tracker.failed && 'Check failed', trackerCounts(h.tracker), who, when && `Checked ${when}`]
+          : [what, who, w.chat, when]).filter(Boolean).join(' · ')
         const title = h.kind === 'message' ? h.excerpt : h.title
         const excerpt = h.kind === 'message' ? '' : h.excerpt
         return { key: hitKey(h), icon: <Icon name={ICON[h.kind]} size={15} />, label: <Marked text={title} words={words} />,
@@ -274,7 +277,7 @@ export function Palette({ items, ctx, onClose }: { items: PaletteItem[]; ctx: Pa
         </label>
         <div className="palette-list" id="palette-list" role="listbox" aria-label="Results" ref={list}>
           {sections.map(s => (
-            <div key={s.id} role="group" aria-label={s.title} className={'palette-group' + (s.id === 'done' ? ' done' : '')}>
+            <div key={s.id} role="group" aria-label={s.title} data-section={s.id} className={'palette-group' + (s.id === 'done' ? ' done' : '')}>
               <div className="palette-head" aria-hidden="true">{s.title}</div>
               {s.rows.map(r => {
                 const n = flat.indexOf(r)

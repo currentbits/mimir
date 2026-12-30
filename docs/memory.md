@@ -161,7 +161,9 @@ routine delivery and notifications alone. The tracker entry on Today shows count
 without copying row values or private notes.
 
 In **Library → Trackers**, select **Only trackers with changes** to see all unreviewed trackers,
-including any you hid from Today.
+including any you hid from Today. You can also press **Ctrl+K** (**⌘K** on Mac) and choose
+**Review tracker changes**. To open a specific tracker, type its title. Finding or opening it leaves
+your reviewed snapshot in place.
 
 ### Refreshing trackers
 
