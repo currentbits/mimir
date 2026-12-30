@@ -71,6 +71,16 @@ export function useReadMarks(chatId: number, root: RefObject<HTMLElement | null>
       }
     }, { root: box, threshold: STEPS })
     for (const el of box.querySelectorAll<HTMLElement>('[data-read-run]')) io.observe(el)
+    // A reply can fill the chat while its entrance animation is still transparent. Opacity alone
+    // won't trigger another intersection. Measure again once it settles, even if the user hasn't moved.
+    const arrived = (e: AnimationEvent) => {
+      const el = e.target
+      if (!(el instanceof HTMLElement) || !seen.has(el) || said.get(el) === Number(el.dataset.readRun)) return
+      seen.delete(el)
+      io.unobserve(el)
+      io.observe(el)
+    }
+    box.addEventListener('animationend', arrived)
     const back = () => { if (present()) for (const el of seen) mark(el) }
     // A sign while results are on screen; at most once a second for a moving pointer.
     const onSign = (e: Event) => {
@@ -84,6 +94,7 @@ export function useReadMarks(chatId: number, root: RefObject<HTMLElement | null>
     for (let el = box.parentElement; el; el = el.parentElement) up.observe(el, { attributes: true, attributeFilter: ['inert', 'class', 'hidden', 'style'] })
     return () => {
       io.disconnect(); up.disconnect(); seen.clear()
+      box.removeEventListener('animationend', arrived)
       for (const e of SIGNS) window.removeEventListener(e, onSign, { capture: true })
       document.removeEventListener('visibilitychange', back)
     }
