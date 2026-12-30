@@ -4,6 +4,11 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Reviewing permission changes
+- **Settings → Permissions** shows which tools would gain or lose access before you choose **Allow all**
+  or **Back to defaults**. You can review the full list even when Settings is filtered.
+- Mimir saves the changes together. If the proposed changes no longer match, it asks you to review again.
+
 ### Finding saved comparisons
 - Press **Ctrl+K** (**⌘K** on Mac) or tap the magnifier and type a tracker’s title to open it in Library.
   Search results show pending and starred counts. Tracker rows and private notes stay out of these results.

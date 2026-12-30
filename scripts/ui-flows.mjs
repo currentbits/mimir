@@ -1723,6 +1723,48 @@ check('the form keeps working, written the way it is checked, saying the AI acco
   && (await siteRule.innerText()).includes('own web search is off'))
 await siteRule.getByRole('button', { name: 'Remove', exact: true }).click()
 check('and the rules are gone again', await until(async () => (await api('target_rules')).length === 0))
+// Bulk tool edits show their full scope even when Settings is filtered to one action.
+{
+  const before = await api('rules')
+  const choose = async (name, action) => {
+    const tabs = p.getByRole('tablist', { name, exact: true })
+    const saved = p.waitForResponse(r => r.url().endsWith('/api/set_rule'))
+    await tabs.getByRole('tab', { name: action, exact: true }).click()
+    await saved
+    await tabs.getByRole('tab', { name: action, selected: true }).waitFor()
+  }
+  await settingsSearch.fill('Permissions')
+  await choose('Search the web', 'Deny')
+  await choose('Delete files', 'Allow')
+  const pending = await api('rules')
+  const bulk = p.locator('.perm-all')
+  const dialog = p.getByRole('alertdialog')
+  await settingsSearch.fill('Search the web')
+  await bulk.getByRole('button', { name: 'Allow all' }).click()
+  await dialog.getByText('Send emails', { exact: true }).waitFor()
+  check('allow review includes hidden tools and starts on Cancel',
+    await dialog.getByRole('button', { name: 'Cancel' }).evaluate(el => el === document.activeElement) &&
+    (await dialog.innerText()).includes('Deny → Allow') && (await dialog.innerText()).includes('Ask → Allow'))
+  await p.setViewportSize({ width: 320, height: 640 })
+  await p.keyboard.press('PageDown')
+  check('a long permission review scrolls with the keyboard and keeps both actions on a phone',
+    await until(() => dialog.locator('.confirm-body').evaluate(el => el.scrollTop > 0)) &&
+    await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('button')].every(b => b.getBoundingClientRect().bottom <= innerHeight)))
+  await p.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  check('cancelling the permission review writes nothing', JSON.stringify(await api('rules')) === JSON.stringify(pending))
+  await bulk.getByRole('button', { name: 'Back to defaults' }).click()
+  await dialog.getByText('Delete files', { exact: true }).waitFor()
+  check('default review separates wider and narrower access',
+    (await dialog.locator('section[aria-label^="More access"]').innerText()).includes('Search the web') &&
+    (await dialog.locator('section[aria-label^="Less access"]').innerText()).includes('Delete files'))
+  await dialog.getByRole('button', { name: /^Apply \d+ changes/ }).click()
+  await p.locator('.perm-result[role=status]').waitFor()
+  check('one confirmation restores all listed tool defaults', (await api('rules')).every(r => r.action === r.default))
+  for (const r of before) if (r.action !== r.default) await api('set_rule', { tool: r.tool, action: r.action })
+  await p.setViewportSize({ width: 1280, height: 860 })
+  await settingsSearch.fill('')
+}
 execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, "DELETE FROM settings WHERE key='email_accounts'"])
 await leavePage()
 await api('delete_routine', { chat_id: 0, id: review.id })

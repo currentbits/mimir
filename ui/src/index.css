@@ -1312,7 +1312,9 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .confirm-why { font-size: 11.5px; line-height: 1.4; color: var(--text-2); font-weight: 500; }
 .confirm-line { position: relative; padding-left: 14px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .confirm-line::before { content: '•'; position: absolute; left: 2px; color: var(--text-3); }
-.perm-all { display: flex; gap: 4px; }
+.group-head:has(.perm-all) { flex-wrap: wrap; gap: 6px; }
+.perm-all { display: flex; flex-wrap: wrap; gap: 4px; }
+.perm-result { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
 .goal-check { margin: 4px 0 8px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 13px; }
 .goal-check p { margin: 0; }
 .inbox .page-head { align-items: flex-end; gap: 12px; flex-wrap: wrap; }

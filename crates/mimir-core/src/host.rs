@@ -2561,6 +2561,8 @@ impl Host {
                     Ok(Rule { action: self.db.rule(&tool)?.unwrap_or_else(|| default.into()), tool, description, default })
                 })
                 .collect::<Result<Vec<_>>>()?),
+            "preview_tool_rules" => ok(self.db.bulk_rules(&arg::<String>(a, "mode")?, None)?),
+            "apply_tool_rules" => ok(self.db.bulk_rules(&arg::<String>(a, "mode")?, Some(arg(a, "reviewed")?))?.len()),
             "set_rule" => {
                 let (tool, action): (String, String) = (arg(a, "tool")?, arg(a, "action")?);
                 if !["always", "allow", "ask", "deny", "default"].contains(&action.as_str()) || !tools::all_specs(&self.db).iter().any(|(n, ..)| *n == tool) {
@@ -3271,6 +3273,46 @@ mod tests {
         let id = host.call("import_bot", &json!({"text": text})).await.unwrap()["id"].as_i64().unwrap();
         save(crate::db::Bot { persona: "Summarise my email.".into(), ..host.db.bot(id).unwrap() }).await;
         assert!(host.call("role_check", &json!({"bot_id": id})).await.unwrap().is_null(), "an edited role is yours");
+    }
+
+    #[tokio::test]
+    async fn bulk_rules_require_the_reviewed_plan_and_commit_together() -> Result<()> {
+        let home = Home::new("bulk-rules");
+        let host = Host::new(Db::open(&home.0.join("mimir.db"))?, home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        let db = &host.db;
+        db.set_rule("web_fetch", "always")?;
+        db.set_site_rule("web_fetch", "example.com", "deny")?;
+        db.set_rule("file_delete", "deny")?;
+        db.set_setting("mcp_servers", r#"[{"name":"browser"}]"#)?;
+        db.set_setting("mcp_tools:browser", r#"[{"name":"browser_file_upload"}]"#)?;
+        let allow = json!({"mode":"allow"});
+        let preview = host.call("preview_tool_rules", &allow).await?;
+        let changes = preview.as_array().unwrap();
+        assert!(changes.iter().all(|r| r["to"] == "allow" && r["tool"] != "web_fetch"));
+        assert!(changes.iter().any(|r| r["tool"] == "browser__browser_file_upload" && r["from"] == "deny"));
+        assert_eq!(db.rule("file_delete")?.as_deref(), Some("deny"));
+        let apply = json!({"mode":"allow", "reviewed":preview});
+        assert!(host.call("apply_tool_rules", &allow).await.is_err());
+        assert!(host.call("apply_tool_rules", &json!({"mode":"always","reviewed":preview})).await.is_err());
+        db.set_rule("web_search", "deny")?;
+        assert!(host.call("apply_tool_rules", &apply).await.is_err());
+        assert_eq!(db.rule("web_search")?.as_deref(), Some("deny"));
+        db.set_rule("web_search", "default")?;
+        db.c().execute_batch("CREATE TRIGGER stop_delete BEFORE INSERT ON policy_rules WHEN new.tool='file_delete' BEGIN SELECT RAISE(ABORT,'test failure'); END;")?;
+        assert!(host.call("apply_tool_rules", &apply).await.is_err());
+        assert_eq!(db.rule("browser__browser_file_upload")?, None, "rollback includes earlier changes");
+        db.c().execute_batch("DROP TRIGGER stop_delete")?;
+        assert_eq!(host.call("apply_tool_rules", &apply).await?, changes.len());
+        assert_eq!(db.rule("web_fetch")?.as_deref(), Some("always"));
+        assert_eq!(db.rule("file_delete")?.as_deref(), Some("allow"));
+        assert_eq!(db.rule("browser__browser_file_upload")?.as_deref(), Some("allow"));
+        let reset = host.call("preview_tool_rules", &json!({"mode":"default"})).await?;
+        assert!(reset.as_array().unwrap().iter().any(|r| r["tool"] == "web_fetch" && r["from"] == "always"));
+        host.call("apply_tool_rules", &json!({"mode":"default","reviewed":reset})).await?;
+        assert_eq!(db.rule("web_fetch")?, None);
+        assert_eq!(db.rule("browser__browser_file_upload")?, None);
+        assert_eq!(db.site_rule("web_fetch", "example.com")?.as_deref(), Some("deny"));
+        Ok(())
     }
 
     #[tokio::test]

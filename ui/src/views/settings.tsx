@@ -1,5 +1,6 @@
 import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { inDesktop, insecureServer, invoke, saveDownload, localInvoke, probe, remoteServer, setWebToken, connectServer, shortcut, trayName } from '../api'
+import { useConfirm } from '../confirm'
 import { ago, fullTime } from '../format'
 import { openLink } from '../markdown'
 import { ask, tell, Empty, Group, Icon, Row, Segmented, Switch } from '../ui'
@@ -29,7 +30,7 @@ export const SETTING_WORDS: Record<string, string> = {
   'Limits': 'cap budget monthly month dollars money tokens cost usage limit plan subscription quota five hour weekly cheaper model haiku',
   'Usage forecast': 'budget monthly forecast projection history trend tokens per routine bot account channel cap estimate month spend spent this month warning',
   'Replies': 'fresh start quiet spell stop reply nothing happens stall time limit',
-  'Permissions': 'allow ask deny approve rules tools safety always',
+  'Permissions': 'allow ask deny approve rules tools safety always review bulk defaults',
   'Active access': 'grant grants revoke always allow task 24 hours expire exceptions don\'t ask me first hands off',
   'What would happen?': 'preview simulate check test permission would ask allow deny outside content sensitive email recipients',
   'Main bot': 'main primary first contact coordinator team bots tidy',
@@ -56,8 +57,9 @@ function useSettingsFilter(q: string) {
     const apply = () => {
       let shown = 0
       for (const g of root.querySelectorAll<HTMLElement>('section.group-wrap')) {
-        const head = g.querySelector('.group-head')?.textContent ?? ''
-        const own = `${head} ${g.querySelector('.group-note')?.textContent ?? ''} ${SETTING_WORDS[head.trim()] ?? ''}`.toLowerCase()
+        const head = g.querySelector('.group-head')
+        const title = head?.querySelector('h3')?.textContent?.trim() ?? ''
+        const own = `${head?.textContent ?? ''} ${g.querySelector('.group-note')?.textContent ?? ''} ${SETTING_WORDS[title] ?? ''}`.toLowerCase()
         const rows = [...g.querySelectorAll<HTMLElement>('.group > *')]
         const whole = !words.length || hits(own)
         let any = whole
@@ -1656,6 +1658,34 @@ function AccessPreview({ rules, version }: { rules: Rule[]; version: number }) {
   )
 }
 
+type RuleChange = {
+  tool: string; from: Rule['action']; to: Rule['action']; default: string
+  calendar: string | null; calendar_id: string | null
+}
+const ruleName = { deny: 'Deny', ask: 'Ask', allow: 'Allow', always: 'Always' }
+const accessLevel = { deny: 0, ask: 1, allow: 2, always: 3 }
+
+function reviewRules(changes: RuleChange[], mode: 'allow' | 'default') {
+  const expands = (r: RuleChange) => accessLevel[r.to] > accessLevel[r.from]
+  const wider = changes.filter(expands)
+  const narrower = changes.filter(r => !expands(r))
+  const item = (r: RuleChange) => ({
+    key: r.tool, who: `${ruleName[r.from]} → ${ruleName[r.to]}`, action: toolLabel(r.tool),
+    notes: [r.tool, ...(r.calendar ? [r.calendar] : [])],
+    why: r.default === 'deny' && r.to === 'allow' ? 'Blocked by default. This browser action can run code in a page or upload files.' : undefined,
+  })
+  return {
+    title: mode === 'allow' ? 'Allow all tools?' : 'Restore default permissions?',
+    lead: 'These tool rules apply to every bot. Site rules, individual bot limits and Never or ask first rules still apply. Some actions still require approval.'
+      + (mode === 'allow' ? ' Existing Always rules stay in place.' : ''),
+    groups: [
+      { heading: `More access (${wider.length})`, items: wider.map(item) },
+      { heading: `Less access (${narrower.length})`, items: narrower.map(item) },
+    ],
+    ok: `Apply ${changes.length} ${changes.length === 1 ? 'change' : 'changes'}`, danger: wider.length > 0,
+  }
+}
+
 function Permissions({ rules, sites, onChange }: PolicyProps) {
   const [err, setErr] = useState<string | null>(null)
   const [openServer, setOpenServer] = useState<string | null>(null)
@@ -1672,20 +1702,39 @@ function Permissions({ rules, sites, onChange }: PolicyProps) {
     </Row>
   )
   const removeSite = (tool: string, host: string) => invoke('set_site_rule', { tool, host, action: 'default' }).then(onChange, e => setErr(String(e)))
-  const setAll = async (action: 'allow' | 'default') => {
-    const msg = action === 'allow'
-      ? 'Allow every tool without asking? This replaces tool-level Ask and Deny rules. Existing Always rules, site rules and other exceptions stay in place.'
-      : 'Put every tool back to how Mimir comes (deleting and opening sites ask, the rest is allowed)?'
-    if (!await ask(msg, action === 'allow' ? 'Allow all' : 'Back to defaults', action === 'allow')) return
-    // Allow all leaves a tool at Always as it is (that's already more than allow).
-    for (const r of all) if (r.action !== (action === 'default' ? r.default : 'allow') && !(action === 'allow' && r.action === 'always')) await invoke('set_rule', { tool: r.tool, action }).catch(e => setErr(String(e)))
-    onChange()
+  const [confirming, confirm] = useConfirm()
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const setAll = async (mode: 'allow' | 'default') => {
+    setBusy(true)
+    setNotice('')
+    setErr(null)
+    try {
+      const reviewed = await invoke<RuleChange[]>('preview_tool_rules', { mode })
+      if (!reviewed.length) {
+        setNotice('No tool rules need to change.')
+        onChange()
+        return
+      }
+      if (!await confirm(reviewRules(reviewed, mode))) return
+      const count = await invoke<number>('apply_tool_rules', { mode, reviewed })
+      setNotice(`Updated ${count} tool ${count === 1 ? 'rule' : 'rules'}.`)
+      onChange()
+    } catch (e) {
+      setErr(String(e))
+      onChange()
+    } finally { setBusy(false) }
   }
   return (
-    <Group title="Permissions" action={<span className="perm-all">
-      <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAll('default')} disabled={all.every(r => r.action === r.default)}>Back to defaults</button>
-      <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAll('allow')} disabled={!all.length || all.every(r => r.action === 'allow' || r.action === 'always')}>Allow all</button>
-    </span>} note={err ?? '“Ask” sends you Approve / Deny first. Outside content can trigger extra checks. See Active access for exceptions.'}>
+    <Group title="Permissions" action={<>
+      {confirming}
+      <span className="perm-all">
+        <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAll('default')} disabled={busy || all.every(r => r.action === r.default)}>Back to defaults</button>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAll('allow')} disabled={busy || !all.length || all.every(r => r.action === 'allow' || r.action === 'always')}>Allow all</button>
+      </span>
+      {err ? <span className="perm-result error" role="alert">{err}</span>
+        : notice && <span className="perm-result hint" role="status">{notice}</span>}
+    </>} note="“Ask” sends you Approve / Deny first. Outside content can trigger extra checks. See Active access for exceptions.">
       {builtin.map(row)}
       {(sites.data ?? []).map(r => (
         <Row key={r.tool + r.host} icon={<Icon name="globe" size={15} />} title={r.host}

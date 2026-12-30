@@ -113,6 +113,21 @@ the subject and text, then approve, and that's what goes. Who it's to, the cc an
 card, and the edited email is checked again (one-line subject, whole on the card). In a messaging app the card has
 **Edit in Mimir**, a link to it in the web app, when Mimir runs as a server with an https address.
 
+### Changing tool rules together
+
+In **Settings → Permissions**, choose **Allow all** or **Back to defaults** to review the proposed edits.
+The list covers every bot and includes tools hidden by your current search or a collapsed tool server.
+**More access** comes first. Each entry shows the old and new rule and the tool’s exact name.
+Use **Page Down** and **Page Up** to read a long list, or **Escape** to cancel.
+
+- **Allow all** changes Ask and Deny to Allow, including browser tools blocked by default. Existing Always
+  rules stay in place. Some actions, such as sending email, can still require approval.
+- **Back to defaults** restores each tool’s own default. This can increase access for a tool you denied or
+  remove an Always exception. It leaves per-site rules and Never or ask first rules in place.
+
+Choose **Apply** to save the listed changes together. If another window changes the proposed edits before
+you confirm, Mimir saves none of them. Open the review again to see the current list.
+
 ## Outside content (taint)
 
 A web page, an email, a calendar invite, a tool server's result, what's on the computer's screen, a file you sent, or a meeting transcript can contain text written
