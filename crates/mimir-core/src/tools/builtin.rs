@@ -291,18 +291,25 @@ pub(super) fn new_bot(ctx: &ToolCtx, args: &Value) -> Result<crate::db::Bot> {
     let me = ctx.db.bot(ctx.bot_id)?;
     // Never more than this bot can call itself, here (the same list it's offered), and no bot-making of its own.
     let all: Vec<String> = specs_for(ctx).into_iter().map(|t| t.0).filter(|t| t != "bot_create").collect();
-    let tools: Vec<String> = match args.get("tools").and_then(Value::as_array) {
-        Some(asked) if !asked.is_empty() => {
-            let asked: Vec<String> = asked.iter().filter_map(Value::as_str).map(canonical).collect();
+    let tools = match args.get("tools") {
+        Some(value) => {
+            let asked: Vec<String> = serde_json::from_value(value.clone()).context("tools must be an array of tool names")?;
+            let asked: Vec<String> = asked.iter().map(|t| canonical(t)).collect();
             let not: Vec<&str> = asked.iter().filter(|t| !all.contains(t)).map(String::as_str).collect();
             if !not.is_empty() {
                 bail!("can't give it {}: only tools you have yourself ({})", not.join(", "), all.join(", "));
             }
             asked
         }
-        _ => all,
+        None => all,
     };
-    Ok(crate::db::Bot { id: 0, name: name.into(), persona: role.into(), provider: me.provider, model: me.model, base_url: me.base_url, tools: tools.join(","), look: String::new(), workdir: String::new(), file_write: String::new() })
+    // A server supplies its own action names. They must survive our comma-separated list literally.
+    if tools.iter().any(|t| t.contains([',', '*']) || t.trim() != t) {
+        bail!("can't give the bot that tool name, choose individual tools without commas, wildcards or surrounding spaces");
+    }
+    // A parent whose only tool is bot_create has nothing it can pass on.
+    let tools = if tools.is_empty() { crate::db::Bot::NO_TOOLS.into() } else { tools.join(",") };
+    Ok(crate::db::Bot { id: 0, name: name.into(), persona: role.into(), provider: me.provider, model: me.model, base_url: me.base_url, tools, look: String::new(), workdir: String::new(), file_write: String::new() })
 }
 
 /// An event's time from a tool's arguments (a whole day, or a start and how many minutes) and how a card says it.
@@ -1090,7 +1097,7 @@ pub(super) async fn exec(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Stri
         "bot_create" => {
             let bot = new_bot(ctx, args)?;
             let id = ctx.db.bot_save(&bot)?;
-            let n = bot.tools.split(',').filter(|t| !t.is_empty()).count();
+            let n = if bot.tools == crate::db::Bot::NO_TOOLS { 0 } else { bot.tools.split(',').count() };
             format!("Created {} (bot #{id}) on your AI account, with {n} tools. Hand it tasks with ask_bot; the user can chat with it in the app and connect a messaging app there.", bot.name)
         }
         "ask_bot" => {

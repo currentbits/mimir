@@ -471,7 +471,7 @@ pub struct BotFile {
     pub model: String,
     #[serde(default)]
     pub base_url: String,
-    /// The tool allowlist, as on its page (empty: all tools).
+    /// The tool allowlist, as on its page (empty means all tools, "none" means no tools).
     #[serde(default)]
     pub tools: String,
     /// Your tool rules (allow | ask | deny) for the tools it may use, where they aren't the built-in default.
@@ -573,6 +573,9 @@ pub fn read_bot_file(text: &str) -> Result<BotFile> {
     let f: BotFile = serde_json::from_str(text).context("that isn't a Mimir bot file")?;
     if f.mimir_bot > BOT_FILE {
         bail!("that bot file is from a newer Mimir: update Mimir first");
+    }
+    if f.tools.trim() != crate::db::Bot::NO_TOOLS && f.tools.split(',').any(|t| t.trim() == crate::db::Bot::NO_TOOLS) {
+        bail!("a bot file can't combine no tools with other tools");
     }
     if f.name.trim().is_empty() {
         bail!("that bot file has no name");
@@ -777,7 +780,7 @@ pub fn import_bot(db: &Db, text: &str, chat: i64, rules: bool, duplicate_of: Opt
     let f = read_bot_file(text)?;
     let known: Vec<String> = crate::tools::all_specs(db).into_iter().map(|t| t.0).collect();
     // Tools this Mimir doesn't have are left out; an allowlist left empty would mean every tool, so that's refused.
-    let tools: Vec<&str> = f.tools.split(',').map(str::trim).filter(|t| t.ends_with("__*") || known.iter().any(|k| k == t)).collect();
+    let tools: Vec<&str> = f.tools.split(',').map(str::trim).filter(|t| *t == crate::db::Bot::NO_TOOLS || t.ends_with("__*") || known.iter().any(|k| k == t)).collect();
     if tools.is_empty() && !f.tools.trim().is_empty() {
         bail!("none of that bot's tools are here (its tool servers aren't set up): add them first");
     }

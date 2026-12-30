@@ -4,6 +4,12 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Choosing tools for a bot
+- Turning off the last tool now leaves every Mimir tool off. Saving, duplicating or importing the bot keeps that choice.
+- Search a bot’s tools, review just the selected ones and choose individual actions on a tool server.
+  You can opt back into all current and future tools explicitly.
+- A bot created with an empty tool list now gets no tools, including when its parent has none to pass on.
+
 ### Reviewing permission changes
 - **Settings → Permissions** shows which tools would gain or lose access before you choose **Allow all**
   or **Back to defaults**. You can review the full list even when Settings is filtered.

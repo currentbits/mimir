@@ -677,7 +677,8 @@ pub(super) fn describe(ctx: &ToolCtx, name: &str, args: &Value) -> String {
             args["name"].as_str().unwrap_or("?"),
             args["role"].as_str().unwrap_or(""),
             match args["tools"].as_array() {
-                Some(t) if !t.is_empty() => t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                Some(t) if t.is_empty() => "none".into(),
+                Some(t) => t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
                 _ => "the same as mine".into(),
             }
         ),

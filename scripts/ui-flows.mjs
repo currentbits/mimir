@@ -1278,6 +1278,67 @@ check('bot deleted', await until(async () => (await p.locator('.rail-item', { ha
 
 const settings = async name => { await bot(name).click({ button: 'right' }); await p.waitForTimeout(300); await p.getByRole('menuitem', { name: 'Settings' }).click(); await p.waitForTimeout(800) }
 
+// Bot tool access: the saved empty string means all tools, even ones added later.
+{
+  const original = sql("SELECT value FROM settings WHERE key='mcp_servers'")
+  const servers = [...JSON.parse(original || '[]'), { name: 'pickdocs' }]
+  sql(`INSERT OR REPLACE INTO settings(key,value) VALUES ('mcp_servers','${JSON.stringify(servers).replaceAll("'", "''")}'),
+    ('mcp_tools:pickdocs','[{"name":"read"},{"name":"write"},{"name":"other,email_send"}]')`)
+  await settings('Search')
+  const form = p.locator('.bot-form')
+  const picker = form.locator('.bot-tool-picker')
+  const filter = picker.getByLabel('Find a tool')
+  const toggle = name => form.getByRole('switch', { name, exact: true })
+  const save = form.getByRole('button', { name: 'Save', exact: true })
+  const saved = async () => (await api('bots')).find(x => x.name === 'Search')
+  const apply = async () => {
+    await save.click()
+    await form.locator('.savebar .ok-note').waitFor()
+    await until(() => save.isDisabled())
+  }
+  await filter.fill('web_fetch')
+  await toggle('Read web pages').click()
+  await toggle('Read web pages').click()
+  await filter.press('Enter')
+  check('rechecking the last tool keeps an explicit list and search does not submit', await save.isEnabled() && (await saved()).tools === '')
+  await apply()
+  const explicit = (await saved()).tools.split(',')
+  check('saving all visible tools individually keeps pinned cards and the server without granting future servers', explicit.includes('web_fetch') && explicit.includes('card_read') && explicit.includes('pickdocs__*'))
+  await filter.fill('pickdocs')
+  check('a server action containing a list separator cannot add an unrelated tool', await form.locator('.tool-grid [role=switch]').count() === 3)
+  await toggle('pickdocs · Write').click()
+  await apply()
+  const narrow = (await saved()).tools.split(',')
+  check('turning off a server action replaces its wildcard and keeps unrelated selections', narrow.includes('pickdocs__read') && !narrow.some(t => ['pickdocs__*', 'pickdocs__write'].includes(t)) && narrow.includes('web_fetch'))
+  await picker.getByRole('button', { name: 'Clear all' }).click()
+  await filter.fill('goal_update')
+  check('a linked action shows the switch that really governs it', await toggle('Create routines').isVisible() && !(await toggle('Create routines').isChecked()))
+  await filter.fill('Look up memories')
+  await toggle('Look up memories').click()
+  await filter.clear()
+  await picker.getByLabel('Selected only').check()
+  check('clearing while filtered removes hidden selections too', await form.locator('.tool-grid [role=switch]').count() === 1 && await toggle('Look up memories').isChecked())
+  await toggle('Look up memories').click()
+  await picker.getByRole('button', { name: 'Reset filters' }).click()
+  await apply()
+  const none = await saved()
+  const preview = await api('access_preview', { bot_id: none.id, tool: 'memory_search' })
+  check('switching off the last tool survives save and the access check refuses it', none.tools === 'none' && preview.decision === 'deny' && preview.why.join(' ').includes("isn't in its tools"))
+  await settings('Ada')
+  await settings('Search')
+  await picker.getByText('No tools selected').waitFor()
+  check('reopening a bot with no tools leaves every tool off', await form.locator('.tool-grid [role=switch]:checked').count() === 0)
+  await p.setViewportSize({ width: 320, height: 640 })
+  await filter.fill('web_fetch')
+  check('bot tool picker fits a narrow phone', await picker.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth + 1 && parseFloat(getComputedStyle(el.querySelector('input')).fontSize) >= 16))
+  await picker.getByRole('button', { name: 'All current and future tools' }).click()
+  await apply()
+  check('the explicit all-tools action restores automatic access', (await saved()).tools === '')
+  await p.setViewportSize({ width: 1280, height: 860 })
+  sql("DELETE FROM settings WHERE key IN ('mcp_servers','mcp_tools:pickdocs')")
+  if (original) sql(`INSERT INTO settings(key,value) VALUES ('mcp_servers','${original.replaceAll("'", "''")}')`)
+}
+
 // A slow reply, then switch away at once: it doesn't land in the other bot's thread, and is there on return
 await bot('Ada').click(); await p.waitForTimeout(500)
 await say('SLOW one')

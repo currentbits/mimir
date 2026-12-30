@@ -45,7 +45,9 @@ Bots act through **tools**. Every tool call is checked against your rules before
 | `browser__*` | The headless browser, when switched on (below) | opening a page **asks** |
 | *tool servers* | Tools from MCP servers you added (below) | read-only (as you confirmed) allow, the rest **ask** |
 
-Each bot has a tool allowlist on its page; tools outside it are hidden from that bot and refused.
+[Choose tools for one bot](bots-and-chats.md#choose-tools-for-one-bot) on its settings page. Mimir hides and refuses
+tools outside that selection. In bot files, `tools` is a comma-separated list. An empty string includes all current and
+future tools, `"none"` excludes every tool, and `docs__*` includes every action on the docs server.
 
 ## Allow, ask, deny
 

@@ -104,7 +104,7 @@ export function BotImport({ text, duplicateOf, onClose, onAdded }: { text: strin
         {p.error || !f ? <p>{p.error ? String(p.error) : 'Reading the file…'}</p> : <>
           <div className="page-head">
             <Avatar id={99} name={f.name} size={44} look={parseLook(f.look)} />
-            <div><b>{f.name}</b><p className="hint">{[f.provider, f.model].filter(Boolean).join(' · ')}{f.tools ? ` · ${f.tools.split(',').length} tools` : ' · all tools'}</p></div>
+            <div><b>{f.name}</b><p className="hint">{[f.provider, f.model].filter(Boolean).join(' · ')} · {scopeLabel(f.tools)}</p></div>
           </div>
           <p className="hint">Nothing is added until you press <b>Add bot</b>. Its skills and routines are someone else's words: read them first.</p>
           {f.warnings.map(w => <span key={w} className="hint warn"><Icon name="alert" size={13} />{w}</span>)}
@@ -130,6 +130,112 @@ export function BotImport({ text, duplicateOf, onClose, onAdded }: { text: strin
       </div>
     </div>
   )
+}
+
+// The saved empty string includes future tools. Keep an empty selection distinct (Bot::NO_TOOLS).
+const NO_TOOLS = 'none'
+// Bot::allows grants these actions together. A legacy list may also contain redundant child names.
+const linked: Record<string, string[]> = { routine_create: ['routine_update', 'goal_set', 'goal_update'], email_read: ['email_hand_over'] }
+const linkedActions = Object.values(linked).flat()
+const serverGroup = (name: string) => name.split('__')[0] + '__*'
+const selection = (value: string) => value.trim() === NO_TOOLS ? [] : [...new Set(value.split(',').map(t => t.trim()).filter(t => t && !linkedActions.includes(t)))]
+const scopeLabel = (value: string) => {
+  if (!value.trim()) return 'All tools, including future additions'
+  const n = selection(value).length
+  return n ? `${n} selected` : 'No tools selected'
+}
+
+function BotTools({ bot, onChange }: { bot: Bot; onChange: (tools: string) => void }) {
+  const [query, setQuery] = useState('')
+  const [only, setOnly] = useState(false)
+  const [actions, setActions] = useState(false)
+  const servers = useLoad(() => invoke<{ servers: ToolServer[] }>('tool_servers'), [], 60000)
+  const rules = useLoad(() => invoke<Rule[]>('rules'), [], 60000)
+  const byName = new Map((rules.data ?? []).map(r => [r.tool, r]))
+  const builtins = [...new Set([...Object.keys(TOOL_LABEL), ...byName.keys()])].filter(t => !t.includes('__') && !linkedActions.includes(t))
+  const groups = new Set(['browser__*', ...(servers.data?.servers ?? []).map(s => s.name + '__*')])
+  // A server supplies its own names. Never turn punctuation in one into a list or wildcard.
+  const external = [...byName.keys()].filter(t => t.includes('__') && !/[,*]/.test(t) && t.trim() === t)
+  for (const t of external) groups.add(serverGroup(t))
+  const all = !bot.tools.trim()
+  const enabled = new Set(all ? [...builtins, ...groups] : selection(bot.tools))
+  const checked = (t: string) => enabled.has(t) || (t.includes('__') && enabled.has(serverGroup(t)))
+  const search = query.trim().toLowerCase()
+  const choices = new Set([...builtins, ...groups, ...enabled])
+  if (actions || search) for (const t of external) choices.add(t)
+  const label = (t: string) => {
+    if (t === 'browser__*') return 'Use the web browser'
+    if (t.endsWith('__*')) return `Use all of ${t.slice(0, -3)}`
+    return t.includes('__') ? `${t.split('__')[0]} · ${toolLabel(t)}` : toolLabel(t)
+  }
+  const visible = [...choices].filter(t => (!only || checked(t)) && [t, ...(linked[t] ?? [])].some(k => `${k} ${label(k)}`.toLowerCase().includes(search)))
+  const toggle = (tool: string) => {
+    const next = new Set(enabled)
+    if (tool.endsWith('__*')) {
+      // A server switch replaces any individual choices on that server.
+      for (const t of enabled) if (t.startsWith(tool.slice(0, -1))) next.delete(t)
+    } else if (tool.includes('__') && enabled.has(serverGroup(tool))) {
+      // Excluding one action turns the server wildcard into a fixed list of its other actions.
+      next.delete(serverGroup(tool))
+      for (const t of external) if (serverGroup(t) === serverGroup(tool)) next.add(t)
+    }
+    if (checked(tool)) next.delete(tool)
+    else next.add(tool)
+    onChange([...next].join(',') || NO_TOOLS)
+  }
+  const RULE_WORDS: Record<string, string> = { always: 'never asks', allow: 'allowed', ask: 'asks you first', deny: 'denied' }
+  const effective = (tool: string) => {
+    const of = (r: Rule) => `${RULE_WORDS[r.action] ?? r.action}${r.action === r.default ? ' (default)' : ''}`
+    if (!tool.endsWith('__*')) {
+      const r = byName.get(tool)
+      // Its own Writing files setting (below), as the gate applies it: off always; ask over allow; allow over ask. A
+      // deny in Permissions stays a deny.
+      if (tool === 'file_write' && bot.file_write === 'off') return 'off (this bot’s Writing files setting)'
+      if (tool === 'file_write' && bot.file_write === 'ask' && r?.action === 'allow') return 'asks you first (this bot’s setting)'
+      if (tool === 'file_write' && bot.file_write === 'allow' && r?.action === 'ask') return 'allowed (this bot’s setting)'
+      return r && of(r)
+    }
+    const rs = (rules.data ?? []).filter(r => r.tool.startsWith(tool.slice(0, -1)))
+    const odd = rs.filter(r => r.action === 'deny' || r.action === 'ask')
+    return rs.length ? odd.map(r => `${toolLabel(r.tool)}: ${of(r)}`).join(' · ') || 'all allowed' : undefined
+  }
+  // Don't convert "all" to a partial list before the server list arrives.
+  const loading = !rules.data || !servers.data
+  const error = rules.error || servers.error
+  return <>
+    <div className="row-block bot-tool-picker">
+      <div className="bot-tool-bar">
+        <strong role="status">{scopeLabel(bot.tools)}</strong>
+        <button type="button" className="btn btn-sm" disabled={!enabled.size} onClick={() => { onChange(NO_TOOLS); setOnly(false) }}>Clear all</button>
+        <button type="button" className="btn btn-sm" disabled={all} onClick={() => onChange('')}>All current and future tools</button>
+      </div>
+      <span className="hint">Changes apply to this bot when you save. {all ? 'Turn off any tool to limit the bot to your selection.' : 'New tools stay off unless you select their whole server.'}</span>
+      <div className="bot-tool-bar">
+        <input className="input" type="search" aria-label="Find a tool" placeholder="Find a tool" value={query} onChange={e => setQuery(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }} />
+        <label><input type="checkbox" checked={only} onChange={e => setOnly(e.target.checked)} />Selected only</label>
+        {!!external.length && <label><input type="checkbox" checked={actions} onChange={e => setActions(e.target.checked)} />Show server actions</label>}
+      </div>
+      {(only || search) && <span className="hint">Both buttons above apply to the full list, including hidden tools.</span>}
+      {error && <span className="error">{error} <button type="button" className="btn btn-sm" onClick={() => { rules.reload(); servers.reload() }}>Retry</button></span>}
+      {!visible.length && <span className="hint" role="status">No tools match these filters. <button type="button" className="btn btn-sm" onClick={() => { setQuery(''); setOnly(false) }}>Reset filters</button></span>}
+    </div>
+    <div className="tool-grid">
+      {visible.map(t => {
+        const on = checked(t)
+        const extra = linked[t] ?? []
+        const partial = !on && t.endsWith('__*') && [...enabled].some(k => k.startsWith(t.slice(0, -1)))
+        const name = label(t)
+        return <Row key={t} title={name} desc={<>
+          {t.includes('__') && !t.endsWith('__*') && <div>{t}</div>}
+          {on ? effective(t) : partial ? 'Only selected actions are on.' : 'off for this bot'}
+          {t.endsWith('__*') && <div>Selecting the whole server includes future actions.</div>}
+          {!!extra.length && <div>On the same switch</div>}
+          {extra.map(k => <div key={k}>{toolLabel(k)}{on && effective(k) && ` · ${effective(k)}`}</div>)}
+        </>}><Switch label={name} checked={on} disabled={loading} onChange={() => toggle(t)} /></Row>
+      })}
+    </div>
+  </>
 }
 
 export function BotPage({ bot, status, canDelete, onSaved, onDeleted, onChat, onImport }: {
@@ -158,7 +264,6 @@ export function BotPage({ bot, status, canDelete, onSaved, onDeleted, onChat, on
   const type = (k: keyof Secrets, v: string) => { setSec({ ...sec, [k]: v || null }); setMsg(null) }
   const edit = (patch: Partial<Bot>) => { setB({ ...b, ...patch }); setMsg(null) }
   const chan = (kind: string) => status?.channels.find(c => c.kind === kind)
-  const toolServers = useLoad(() => invoke<{ servers: ToolServer[] }>('tool_servers'), [], 60000)
   const topics = useLoad(() => bot ? invoke<boolean>('telegram_topics', { botId: bot.id }) : Promise.resolve(false), [bot?.id], 60000)
   const handsOff = useLoad(() => bot ? invoke<boolean>('hands_off', { botId: bot.id }) : Promise.resolve(false), [bot?.id])
   const setHandsOff = async (on: boolean) => {
@@ -168,31 +273,6 @@ export function BotPage({ bot, status, canDelete, onSaved, onDeleted, onChat, on
   const computer = useLoad(() => invoke<ComputerStatus>('computer'), [], 60000)
   // Reloads when the saved bot changes (its tools or model), not as the form is edited.
   const context = useLoad(() => bot ? invoke<{ line: string; warnings: string[] }>('bot_context', { botId: bot.id }) : Promise.resolve(null), [bot?.id, bot?.tools, bot?.model, bot?.base_url, bot?.provider], 60000)
-  const serverTools: [string, string][] = (toolServers.data?.servers ?? []).filter(s => !s.preset).map(s => [`${s.name}__*`, `Use ${s.name}`])
-  const ALL = [...Object.keys(TOOL_LABEL), 'browser__*', ...serverTools.map(([t]) => t)]
-  // What each tool does for this bot once it's on: Settings → Permissions (the same for every bot), defaults included.
-  const rules = useLoad(() => invoke<Rule[]>('rules'), [], 60000)
-  const RULE_WORDS: Record<string, string> = { always: 'never asks', allow: 'allowed', ask: 'asks you first', deny: 'denied' }
-  const effective = (tool: string) => {
-    const of = (r: Rule) => `${RULE_WORDS[r.action] ?? r.action}${r.action === r.default ? ' (default)' : ''}`
-    if (!tool.endsWith('__*')) {
-      const r = rules.data?.find(r => r.tool === tool)
-      // Its own Writing files setting (below), as the gate applies it: off always; ask over allow; allow over ask. A
-      // deny in Permissions stays a deny.
-      if (tool === 'file_write' && b.file_write === 'off') return 'off (this bot’s Writing files setting)'
-      if (tool === 'file_write' && b.file_write === 'ask' && r?.action === 'allow') return 'asks you first (this bot’s setting)'
-      if (tool === 'file_write' && b.file_write === 'allow' && r?.action === 'ask') return 'allowed (this bot’s setting)'
-      return r && of(r)
-    }
-    const rs = (rules.data ?? []).filter(r => r.tool.startsWith(tool.slice(0, -1)))
-    const odd = rs.filter(r => r.action === 'deny' || r.action === 'ask')
-    return rs.length ? odd.map(r => `${toolLabel(r.tool)}: ${of(r)}`).join(' · ') || 'all allowed' : undefined
-  }
-  const enabled = b.tools.trim() ? b.tools.split(',').map(t => t.trim()) : ALL
-  const toggle = (tool: string) => {
-    const next = enabled.includes(tool) ? enabled.filter(t => t !== tool) : [...enabled, tool]
-    edit({ tools: ALL.every(t => next.includes(t)) ? '' : next.join(',') })
-  }
   // Which channels are connected comes from the saved bot (it changes on save), not this form's copy.
   const has = (k: 'has_telegram_token' | 'has_slack' | 'has_discord' | 'has_signal' | 'has_whatsapp' | 'has_imessage') => !!bot?.[k]
   const form = (x: Bot) => JSON.stringify({ ...x, has_telegram_token: 0, has_slack: 0, has_discord: 0, has_signal: 0, has_whatsapp: 0, has_imessage: 0 })
@@ -342,11 +422,7 @@ export function BotPage({ bot, status, canDelete, onSaved, onDeleted, onChat, on
             <Switch label="Don’t ask me first" checked={!!handsOff.data} onChange={on => void setHandsOff(on)} />
           </Row>
         )}
-        <div className="tool-grid">
-          {[...Object.entries(TOOL_LABEL), ['browser__*', 'Use the web browser'], ...serverTools].map(([tool, label]) => (
-            <Row key={tool} title={label} desc={enabled.includes(tool) ? effective(tool) : 'off for this bot'}><Switch label={label} checked={enabled.includes(tool)} onChange={() => toggle(tool)} /></Row>
-          ))}
-        </div>
+        <BotTools bot={b} onChange={tools => edit({ tools })} />
         {context.data && <div className="row-block"><span className="hint">{context.data.line[0].toUpperCase() + context.data.line.slice(1)}, as of the last save.</span>
           {context.data.warnings.map(w => <p key={w} className="error">{w}</p>)}</div>}
       </Group>

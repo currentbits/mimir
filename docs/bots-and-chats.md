@@ -96,6 +96,23 @@ What's shared and what isn't:
 | Meetings | Approvals and the run log |
 | Saved logins, tool servers (each bot can switch servers off) | Skills (unless shared with all bots), allowed tools |
 
+### Choose tools for one bot
+
+Right-click the bot, open **Settings** and scroll to **What it can do**. Search by label or tool name
+(such as `web_fetch`). **Selected only** shows your current choices. Searching only changes the view.
+
+- To start with no Mimir tools, choose **Clear all**. This clears hidden choices too. Switch on just the
+  tools you want and press **Save**. You can also save with everything off. The bot can still chat.
+- **Create routines** also controls changing routines and setting and updating goals. **Read your email**
+  includes handing replies back to you. Searching for any linked action brings up its switch.
+- **Show server actions** lets you choose individual actions. Selecting a whole server includes its future
+  actions. Turning one action off keeps the remaining listed actions on that server as a fixed selection.
+- **All current and future tools** is the default for new bots. Turning individual switches back on keeps
+  your explicit selection. Use the button to include new tools and servers automatically again.
+
+These choices limit which Mimir tools this bot can call. They leave shared [permission rules](tools-and-safety.md#allow-ask-deny),
+chat history, shared memory and scheduled routines in place. A selected tool may still need setup or approval.
+
 ### Export, import and duplicate
 
 Right-click a bot and choose **Export…** to save it as one file (`<name>.mimir-bot.json`). The file holds its name, look,
@@ -543,7 +560,8 @@ card asks every time unless you press *Always* on one; after a web page or file 
 could be that page's words. The new bot uses the same AI account as the one that made it and gets at most the same
 tools (minus making bots itself); messaging apps and saved logins aren't passed on, so connect those on its page if you
 want them. Then chat with it in the app, or let the first bot hand it tasks: "check our SEO every Monday" becomes a
-routine that asks the new bot. Bots on another bot's task, and incognito chats, can't make bots.
+routine that asks the new bot. Omitting `tools` in `bot_create` passes on eligible tools. An empty array (`[]`)
+gives the new bot no tools. Bots on another bot's task, and incognito chats, can't make bots.
 
 ## When a bot can't help
 

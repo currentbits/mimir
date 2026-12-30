@@ -2808,8 +2808,15 @@ mod tests {
         let _ = std::fs::remove_file(&p);
         let ctx = ToolCtx::new(Db::open(&p).unwrap(), 1, 9);
         let mut me = ctx.db.bot(1).unwrap();
+        me.tools = "bot_create".into();
+        ctx.db.bot_save(&me).unwrap();
+        let child = new_bot(&ctx, &json!({"name":"Writer","role":"Edit"})).unwrap();
+        assert!(!child.allows("bot_create") && !child.allows("web_fetch"));
         me.tools = "memory_search,web_fetch,ask_bot,bot_create".into();
         ctx.db.bot_save(&me).unwrap();
+        let child = new_bot(&ctx, &json!({"name":"Writer","role":"Edit","tools":[]})).unwrap();
+        assert_eq!(child.tools, crate::db::Bot::NO_TOOLS);
+        assert!(new_bot(&ctx, &json!({"name":"Writer","role":"Edit","tools":[false]})).is_err());
         // Approve whatever waits, recording what kind of ask it was.
         let approve = |db: Db| {
             tokio::spawn(async move {
@@ -3201,6 +3208,11 @@ mod tests {
         ctx.db.bot_save(&b).unwrap();
         assert_eq!(specs_for(&ctx).iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), vec!["memory_search"]);
         assert!(call(&ctx, "routine_list", &json!({})).await.unwrap_err().to_string().contains("isn't enabled"));
+
+        b.tools = crate::db::Bot::NO_TOOLS.into();
+        ctx.db.bot_save(&b).unwrap();
+        assert!(specs_for(&ctx).is_empty());
+        assert!(call(&ctx, "memory_search", &json!({"query":"x"})).await.unwrap_err().to_string().contains("isn't enabled"));
 
         // read-only (heartbeat): only READ_ONLY tools offered and allowed
         b.tools = String::new();

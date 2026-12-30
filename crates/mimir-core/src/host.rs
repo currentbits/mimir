@@ -909,10 +909,12 @@ impl Host {
                 let bot: Bot = arg(&json!({"bot": bot}), "bot")?;
                 let secrets: Secrets = arg::<Option<Secrets>>(a, "secrets")?.unwrap_or_default();
                 Provider::for_bot(&bot, self.home.clone())?;
-                let unknown: Vec<&str> =
-                    bot.tools.split(',').map(str::trim).filter(|t| !t.is_empty() && !t.ends_with("__*") && !tools::all_specs(&self.db).iter().any(|(n, ..)| n == t)).collect();
-                if !unknown.is_empty() {
-                    bail!("unknown tools: {}", unknown.join(", "));
+                if !bot.tools.trim().is_empty() && bot.tools.trim() != Bot::NO_TOOLS {
+                    let known = tools::all_specs(&self.db);
+                    let unknown: Vec<&str> = bot.tools.split(',').map(str::trim).filter(|t| !t.is_empty() && !t.ends_with("__*") && !known.iter().any(|(n, ..)| n == t)).collect();
+                    if !unknown.is_empty() {
+                        bail!("unknown tools: {}", unknown.join(", "));
+                    }
                 }
                 if let Some(chat) = secrets.imessage_chat.as_deref().filter(|c| !c.trim().is_empty()) {
                     if is_server() {
@@ -3312,6 +3314,28 @@ mod tests {
         assert_eq!(db.rule("web_fetch")?, None);
         assert_eq!(db.rule("browser__browser_file_upload")?, None);
         assert_eq!(db.site_rule("web_fetch", "example.com")?.as_deref(), Some("deny"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn no_tools_survives_save_export_and_import() -> Result<()> {
+        let home = Home::new("bot-no-tools");
+        let host = Host::new(Db::open(&home.0.join("mimir.db"))?, home.0.clone(), Arc::new(Mem(Default::default())), tokio::runtime::Handle::current(), "server");
+        let mut bot = host.db.bot(1)?;
+        assert!(bot.allows("web_fetch"));
+        bot.tools = "none".into();
+        host.call("save_bot", &json!({"bot": bot})).await?;
+        let mut file = host.call("export_bot", &json!({"id": 1})).await?;
+        assert_eq!(file["tools"], "none");
+        let copy = host.call("import_bot", &json!({"text": file.to_string()})).await?;
+        let copy = host.db.bot(copy["id"].as_i64().unwrap())?;
+        for name in ["web_fetch", "routine_update", "email_hand_over", "future__tool", "none"] {
+            assert!(!copy.allows(name));
+        }
+        bot.tools = "none,web_fetch".into();
+        assert!(host.call("save_bot", &json!({"bot": bot})).await.is_err());
+        file["tools"] = json!(bot.tools);
+        assert!(host.call("import_bot", &json!({"text": file.to_string()})).await.is_err());
         Ok(())
     }
 
