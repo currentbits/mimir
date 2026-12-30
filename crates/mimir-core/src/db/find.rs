@@ -1,4 +1,4 @@
-//! Find anything (the app's ⌘K box): messages, tasks, memories, files, cards, meetings, routines and projects, in one
+//! Find anything (the app's ⌘K box): messages, tasks, memories, files, cards, trackers, meetings, routines and projects, in one
 //! query. Only what's the person's own: their own chats as the Library sees them (`MY_CHATS`: no guest's chat, family
 //! group, incognito or API token's chat; guest mode's conversations aren't a chat at all), the household's memories, their tasks, meetings and
 //! projects. Looking is never recall: nothing here touches a memory's `access_count` or a chat's session.
@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// What can be asked for, in the order the groups come back.
-pub const FIND_KINDS: [&str; 8] = ["messages", "tasks", "memories", "files", "cards", "meetings", "routines", "projects"];
+pub const FIND_KINDS: [&str; 9] = ["messages", "tasks", "memories", "files", "cards", "trackers", "meetings", "routines", "projects"];
 /// A pasted paragraph is searched on its first words, not hundreds of them.
 const MAX_WORDS: usize = 10;
 /// Files: text read per file, in all per query, and the time spent reading, so a big folder costs little.
@@ -29,9 +29,9 @@ const TEXT: [&str; 22] = [
 /// One thing found: enough to show it (what, whose bot, where, when, a plain excerpt) and to open it at its spot.
 #[derive(Debug, Clone, Serialize)]
 pub struct Hit {
-    /// message | task | memory | file | sent | card | meeting | routine | project
+    /// message | task | memory | file | sent | card | tracker | meeting | routine | project
     pub kind: &'static str,
-    /// The message, task, memory, card, meeting, routine or project (0 for files).
+    /// The message, task, memory, card, tracker, meeting, routine or project (0 for files).
     pub id: i64,
     pub title: String,
     /// Plain text around the match (no Markdown, nothing Mimir wraps around a message).
@@ -50,9 +50,19 @@ pub struct Hit {
     /// A meeting's matching line, by its time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ts: Option<i64>,
+    /// Only tracker summaries belong in search. The saved comparison stays in Library.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tracker: Option<TrackerStatus>,
     /// you (a message you wrote), done, unconfirmed, paused, reminder, archived.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TrackerStatus {
+    pub unreviewed: i64,
+    pub starred_changes: i64,
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -195,7 +205,7 @@ fn clip(text: &str, n: usize) -> String {
 }
 
 fn hit(kind: &'static str, id: i64, title: String, excerpt: String, at: i64) -> Hit {
-    Hit { kind, id, title, excerpt, bot_id: None, chat_id: None, at, ws: None, path: None, ts: None, note: None }
+    Hit { kind, id, title, excerpt, bot_id: None, chat_id: None, at, ws: None, path: None, ts: None, tracker: None, note: None }
 }
 
 /// Newer counts for more, gently: a year-old exact match still beats today's passing mention.
@@ -224,6 +234,7 @@ impl Db {
                 "memories" => self.find_memories(&w, limit)?,
                 "files" => cut(self.find_files(&w, limit)?, limit),
                 "cards" => cut(self.find_cards(&w)?, limit),
+                "trackers" => cut(self.find_trackers(&w, limit)?, limit),
                 "meetings" => cut(self.find_meetings(&w, limit)?, limit),
                 "routines" => cut(self.find_routines(&w)?, limit),
                 _ => cut(self.find_projects(&w)?, limit),
@@ -336,6 +347,36 @@ impl Db {
                 h
             })
             .collect())
+    }
+
+    /// Owner-only comparisons, including ones hidden from Today. Search titles only and stop
+    /// after the extra match needed for "Show more". Never fetch the snapshot or issue text.
+    fn find_trackers(&self, w: &Words, limit: usize) -> Result<Vec<Hit>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT id,bot_id,title,checked,unreviewed,starred_changes,issue IS NOT NULL
+             FROM trackers ORDER BY (unreviewed>0) DESC,checked DESC,id DESC",
+        )?;
+        let mut rows = st.query([])?;
+        let mut hits = vec![];
+        while let Some(row) = rows.next()? {
+            let title = row.get_ref(2)?.as_str()?;
+            if !w.matches(title) {
+                continue;
+            }
+            let mut h = hit("tracker", row.get(0)?, title.to_owned(), String::new(), row.get(3)?);
+            h.bot_id = Some(row.get(1)?);
+            h.tracker = Some(TrackerStatus {
+                unreviewed: row.get(4)?,
+                starred_changes: row.get(5)?,
+                failed: row.get(6)?,
+            });
+            hits.push(h);
+            if hits.len() > limit {
+                break;
+            }
+        }
+        Ok(hits)
     }
 
     /// Routines of the person's own chats, by what they do; reminders (one-offs) too.

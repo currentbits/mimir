@@ -561,6 +561,44 @@ mod tests {
     }
 
     #[test]
+    fn tracker_search_is_title_only_and_read_only() -> Result<()> {
+        let (db, id) = setup("search")?;
+        let r = db.routine_create(1, 0, "0 8 * * *", "test", true)?.id;
+        edit(&db, id, json!({"action":"link","routine_id":r}))?;
+        edit(&db, id, json!({"action":"note","row":"North","text":"balcony"}))?;
+        edit(&db, id, json!({"action":"today","mode":"off"}))?;
+        refresh(&db, r, &START.replace("$80", "$55"))?;
+        refresh(&db, r, "No table")?;
+        let before = db.tracker(id)?;
+        let other = db.save_tracker(&json!({"message_id":db.messages(0,1)?[0].id,"bot_id":1,
+            "title":"Café offers","key":0,"rows":tables(START)[0]}))?;
+        let find = |q: &str| db.find(q, &["trackers".into()], 1);
+        for term in ["balcony", "North", "55", "review"] {
+            assert!(find(term)?.is_empty());
+        }
+        let groups = find("OFF")?;
+        let first = &groups[0];
+        assert!(first.more);
+        assert_eq!(first.hits.len(), 1);
+        let h = &first.hits[0];
+        assert_eq!((h.kind, h.id, h.bot_id), ("tracker", id, Some(1)));
+        assert_eq!(h.title, "Offers");
+        let result = serde_json::to_value(h)?;
+        assert_eq!(result["tracker"], json!({"unreviewed":1,"starred_changes":1,"failed":true}));
+        assert!(h.excerpt.is_empty());
+        assert_eq!(db.tracker(id)?, before);
+        assert_eq!(find("cafe off")?[0].hits[0].id, other);
+        assert!(db.find("cafe off", &[], 5)?.iter().any(|g| g.kind == "trackers"));
+        edit(&db, id, json!({"action":"review"}))?;
+        let all = db.find("offers", &["trackers".into()], 20)?;
+        assert!(!all[0].more);
+        assert_eq!(all[0].hits.len(), 2);
+        let reviewed = all[0].hits.iter().find(|h| h.id == id).unwrap();
+        assert_eq!(reviewed.tracker.as_ref().unwrap().unreviewed, 0);
+        Ok(())
+    }
+
+    #[test]
     fn tracker_today_respects_reviews_and_saved_stars() -> Result<()> {
         let (db, id) = setup("today")?;
         let today = || -> Result<Value> { Ok(serde_json::to_value(db.today(Some(now()), None)?)?["tracker_updates"].clone()) };

@@ -19,6 +19,11 @@ export function setLooks(bots: { id: number; look?: string }[]) {
 export const lookOf = (id: number): Look | undefined => looks.get(id)
 export const pigment = (id: number, look = looks.get(id)) => look?.color ?? PIGMENTS[(Math.max(id, 1) - 1) % 8]
 
+/** A saved comparison's pending changes, in Library and in search results. */
+export function trackerCounts(t: { unreviewed: number; starred_changes: number }) {
+  return t.unreviewed ? `${t.unreviewed} to review` + (t.starred_changes ? ` · ${t.starred_changes} starred` : '') : 'No changes'
+}
+
 // ---------------- time & schedule text ----------------
 
 // Formatters are made once: toLocale*String builds a new one on every call, which is most of a long chat's render.

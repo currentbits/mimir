@@ -3,7 +3,7 @@
 // app's focus (its itemKey), so Back goes from an item to the list.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { copyText, invoke, saveDownload } from '../api'
-import { ago, fullTime, pigment } from '../format'
+import { ago, fullTime, pigment, trackerCounts } from '../format'
 import { itemKey, type ItemRef } from '../items'
 import { Markdown } from '../markdown'
 import { useLoad } from '../shared'
@@ -46,11 +46,11 @@ function download(o: Opened) {
   done.then(where => tell(`Saved ${name} to ${where}.`), e => tell(`Couldn't save it: ${e}`))
 }
 
-export function LibraryView({ initial, tracker, showTrackers, chat, bots, openChat, talkTo, chatName, onFocus, onUseInProject }: {
+export function LibraryView({ initial, tracker, trackerList, chat, bots, openChat, talkTo, chatName, onFocus, onUseInProject }: {
   onUseInProject: (key: string) => void
   initial?: ItemRef | null
   tracker?: number
-  showTrackers?: boolean
+  trackerList?: 'all' | 'changes'
   /** Only what's in this chat (from its Memory page). */
   chat?: number
   bots: { id: number; name: string }[]
@@ -62,8 +62,8 @@ export function LibraryView({ initial, tracker, showTrackers, chat, bots, openCh
 }) {
   const shelf = useLoad(() => invoke<{ items: ShelfItem[]; can_open: boolean }>('shelf'), [], 10000)
   const trackers = useLoad(() => invoke<TrackerSummary[]>('trackers'), [], 10000)
-  const [filter, setFilter] = useState<Filter>(showTrackers || tracker ? 'tracker' : 'all')
-  const [changesOnly, setChangesOnly] = useState(false)
+  const [filter, setFilter] = useState<Filter>(trackerList || tracker ? 'tracker' : 'all')
+  const [changesOnly, setChangesOnly] = useState(trackerList === 'changes')
   const [bot, setBot] = useState('')
   const [query, setQuery] = useState('')
   const [inChat, setInChat] = useState(chat)
@@ -132,7 +132,7 @@ export function LibraryView({ initial, tracker, showTrackers, chat, bots, openCh
                     <span className="lib-name">{i.section === 'card' || i.section === 'tracker' ? i.name : base(i.name)}</span>
                     <span className="lib-meta">
                       <span>{i.section === 'tracker' ? 'Tracker · ' + (botName(i.bot_id) ?? 'Unknown') : from(i)}</span>
-                      {i.section === 'tracker' && i.unreviewed > 0 && <span className="lib-update">{i.unreviewed} to review{i.starred_changes > 0 && ` · ${i.starred_changes} starred`}</span>}
+                      {i.section === 'tracker' && i.unreviewed > 0 && <span className="lib-update">{trackerCounts(i)}</span>}
                       {i.section === 'tracker' && i.issue && <span className="lib-outside">Check failed</span>}<span title={fullTime(i.at)}>{ago(i.at)}</span>
                       {i.versions > 0 && <span>{i.versions} earlier {i.versions === 1 ? 'version' : 'versions'}</span>}
                       {i.expires && <span>goes in {days(i.expires)} {days(i.expires) === 1 ? 'day' : 'days'}</span>}

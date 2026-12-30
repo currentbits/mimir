@@ -41,8 +41,11 @@ pause the box adds:
 - **Tasks**, open and done, by their title, notes and steps.
 - **Memories** of your chats and the household that are still current (not replaced or forgotten). Opening one
   shows it marked in Memory. Finding a memory here doesn't count as a bot recalling it.
-- **Files**: everything in the [Library](memory.md#the-library), by name and the text of text files, and files a bot
-  sent you by name. In a folder you chose for a bot, only what Mimir wrote. Files and cards open in the Library.
+- **Files** in the [Library](memory.md#the-library) by name and the contents of text files. Files a bot sent
+  you appear by name. In a folder you chose for a bot, search covers only what Mimir wrote.
+- **Trackers** by title. Results show pending and starred changes, with trackers that need review first.
+  Search leaves out tracker rows and private notes. The original conversation still appears under Messages.
+  Type **Trackers** for all saved comparisons or **Review tracker changes** for just the ones awaiting review.
 - **Cards**, **meetings** (title, notes, summary and what was said; on the desktop app these are always this
   computer's), **routines** and **projects**.
 
