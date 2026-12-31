@@ -83,7 +83,7 @@ PRAGMA secure_delete=ON;
 
 /// The schema version this build writes (`PRAGMA user_version`). A schema change bumps it and adds a step to
 /// `migrate`; each step runs once per database.
-pub(crate) const VERSION: i64 = 30;
+pub(crate) const VERSION: i64 = 31;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS entries(
@@ -325,6 +325,23 @@ fn migrate(c: &Connection) -> Result<()> {
     }
     if v < 30 {
         trackers::migrate_tracker_reviews(c)?;
+    }
+    if v < 31 {
+        // A never-run routine's row id can be reused. Issue an opaque revision for each
+        // incarnation and change it in the same transaction as any edit or reschedule.
+        if !c.prepare("SELECT 1 FROM pragma_table_info('routines') WHERE name='revision'")?.exists([])? {
+            c.execute_batch("ALTER TABLE routines ADD COLUMN revision TEXT NOT NULL DEFAULT ''")?;
+        }
+        c.execute_batch(
+            "UPDATE routines SET revision=hex(randomblob(16)) WHERE revision='';
+             CREATE TRIGGER IF NOT EXISTS routine_insert_revision AFTER INSERT ON routines BEGIN
+               UPDATE routines SET revision=hex(randomblob(16)) WHERE id=new.id;
+             END;
+             CREATE TRIGGER IF NOT EXISTS routine_edit_revision AFTER UPDATE ON routines
+             WHEN new.revision=old.revision BEGIN
+               UPDATE routines SET revision=hex(randomblob(16)) WHERE id=new.id;
+             END;",
+        )?;
     }
     // New installs only: emails a bot sends to someone new say they're from an assistant (an update keeps its mail as it was).
     if v == 0 {

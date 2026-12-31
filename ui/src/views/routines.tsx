@@ -445,7 +445,7 @@ export function RoutinesView({ chatId, bots, initialRoutine, openSettings }: { o
   const pausedOf = useContext(Paused)
   const [err, setErr] = useState<string | null>(null)
   const [draft, setDraft] = useState<RoutineDraft | null>(null)
-  const [editing, setEditing] = useState<{ id: number; draft: RoutineDraft; advice?: Advice } | null>(null)
+  const [editing, setEditing] = useState<{ id: number; revision: string; draft: RoutineDraft; advice?: Advice } | null>(null)
   // A workflow being set up (step 1), and the workflow a new draft came from (step 2, in the routine editor).
   const [setup, setSetup] = useState<{ workflow: Workflow; values?: Record<string, string> } | null>(null)
   const [origin, setOrigin] = useState<{ workflow: Workflow; values: Record<string, string> } | null>(null)
@@ -496,9 +496,9 @@ export function RoutinesView({ chatId, bots, initialRoutine, openSettings }: { o
   }, [lit])
   const update = async (r: Routine, patch: Partial<ReturnType<typeof formValues>> & { paused?: boolean }) => {
     const changed = await invoke<boolean>('save_routine', {
-      chatId, id: r.id, cron: r.cron, prompt: r.prompt, quiet: r.quiet, paused: r.paused, ...patch,
+      chatId, id: r.id, expectedRevision: r.revision, cron: r.cron, prompt: r.prompt, quiet: r.quiet, paused: r.paused, ...patch,
       ends: patch.ends === endOf(dayOf(r.ends)) ? null : patch.ends,
-    })
+    }).catch(e => { rows.reload(); throw e })
     if (!changed) throw new Error('This routine is no longer available.')
     setErr(null)
     setEditing(null)
@@ -545,7 +545,7 @@ export function RoutinesView({ chatId, bots, initialRoutine, openSettings }: { o
     if (!r || a.accept.kind !== 'edit') return
     setErr(null)
     setAccess(null)
-    setEditing({ id: r.id, draft: patched(r, a.accept.patch), advice: a })
+    setEditing({ id: r.id, revision: r.revision, draft: patched(r, a.accept.patch), advice: a })
   }
   return (
     <>
@@ -591,7 +591,7 @@ export function RoutinesView({ chatId, bots, initialRoutine, openSettings }: { o
               const held = pausedOf(r.bot_id)
               if (editing?.id === r.id) return (
                 <RoutineForm chatId={chatId} chatName={here?.title} key={r.id} inline={r} skills={skillRows.data ?? []} draft={editing.draft} setDraft={d => setEditing({ ...editing, draft: d })} bots={bots} onCancel={() => setEditing(null)}
-                  onSave={() => update(r, formValues(editing.draft))}
+                  onSave={() => update({ ...r, revision: editing.revision }, formValues(editing.draft))}
                   banner={editing.advice && <DraftBanner kicker="Suggested change" title={editing.advice.title} testId="advice-draft">
                     <ul className="rf-banner-change">{editing.advice.change.map(c => <li key={c.field}><b>{c.field}:</b> {c.from} → {c.to}</li>)}</ul>
                     <p>Filled in below. Check it, change it if you like, and press Save; Cancel leaves the routine as it was.</p>
@@ -641,8 +641,8 @@ export function RoutinesView({ chatId, bots, initialRoutine, openSettings }: { o
                         setMore(null)
                         changeTime.open(r, listRef.current?.querySelector(`[data-routine="${r.id}"] .routine-actions [aria-haspopup="menu"]`) ?? null)
                       }] as [string, string, () => void]] : []),
-                      ...(r.once ? [] : [['pencil', 'Edit', () => { setMore(null); setAccess(null); setEditing({ id: r.id, draft: draftOf(r) }) }] as [string, string, () => void]]),
-                      ['trash', 'Delete…', () => { setMore(null); void ask('Delete this routine?', 'Delete', true).then(ok => { if (ok) void invoke('delete_routine', { chatId, id: r.id }).then(rows.reload, e => setErr(String(e))) }) }],
+                      ...(r.once ? [] : [['pencil', 'Edit', () => { setMore(null); setAccess(null); setEditing({ id: r.id, revision: r.revision, draft: draftOf(r) }) }] as [string, string, () => void]]),
+                      ['trash', 'Delete…', () => { setMore(null); void ask(`Delete “${clip(r.prompt, 80)}” (${when(r)})?`, 'Delete', true).then(ok => { if (ok) void invoke('delete_routine', { chatId, id: r.id, expectedRevision: r.revision }).then(() => setErr(null), e => setErr(String(e))).finally(rows.reload) }) }],
                     ]} /> })()}
       {!draft && !setup && <>
         <div className="section-title"><h2>Add a routine</h2></div>

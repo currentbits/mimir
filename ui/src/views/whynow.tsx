@@ -30,7 +30,7 @@ export function WhyNow({ chatId, runId, onChange }: { chatId: number; runId: num
         {rule === null ? <div className="er">
           <button className="btn btn-sm" disabled={busy} onClick={() => setRule(r.only_when ?? '')}>{r.only_when ? `Only when: ${r.only_when}` : 'Only when…'}</button>
           {r.delivery !== 'digest' && <button className="btn btn-sm btn-ghost" disabled={busy} title="One message a day with everything that waited" onClick={() => act(invoke('set_delivery', { chatId, id: r.id, delivery: 'digest' }), 'Moved to your daily digest')}>Move to digest</button>}
-          <button className="btn btn-sm btn-ghost" disabled={busy} onClick={() => act(invoke('update_routine', { chatId, id: r.id, cron: r.cron, prompt: r.prompt, quiet: r.quiet, paused: true, ends: null }), 'Paused. Resume it in Routines.')}>Pause</button>
+          <button className="btn btn-sm btn-ghost" disabled={busy} onClick={() => act(invoke('update_routine', { expectedRevision: r.revision, chatId, id: r.id, cron: r.cron, prompt: r.prompt, quiet: r.quiet, paused: true, ends: null }), 'Paused. Resume it in Routines.')}>Pause</button>
         </div> : <div className="only-when">
           <input className="input" autoFocus placeholder="e.g. the price is below $80, or Sam replied" aria-label="Only tell me when" maxLength={200} value={rule}
             onChange={e => setRule(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') setRule(null) }} />

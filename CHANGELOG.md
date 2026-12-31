@@ -2,7 +2,14 @@
 
 What changed for people using Mimir. The newest release is at the top; "Unreleased" is what the next one brings.
 
-## Unreleased
+## 0.9.0
+
+Plan your week in Today, share a task with a team of bots, and track a shortlist as prices change.
+Check what a routine can do before it runs, choose the tools each bot can use, and set a monthly budget.
+
+### Working in more than one window
+- Mimir checks that a routine is still the one you reviewed before saving, pausing, resuming or deleting it.
+  If another window changed or replaced it, review the latest version first. Delete now shows the name and schedule.
 
 ### Planning the next seven days
 - Open **Today → Upcoming** to see deadlines, reminders and the next run of each routine by day. Filter the list to find just one kind of item.

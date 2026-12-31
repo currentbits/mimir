@@ -87,7 +87,7 @@ export function FollowingView({ openChat, at }: { openChat: (chat: number, view:
   if (!data.data) return data.error ? <p className="error">{data.error}</p> : <LoadingRows label="Loading what your bots follow" />
   const { goals, watches, finished } = data.data
   // Pausing or resuming a watch: the same change as its switch in the chat's Routines.
-  const pause = (r: Routine) => invoke('update_routine', { chatId: r.chat_id, id: r.id, cron: r.cron, prompt: r.prompt, quiet: r.quiet, paused: !r.paused, ends: null })
+  const pause = (r: Routine) => invoke('update_routine', { expectedRevision: r.revision, chatId: r.chat_id, id: r.id, cron: r.cron, prompt: r.prompt, quiet: r.quiet, paused: !r.paused, ends: null })
     .then(data.reload, e => tell(`Couldn't ${r.paused ? 'resume' : 'pause'} it: ${e}`))
   const timeline = (chat: number) => open === chat && <div className="inbox-row-more"><GoalTimeline chatId={chat} /></div>
   const timelineBtn = (chat: number) => (
