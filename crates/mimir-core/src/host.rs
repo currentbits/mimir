@@ -1965,7 +1965,11 @@ impl Host {
                     if self.db.routine(id)?.is_none_or(|r| r.cron != cron.trim()) {
                         crate::events::ready(&self.db, chat, &cron)?;
                     }
-                    ok(self.db.routine_edit(chat, id, &cron, &prompt, arg(a, "quiet")?, arg(a, "paused")?, options)?)
+                    let changed = self.db.routine_edit(chat, id, &cron, &prompt, arg(a, "quiet")?, arg(a, "paused")?, options)?;
+                    if !changed && a.get("expected_revision").is_some() {
+                        bail!("This routine changed or was removed. Review it again before saving.");
+                    }
+                    ok(changed)
                 } else {
                     crate::events::ready(&self.db, chat, &cron)?;
                     ok(self.db.routine_add(
@@ -2300,7 +2304,14 @@ impl Host {
                 }
                 ok(self.db.setting(tools::ACCEPT_INSTRUCTIONS)?.as_deref() == Some("on"))
             }
-            "delete_routine" => ok(self.db.routine_delete(arg(a, "chat_id")?, arg(a, "id")?)?),
+            "delete_routine" => {
+                let revision: Option<String> = arg(a, "expected_revision")?;
+                let gone = self.db.routine_delete_checked(arg(a, "chat_id")?, arg(a, "id")?, revision.as_deref())?;
+                if !gone && revision.is_some() {
+                    bail!("This routine changed or was removed. Review it again before deleting.");
+                }
+                ok(gone)
+            }
             // With bot_id: that bot's own conversation in the chat (a bot opened from the sidebar); without, everyone's.
             // Paging back: before_id, the 200 before it; from_id, everything from it on (a search hit, and what's below).
             "messages" => {

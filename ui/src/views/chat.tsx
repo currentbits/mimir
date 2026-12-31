@@ -239,7 +239,7 @@ function RoutineCard({ id, chatId, onChange }: { id: number; chatId: number; onC
     setBusy(true); setNote(null)
     invoke<string>('run_routine', { chatId, id }).then(t => { setNote(t === 'Nothing needed your attention.' ? t : 'Ran just now. The result is below.'); onChange() }, e => setNote(String(e))).finally(() => setBusy(false))
   }
-  const update = (patch: Partial<Routine>) => invoke('update_routine', { chatId, id, cron: r.cron, prompt: r.prompt, quiet: r.quiet, paused: r.paused, ...patch }).then(rows.reload, e => setNote(String(e)))
+  const update = (patch: Partial<Routine>) => invoke('update_routine', { expectedRevision: r.revision, chatId, id, cron: r.cron, prompt: r.prompt, quiet: r.quiet, paused: r.paused, ...patch }).then(rows.reload, e => setNote(String(e)))
   return (
     <div className="routine-card">
       <div className="rc-head">
@@ -253,7 +253,7 @@ function RoutineCard({ id, chatId, onChange }: { id: number; chatId: number; onC
       <div className="rc-actions">
         <button className="btn btn-sm" disabled={busy} onClick={runNow}><Icon name="bolt" size={13} />{busy ? 'Running…' : 'Run now'}</button>
         <button className="btn btn-sm btn-ghost" onClick={() => update({ paused: !r.paused })}>{r.paused ? 'Resume' : 'Pause'}</button>
-        <button className="btn btn-sm btn-ghost btn-danger" onClick={() => ask('Delete this routine?', 'Delete', true).then(ok => { if (ok) void invoke('delete_routine', { chatId, id }).then(rows.reload, e => tell(`Couldn't delete it: ${e}`)) })}>Delete</button>
+        <button className="btn btn-sm btn-ghost btn-danger" onClick={() => ask(`Delete “${r.prompt.slice(0, 80)}” (${when(r)})?`, 'Delete', true).then(ok => { if (ok) void invoke('delete_routine', { chatId, id, expectedRevision: r.revision }).then(rows.reload, e => tell(`Couldn't delete it: ${e}`)) })}>Delete</button>
         {busy && <span className="typing" aria-hidden="true"><i /><i /><i /></span>}
         {note && <span className="hint">{note}</span>}
       </div>

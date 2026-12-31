@@ -39,6 +39,7 @@ pub struct RoutineStats {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Routine {
+    pub revision: String,
     pub id: i64,
     pub bot_id: i64,
     pub chat_id: i64,
@@ -296,13 +297,14 @@ const NEW_ID: &str = "(SELECT max(coalesce((SELECT max(id) FROM routines), 0), c
 impl Routine {
     /// Not a stored routine: what a rehearsal runs as (a one-off, results only in the run log).
     pub fn rehearsal(bot: i64, chat: i64) -> Self {
-        Routine { id: 0, bot_id: bot, chat_id: chat, cron: String::new(), prompt: String::new(), next_fire: 0, quiet: false, paused: false, delivery: String::new(), tainted: false, once: true, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false, only_when: String::new(), fails: 0, failing: false, phone: String::new() }
+        Routine { revision: String::new(), id: 0, bot_id: bot, chat_id: chat, cron: String::new(), prompt: String::new(), next_fire: 0, quiet: false, paused: false, delivery: String::new(), tainted: false, once: true, watch: String::new(), retries: 0, urgent: String::new(), ends: 0, followup: false, goal_held: false, for_goal: false, only_when: String::new(), fails: 0, failing: false, phone: String::new() }
     }
 }
 
 /// Optional form fields. Omitted values keep their current settings on an edit.
 #[derive(Default, serde::Deserialize)]
 pub(crate) struct RoutineOptions {
+    pub expected_revision: Option<String>,
     pub ends: Option<i64>,
     pub delivery: Option<String>,
     pub watch: Option<String>,
@@ -435,6 +437,7 @@ impl Db {
             params![r.bot_id, r.chat_id, r.cron, r.prompt, r.next_fire, r.quiet, r.once, r.ends, r.delivery, r.watch, r.urgent, r.only_when],
         )?;
         r.id = tx.last_insert_rowid();
+        r.revision = tx.query_row("SELECT revision FROM routines WHERE id=?1", [r.id], |row| row.get(0))?;
         fresh_id(tx, r.id)
     }
 
@@ -450,7 +453,7 @@ impl Db {
                 goal_id IS NOT NULL AND goal_id NOT IN (SELECT id FROM goals WHERE status IN ('active','blocked','review')), goal_id IS NOT NULL, only_when,
                 coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'routine-fails:' || routines.id), 0),
                 EXISTS (SELECT 1 FROM settings WHERE key = 'hold:failing:' || routines.id),
-                coalesce((SELECT value FROM settings WHERE key = 'push_routine:' || routines.id), '') FROM routines WHERE {sql} ORDER BY id"))?;
+                coalesce((SELECT value FROM settings WHERE key = 'push_routine:' || routines.id), ''), revision FROM routines WHERE {sql} ORDER BY id"))?;
         let v = st
             .query_map(p, |r| {
                 Ok(Routine {
@@ -476,6 +479,7 @@ impl Db {
                     fails: r.get(19)?,
                     failing: r.get(20)?,
                     phone: r.get(21)?,
+                    revision: r.get(22)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -621,8 +625,8 @@ impl Db {
             "UPDATE routines SET cron=?3, prompt=?4, quiet=?5, paused=?6, next_fire=coalesce(?7,next_fire), ends=?8,
              delivery=coalesce(?9,delivery), watch=coalesce(?10,watch), urgent=coalesce(?11,urgent), only_when=coalesce(?12,only_when),
              watch_seen=CASE WHEN watch != ?10 THEN NULL ELSE watch_seen END,
-             watch_noise=CASE WHEN watch != ?10 THEN '' ELSE watch_noise END WHERE id=?1 AND chat_id=?2 AND next_fire=?13",
-            params![id, chat, cron, prompt.trim(), quiet, paused, next, ends, options.delivery, options.watch, options.urgent, options.only_when, r.next_fire],
+             watch_noise=CASE WHEN watch != ?10 THEN '' ELSE watch_noise END WHERE id=?1 AND chat_id=?2 AND next_fire=?13 AND revision=?14",
+            params![id, chat, cron, prompt.trim(), quiet, paused, next, ends, options.delivery, options.watch, options.urgent, options.only_when, r.next_fire, options.expected_revision.as_ref().unwrap_or(&r.revision)],
         )? > 0;
         match options.phone.as_deref().filter(|_| done) {
             Some("") => { tx.execute("DELETE FROM settings WHERE key=?1", [phone_key(id)])?; }
@@ -1314,9 +1318,16 @@ impl Db {
     }
 
     pub fn routine_delete(&self, chat: i64, id: i64) -> Result<bool> {
+        self.routine_delete_checked(chat, id, None)
+    }
+
+    pub(crate) fn routine_delete_checked(&self, chat: i64, id: i64, revision: Option<&str>) -> Result<bool> {
         let mut c = self.c();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let gone = tx.execute("DELETE FROM routines WHERE id=?1 AND chat_id=?2", params![id, chat])? > 0;
+        let gone = tx.execute(
+            "DELETE FROM routines WHERE id=?1 AND chat_id=?2 AND (?3 IS NULL OR revision=?3)",
+            params![id, chat, revision],
+        )? > 0;
         if gone {
             // An answer cannot slip between removing the routine and closing its cards.
             Self::approvals_drop_for_routine(&tx, id)?;
@@ -1473,6 +1484,25 @@ mod tests {
         let p = std::env::temp_dir().join(format!("mimir-{name}-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&p);
         Db::open(&p).unwrap()
+    }
+
+    #[test]
+    fn old_routine_controls_cannot_overwrite_a_new_edit_or_delete_a_replacement() -> Result<()> {
+        let db = open("stale-routine-controls");
+        let old = db.routine_create(1, 0, "0 19 * * *", "travel brief", false)?;
+        assert!(!old.revision.is_empty());
+        assert!(db.routine_update(0, old.id, "0 13 * * Mon", "trains", true, false, None)?);
+        let options = RoutineOptions { expected_revision: Some(old.revision.clone()), ..Default::default() };
+        assert!(!db.routine_edit(0, old.id, &old.cron, &old.prompt, false, true, options)?);
+        let latest = db.routine(old.id)?.unwrap();
+        assert_eq!((latest.prompt.as_str(), latest.cron.as_str(), latest.quiet, latest.paused), ("trains", "0 13 * * Mon", true, false));
+        assert!(!db.routine_delete_checked(0, old.id, Some(&old.revision))?);
+        assert!(db.routine_delete_checked(0, old.id, Some(&latest.revision))?);
+        let replacement = db.routine_create(1, 0, &latest.cron, &latest.prompt, true)?;
+        assert_eq!(replacement.id, old.id);
+        assert!(!db.routine_delete_checked(0, old.id, Some(&latest.revision))?);
+        assert!(db.routine_delete_checked(0, old.id, Some(&replacement.revision))?);
+        Ok(())
     }
 
     #[test]
