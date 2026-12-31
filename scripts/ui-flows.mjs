@@ -108,6 +108,30 @@ const itinerary = p.locator(`[data-testid="today-upcoming-item"][data-routine="$
 check('Today opens on the scheduled reminder', await until(() => itinerary.isVisible()))
 check('opening Today starts no runs', await runCount() === beforeToday)
 const byTest = id => p.getByTestId(id)
+// A pending one-off can move in place. Shortcuts count from its scheduled time.
+{
+  const open = p.getByRole('button', { name: 'Move reminder “Check the itinerary”' })
+  const box = p.getByRole('dialog', { name: 'Move reminder' })
+  const save = box.getByRole('button', { name: 'Move reminder' })
+  await open.click()
+  check('moving requires choosing a different time', await save.isDisabled())
+  await box.getByRole('button', { name: '+1 day', exact: true }).click()
+  await p.keyboard.press('Escape')
+  check('Escape cancels a move and returns focus to Today', await until(() => open.evaluate(el => document.activeElement === el))
+    && (await api('routines', { chat_id: 0 })).find(x => x.id === next.id).next_fire === next.next_fire)
+  await p.setViewportSize({ width: 320, height: 640 })
+  await open.click()
+  await box.getByLabel('New time on this device').fill('2000-01-01T10:00')
+  check('a past reminder time is refused before saving', await save.isDisabled() && (await box.innerText()).includes('Choose a future time'))
+  check('move controls fit a narrow phone', await box.evaluate(el => el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('button,input')].every(b => b.offsetHeight >= 44)))
+  await box.getByRole('button', { name: '+1 hour', exact: true }).click()
+  await save.click()
+  await box.waitFor({ state: 'hidden' })
+  const moved = next.next_fire + 3600
+  check('Today moves the existing reminder by one hour without a run', await until(async () => Date.parse(await itinerary.locator('time').getAttribute('datetime')) === moved * 1000)
+    && await runCount() === beforeToday && (await api('routines', { chat_id: 0 })).filter(r => r.prompt === next.prompt).length === 1)
+  await p.setViewportSize({ width: 1280, height: 860 })
+}
 // Each thing (approval, task, routine, run, goal) has one row on Today, and its name shows once.
 const twiceOnToday = (names = []) => byTest('today').evaluate((el, names) => {
   const seen = {}
@@ -312,6 +336,37 @@ await p.locator('.rail-fold').click()
 await p.screenshot({ path: '/tmp/ss/today-desktop.png' })
 await itinerary.click()
 check('the reminder opens its own routine', await until(() => p.locator(`.routine[data-routine="${next.id}"]:focus`).isVisible()))
+// A stale move never overwrites another window's choice.
+{
+  const more = p.locator(`.routine[data-routine="${next.id}"]`).getByRole('button', { name: 'More for this routine' })
+  const box = p.getByRole('dialog', { name: 'Move reminder' })
+  const show = async () => {
+    await more.click()
+    await p.getByRole('menuitem', { name: 'Move reminder…' }).click()
+    await box.waitFor()
+  }
+  const saved = async () => (await api('routines', { chat_id: 0 })).find(r => r.id === next.id)
+  await show()
+  const changed = next.next_fire + 7200
+  await api('move_reminder', { chat_id: 0, id: next.id, bot_id: next.bot_id, prompt: next.prompt, expected: next.next_fire + 3600, at: changed })
+  await box.getByRole('button', { name: '+1 week', exact: true }).click()
+  await box.getByRole('button', { name: 'Move reminder' }).click()
+  await box.getByText(/This reminder changed/).waitFor()
+  check('a stale reschedule leaves the newer time intact', (await saved()).next_fire === changed)
+  const closeMove = box.getByRole('button', { name: 'Close' })
+  check('a stale move leaves keyboard focus on Close', await until(() => closeMove.evaluate(el => document.activeElement === el)))
+  await closeMove.click()
+  await show()
+  const custom = await p.evaluate(() => {
+    const d = new Date(Date.now() + 3 * 86400000)
+    d.setHours(15, 30, 0, 0)
+    return { value: new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16), at: +d / 1000 }
+  })
+  await box.getByLabel('New time on this device').fill(custom.value)
+  await box.getByRole('button', { name: 'Move reminder' }).click()
+  await box.waitFor({ state: 'hidden' })
+  check('the refreshed reminder moves to the exact device-local time', (await saved()).next_fire === custom.at)
+}
 await api('delete_routine', { chat_id: 0, id: next.id })
 await p.keyboard.press('Escape')
 

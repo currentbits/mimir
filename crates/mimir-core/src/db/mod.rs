@@ -2328,6 +2328,49 @@ mod tests {
     }
 
     #[test]
+    fn move_reminder_only_changes_the_reviewed_pending_slot() {
+        let d = db();
+        let original = now() + 3600;
+        let later = original + 86400;
+        let r = d.routine_once(1, 0, original, "call", false).unwrap();
+        d.routine_set_delivery(0, r.id, "digest").unwrap();
+        d.routine_set_followup(r.id).unwrap();
+        d.routine_taint(r.id).unwrap();
+        d.routine_update(0, r.id, "", "call", false, true, None).unwrap();
+        let move_row = |row: &Routine, expected, at| d.move_reminder(row.chat_id, row.id, row.bot_id, &row.prompt, expected, at);
+        let move_to = |at| move_row(&r, original, at);
+        assert!(move_to(now()).is_err() && move_to(IDLE).is_err());
+        assert!(!d.move_reminder(9, r.id, 1, "call", original, later).unwrap());
+        assert!(!d.move_reminder(0, r.id, 2, "call", original, later).unwrap());
+        assert!(!d.move_reminder(0, r.id, 1, "different", original, later).unwrap());
+        assert!(move_to(later).unwrap());
+        assert!(!move_to(later + 60).unwrap());
+        let moved = d.routine(r.id).unwrap().unwrap();
+        assert_eq!((moved.next_fire, moved.prompt.as_str(), moved.delivery.as_str()), (later, "call", "digest"));
+        assert!(moved.once && moved.paused && moved.tainted && moved.followup);
+        d.routine_update(0, r.id, "", "call", false, false, None).unwrap();
+        assert!(d.due(1, original).unwrap().is_empty());
+        assert_eq!(d.due(1, later).unwrap()[0].id, r.id);
+        d.routine_advance(&moved).unwrap();
+        assert!(!move_row(&r, IDLE, later).unwrap());
+        d.routine_retry(&moved, original).unwrap();
+        assert!(!move_to(later).unwrap());
+
+        let regular = d.routine_create(1, 0, "0 9 * * *", "repeat", false).unwrap();
+        assert!(!move_row(&regular, regular.next_fire, later).unwrap());
+        let event = d.routine_create(1, 0, "webhook", "event", false).unwrap();
+        d.routine_set_once(event.id).unwrap();
+        d.routine_set_next(event.id, original).unwrap();
+        assert!(!move_row(&event, original, later).unwrap());
+        let due = d.routine_once(1, 0, original, "due", false).unwrap();
+        let past = now() - 1;
+        d.routine_set_next(due.id, past).unwrap();
+        assert!(!move_row(&due, past, later).unwrap());
+        d.routine_delete(0, due.id).unwrap();
+        assert!(!move_row(&due, original, later).unwrap());
+    }
+
+    #[test]
     fn routine_form_saves_everything_or_nothing() {
         let d = db();
         let cron = "0 8 * * *";

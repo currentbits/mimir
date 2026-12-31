@@ -1297,6 +1297,18 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .ask-box { width: min(420px, calc(100vw - 32px)); display: grid; gap: 14px; padding: 18px; border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-md), 0 0 0 0.5px var(--line); --rise: 8px; animation: rise 240ms var(--spring) both; }
 .ask-box p { margin: 0; font-size: 13.5px; line-height: 1.5; white-space: pre-line; max-height: 55vh; overflow-y: auto; }
 .ask-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.move-reminder { grid-template-columns: minmax(0, 1fr); max-height: calc(100dvh - 32px); overflow-y: auto; overflow-wrap: anywhere; }
+.move-reminder h2 { margin: 0; font: 600 21px/1.2 var(--serif); }
+.move-reminder p { max-height: 20vh; }
+.move-reminder .input { min-width: 0; max-width: 100%; }
+.move-choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.move-choices .btn { flex: 1 0 auto; padding-inline: 8px; }
+.move-reminder .ask-actions { flex-wrap: wrap; }
+.move-notice {
+  position: fixed; bottom: calc(24px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); z-index: 99;
+  width: max-content; max-width: calc(100vw - 32px); border-radius: 12px; padding: 12px 16px; pointer-events: none;
+  background: var(--ink); color: var(--on-ink); box-shadow: var(--shadow-md); font-size: 14px;
+}
 .btn-danger-solid { background: var(--danger); color: #fff; border-color: transparent; }
 .btn-danger-solid:hover { background: color-mix(in srgb, var(--danger) 88%, #000); }
 

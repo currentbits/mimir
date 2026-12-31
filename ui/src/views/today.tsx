@@ -19,6 +19,7 @@ import { RunRow, useRunning } from './running'
 import { byPref, Customize, prefRank, PrefChoices, PrefNotice, useBriefings, type BriefingCategory, type BriefingGo, type BriefingSection, type Briefings } from './briefing'
 import { OpportunityRows, OpportunitySettings, useOpportunities } from './opportunities'
 import { dayText } from './tasks'
+import { canMove, useMoveReminder } from './move-reminder'
 import './today.css'
 
 
@@ -199,6 +200,7 @@ export function TodayView(props: Props) {
     return invoke<TodayData>('today', { since: visit.since, until: midnight.getTime() / 1000 })
   }, [visit.since, props.active], 30_000)
   const data = today.data
+  const move = useMoveReminder(today.reload)
   // Due and done tasks; a date-only deadline is a calendar day on the viewer's device. Refresh when a page over Today closes.
   const day = new Date(clock.getTime() - clock.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
   const tasks = useLoad(() => props.active ? invoke<Task[]>('tasks') : Promise.resolve(null), [props.active], 30_000)
@@ -291,16 +293,20 @@ export function TodayView(props: Props) {
     return {
       key: `routine-${r.id}`, things: [`routine-${r.id}`, `next-${r.id}`],
       node: (
-        <button type="button" className="today-item plan" onClick={() => openChat(r.chat_id, 'routines', r.id)} data-testid="today-upcoming-item" data-routine={r.id}>
-          <span className="today-when">
-            <time dateTime={new Date(r.next_fire * 1000).toISOString()}>{time(new Date(r.next_fire * 1000))}</time>
-            <small>{soon(r.next_fire, nowS)}</small>
-          </span>
-          <span className="today-item-main">
-            <span className="today-item-title">{plain(r.prompt, 120) || routineKind(r)}</span>
-            <span className="today-item-desc">{routineKind(r)} · {botName(r.bot_id)}{ran ? ' · ' + ranLabel(ran.runs.length) : ` in ${where(r.chat_id)}`}</span>
-          </span>
-        </button>
+        <div className="today-plan-row">
+          <button type="button" className="today-item plan" onClick={() => openChat(r.chat_id, 'routines', r.id)} data-testid="today-upcoming-item" data-routine={r.id}>
+            <span className="today-when">
+              <time dateTime={new Date(r.next_fire * 1000).toISOString()}>{time(new Date(r.next_fire * 1000))}</time>
+              <small>{soon(r.next_fire, nowS)}</small>
+            </span>
+            <span className="today-item-main">
+              <span className="today-item-title">{plain(r.prompt, 120) || routineKind(r)}</span>
+              <span className="today-item-desc">{routineKind(r)} · {botName(r.bot_id)}{ran ? ' · ' + ranLabel(ran.runs.length) : ` in ${where(r.chat_id)}`}</span>
+            </span>
+          </button>
+          {canMove(r) && <button type="button" className="btn btn-ghost btn-sm" aria-label={`Move reminder “${plain(r.prompt, 64)}”`}
+            onClick={e => move.open(r, e.currentTarget)}>Move</button>}
+        </div>
       ),
     }
   })
@@ -369,9 +375,10 @@ export function TodayView(props: Props) {
 
   return (
     <div className="today" data-testid="today">
+      {move.dialog}
       <header className="today-head">
         <p className="today-date"><time dateTime={day}>{DATE.format(clock)}</time></p>
-        <h1 className="today-hello" data-testid="today-greeting">{greeting(clock)}</h1>
+        <h1 className="today-hello" data-testid="today-greeting" tabIndex={-1}>{greeting(clock)}</h1>
         <p className="today-summary" aria-live="polite">{view === 'week' ? b.weekly.data?.headline ?? 'Putting the week together…' : summary}</p>
         <div className="today-talk" role="group" aria-label="Start a chat">
           {bots.map((x, i) => (

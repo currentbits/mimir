@@ -30,6 +30,14 @@ You can also ask in chat. "Remind me in 2 hours to call mum" or "on Friday at 9,
 becomes a routine that runs once, at that time, and is then gone (the Routines tab shows it as *Once · Fri 16 Oct
 09:00*). It can be paused or deleted like any routine.
 
+**Moving a reminder.** Select **Move** beside an upcoming reminder in **Today**, or open **⋯ → Move reminder…**
+in **Routines**. Choose a future date and time on your device, or add an hour, a day or a week to the original
+scheduled time. Check the preview and select **Move reminder**. Only the time changes. A paused reminder stays paused.
+
+You can move a timed one-off until it comes due. Recurring routines, event triggers and runs waiting to retry
+aren’t eligible. If someone reschedules the reminder while the dialog is open, close it and check the updated
+time before trying again.
+
 **Follow-ups the bot books itself.** When a bot says it'll check back ("I'll look Friday whether they replied"), it
 books that as a one-off follow-up and says when in its reply. The chip under the reply opens it, and the Routines tab
 shows it as *Follow-up · Fri 16 Oct 09:00*; delete it to cancel. Follow-ups count like any routine: toward the 25 a

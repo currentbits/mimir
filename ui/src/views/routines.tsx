@@ -10,6 +10,7 @@ import type { Run, Delivery, Bot, Skill, Routine, Rehearsed, Chat, Projection } 
 import { adviseRoutines, READ_TITLE, READ_WORD, RoutineAdvice, type Advice, type RoutinePatch, type RoutineStats } from './routine-advice'
 import { WorkflowGallery, WorkflowSetup, type Workflow, type WorkflowDraft } from './workflows'
 import { RoutineAccess } from './routine-access'
+import { canMove, useMoveReminder } from './move-reminder'
 import './forms.css'
 
 const RUN_WORD: Record<Run['status'], string> = { ok: 'Ran', error: 'Failed', missed: 'Missed', running: 'Running', unchanged: 'Nothing changed, so no AI run' }
@@ -436,6 +437,7 @@ function DraftBanner({ kicker, title, children, testId, onBack, back }: { kicker
 /** `initialRoutine`: a routine to bring into view once the list loads (from Today, say): scrolled to, lit and focused. */
 export function RoutinesView({ chatId, bots, initialRoutine, openSettings }: { openSettings: (query: string) => void; chatId: number; bots: Bot[]; initialRoutine?: number }) {
   const rows = useLoad(() => invoke<Routine[]>('routines', { chatId }), [chatId])
+  const move = useMoveReminder(rows.reload)
   const stats = useLoad(() => invoke<RoutineStats[]>('routine_stats', { chatId }), [chatId], 30000)
   const costs = useLoad(() => invoke<Record<string, Projection>>('routine_costs', { chatId }), [chatId], 60000)
   const botOf = useContext(Bots)
@@ -630,10 +632,14 @@ export function RoutinesView({ chatId, bots, initialRoutine, openSettings }: { o
         </>
       )}
 
+      {move.dialog}
       {more && (() => { const r = list.find(x => x.id === more.id); return r && <Menu at={more} name="Routine" onClose={() => setMore(null)} items={[
                       ['shield', 'Check access', () => { setMore(null); setAccess(r.id) }],
                       ['play', 'Rehearse…', () => { setMore(null); setAccess(r.id) }],
-                      // A one-off has no schedule to edit: change its words by asking the bot, or delete it.
+                      ...(canMove(r) ? [['clock', 'Move reminder…', () => {
+                        setMore(null)
+                        move.open(r, listRef.current?.querySelector(`[data-routine="${r.id}"] .routine-actions [aria-haspopup="menu"]`) ?? null)
+                      }] as [string, string, () => void]] : []),
                       ...(r.once ? [] : [['pencil', 'Edit', () => { setMore(null); setAccess(null); setEditing({ id: r.id, draft: draftOf(r) }) }] as [string, string, () => void]]),
                       ['trash', 'Delete…', () => { setMore(null); void ask('Delete this routine?', 'Delete', true).then(ok => { if (ok) void invoke('delete_routine', { chatId, id: r.id }).then(rows.reload, e => setErr(String(e))) }) }],
                     ]} /> })()}

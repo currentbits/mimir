@@ -920,6 +920,23 @@ impl Db {
         Ok(self.routines_where("id = ?1", [id])?.pop())
     }
 
+    /// Move only a pending timed one-off. Check its displayed slot in the write itself so another
+    /// edit, a due run or an interrupted run waiting for a retry can't be overwritten.
+    pub(crate) fn move_reminder(&self, chat: i64, id: i64, bot: i64, prompt: &str, expected: i64, at: i64) -> Result<bool> {
+        if at <= now() || at >= IDLE {
+            bail!("choose a future time before 2100");
+        }
+        // An id can be reused after deletion. Match the bot and the reminder the person saw too.
+        let changed = self.c().execute(
+            "UPDATE routines SET next_fire=?4
+             WHERE chat_id=?1 AND id=?2 AND bot_id=?7 AND prompt=?8 AND once=1 AND cron='' AND retries=0
+               AND next_fire=?3 AND next_fire > unixepoch() AND next_fire < ?5 AND ?4 > unixepoch()
+               AND NOT EXISTS (SELECT 1 FROM settings WHERE key=?6)",
+            params![chat, id, expected, at, IDLE, running_key(id), bot, prompt],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Run a routine at the scheduler's next pass (within half a minute).
     pub fn routine_run_soon(&self, id: i64) -> Result<()> {
         self.c().execute("UPDATE routines SET next_fire=?2 WHERE id=?1", params![id, now()])?;
