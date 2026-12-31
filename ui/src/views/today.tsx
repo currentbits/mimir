@@ -74,6 +74,8 @@ function startVisit(): Visit {
 // ---------------- words ----------------
 
 const greeting = (d: Date) => { const h = d.getHours(); return h >= 5 && h < 12 ? 'Good morning' : h >= 12 && h < 18 ? 'Good afternoon' : 'Good evening' }
+const localDay = (d: Date) => new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+const SHORT_DATE = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' })
 const DATE = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
 /** "a, b and c". */
@@ -180,7 +182,7 @@ type Row = { key: string; things: string[]; also?: string[]; node: ReactNode }
 export function TodayView(props: Props) {
   const { inbox, bots, chatName, openBot, openChat, openInbox, openTasks, talkTo } = props
   const [visit] = useState(startVisit)
-  const [view, setView] = useState<'today' | 'week'>('today')
+  const [view, setView] = useState<'today' | 'upcoming' | 'week'>('today')
   const [customize, setCustomize] = useState(false)
   // Now and then, so "in 20 min" and the greeting keep up while the page stays open.
   const [clock, setClock] = useState(() => new Date())
@@ -200,12 +202,19 @@ export function TodayView(props: Props) {
     return invoke<TodayData>('today', { since: visit.since, until: midnight.getTime() / 1000 })
   }, [visit.since, props.active], 30_000)
   const data = today.data
-  const changeTime = useScheduleChange(today.reload)
   // Due and done tasks; a date-only deadline is a calendar day on the viewer's device. Refresh when a page over Today closes.
-  const day = new Date(clock.getTime() - clock.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+  const day = localDay(clock)
   const tasks = useLoad(() => props.active ? invoke<Task[]>('tasks') : Promise.resolve(null), [props.active], 30_000)
   const running = useRunning()
   const b = useBriefings(props.active, visit.since, view === 'week')
+  // Seven calendar days, including today. A clock change can make the window longer or shorter.
+  const end = new Date(clock.getFullYear(), clock.getMonth(), clock.getDate() + 7)
+  const until = end.getTime() / 1000
+  const agenda = useLoad(() => props.active && view === 'upcoming' ? invoke<Routine[]>('upcoming_schedule', { until }) : Promise.resolve(null),
+    [props.active, view, until], 30_000)
+  const changeTime = useScheduleChange(async () => {
+    await Promise.all([today.reload(), b.reload(), view === 'upcoming' && agenda.reload()])
+  })
   const opps = useOpportunities(props.active)
   const ids = { custom: useId(), plan: useId() }
   const planHead = useRef<HTMLHeadingElement>(null)
@@ -280,17 +289,18 @@ export function TodayView(props: Props) {
   })
   const due = (tasks.data ?? []).filter(t => t.status !== 'done' && t.due && t.due <= day)
     .sort((x, y) => x.due.localeCompare(y.due) || x.title.localeCompare(y.title, undefined, { sensitivity: 'base' }) || x.id - y.id)
-  const dueRows: Row[] = byPref(b.prefOf('due'), due).map(t => ({
+  const taskRow = (t: Task): Row => ({
     key: `task-${t.id}`, things: [`task-${t.id}`],
     node: <Item tone={t.due < day ? 'blocked' : 'waiting'} onClick={() => openTasks(t.id)} testid="today-task-item" data={{ 'data-task': t.id }}
       lead={<span className="today-glyph" aria-hidden="true"><Icon name="check" size={15} /></span>}
-      title={t.title} desc={`${t.due < day ? `Overdue · ${dayText(t.due, day)}` : 'Due today'}${t.priority === 'high' ? ' · high priority' : ''}${t.bot_id ? ' · ' + botName(t.bot_id) : ''}`} />,
-  }))
+      title={t.title} desc={`${t.due < day ? `Overdue · ${dayText(t.due, day)}` : t.due === day ? 'Due today' : 'Task due'}${t.priority === 'high' ? ' · high priority' : ''}${t.bot_id ? ' · ' + botName(t.bot_id) : ''}`} />,
+  })
+  const dueRows = byPref(b.prefOf('due'), due).map(taskRow)
   // Tasks your choice keeps off the page are still counted, so an overdue one isn't out of sight altogether.
   const dueHidden = due.length - dueRows.length
-  const routineRows: Row[] = (data?.upcoming ?? []).map(r => {
+  const routineRow = (r: Routine): Row => {
     const action = scheduleAction(r)
-    const ran = results.find(x => x.routine === r.id)
+    const ran = view === 'today' && results.find(x => x.routine === r.id)
     return {
       key: `routine-${r.id}`, things: [`routine-${r.id}`, `next-${r.id}`],
       node: (
@@ -298,7 +308,7 @@ export function TodayView(props: Props) {
           <button type="button" className="today-item plan" onClick={() => openChat(r.chat_id, 'routines', r.id)} data-testid="today-upcoming-item" data-routine={r.id}>
             <span className="today-when">
               <time dateTime={new Date(r.next_fire * 1000).toISOString()}>{time(new Date(r.next_fire * 1000))}</time>
-              <small>{soon(r.next_fire, nowS)}</small>
+              {view === 'today' && <small>{soon(r.next_fire, nowS)}</small>}
             </span>
             <span className="today-item-main">
               <span className="today-item-title">{plain(r.prompt, 120) || routineKind(r)}</span>
@@ -310,7 +320,8 @@ export function TodayView(props: Props) {
         </div>
       ),
     }
-  })
+  }
+  const routineRows = (data?.upcoming ?? []).map(routineRow)
   // Your say on tasks due puts them ahead of what's running when you said always or useful.
   const plan = claim(prefRank(b.prefOf('due')) < 2 ? [...dueRows, ...todayRows, ...routineRows] : [...todayRows, ...dueRows, ...routineRows])
   const upcomingMore = data ? data.upcoming_count - data.upcoming.length : 0
@@ -380,7 +391,8 @@ export function TodayView(props: Props) {
       <header className="today-head">
         <p className="today-date"><time dateTime={day}>{DATE.format(clock)}</time></p>
         <h1 className="today-hello" data-testid="today-greeting" tabIndex={-1}>{greeting(clock)}</h1>
-        <p className="today-summary" aria-live="polite">{view === 'week' ? b.weekly.data?.headline ?? 'Putting the week together…' : summary}</p>
+        <p className="today-summary" aria-live="polite">{view === 'week' ? b.weekly.data?.headline ?? 'Putting the week together…'
+          : view === 'upcoming' ? 'The next 7 days, including today. Each routine shows its next run only.' : summary}</p>
         <div className="today-talk" role="group" aria-label="Start a chat">
           {bots.map((x, i) => (
             <button key={x.id} type="button" className={'today-talk-btn' + (i === 0 ? ' first' : '')} onClick={() => talkTo(x.id)} data-testid={`today-talk-${x.id}`}>
@@ -390,16 +402,20 @@ export function TodayView(props: Props) {
           ))}
         </div>
         <div className="today-tools">
-          <Segmented label="What to show" value={view} options={[{ id: 'today', label: 'Today' }, { id: 'week', label: 'This week' }]} onChange={setView} />
-          <button type="button" className={'today-customize' + (customize ? ' on' : '')} aria-expanded={customize} aria-controls={ids.custom}
+          <Segmented label="What to show" value={view} options={[{ id: 'today', label: 'Today' }, { id: 'upcoming', label: 'Upcoming' }, { id: 'week', label: 'This week' }]} onChange={setView} />
+          {view !== 'upcoming' && <button type="button" className={'today-customize' + (customize ? ' on' : '')} aria-expanded={customize} aria-controls={ids.custom}
             onClick={() => setCustomize(c => !c)} data-testid="briefing-customize">
             <Icon name="settings" size={15} />Customize
-          </button>
+          </button>}
         </div>
-        {customize && <Customize b={b} id={ids.custom}><OpportunitySettings o={opps} /></Customize>}
+        {view !== 'upcoming' && customize && <Customize b={b} id={ids.custom}><OpportunitySettings o={opps} /></Customize>}
       </header>
 
-      {view === 'week' ? <WeekView b={b} go={go} botName={botName} asks={inbox?.approvals ?? []} /> : <>
+      {view === 'upcoming' ? (
+        agenda.error || tasks.error ? <Failed error={(agenda.error ?? tasks.error)!} retry={() => { agenda.reload(); tasks.reload() }} />
+          : agenda.data && tasks.data ? <Upcoming day={day} end={localDay(end)} tasks={tasks.data} routines={agenda.data} taskRow={taskRow} routineRow={routineRow} />
+            : <LoadingRows label="Loading upcoming plans" />
+      ) : view === 'week' ? <WeekView b={b} go={go} botName={botName} asks={inbox?.approvals ?? []} /> : <>
         {needs?.length !== 0 && <Section title="Needs you" testid="today-attention" cls="attention"
           menu={<MenuLink onClick={() => openInbox('needs')}>Open Inbox</MenuLink>}>
           {needs == null ? props.inboxError ? <Failed error={props.inboxError} retry={props.retryInbox} /> : <LoadingRows label="Loading what needs you" />
@@ -471,6 +487,49 @@ export function TodayView(props: Props) {
       <PrefNotice b={b} />
     </div>
   )
+}
+
+// ---------------- Upcoming ----------------
+
+function Upcoming({ day, end, tasks, routines, taskRow, routineRow }: {
+  day: string; end: string; tasks: Task[]; routines: Routine[]; taskRow: (t: Task) => Row; routineRow: (r: Routine) => Row
+}) {
+  const [filter, setFilter] = useState('all')
+  const groups = new Map<string, Row[]>()
+  const add = (date: string, row: Row) => {
+    const rows = groups.get(date)
+    if (rows) rows.push(row)
+    else groups.set(date, [row])
+  }
+  // Tasks have dates but no clock times. Show them first, then the server's ordered next runs.
+  if (filter === 'all' || filter === 'tasks') {
+    for (const t of tasks) if (t.status !== 'done' && t.due >= day && t.due < end) add(t.due, taskRow(t))
+  }
+  for (const r of routines) {
+    if (filter !== 'all' && filter !== (r.once && !r.cron ? 'reminders' : 'routines')) continue
+    add(localDay(new Date(r.next_fire * 1000)), routineRow(r))
+  }
+  return <div data-testid="upcoming-agenda">
+    <div className="agenda-tools">
+      <h2>Next 7 days</h2>
+      <select className="input" aria-label="Show upcoming items" value={filter} onChange={e => setFilter(e.target.value)}>
+        <option value="all">Everything</option>
+        <option value="tasks">Tasks</option>
+        <option value="reminders">Reminders</option>
+        <option value="routines">Routines</option>
+      </select>
+    </div>
+    {!groups.size && <p className="today-quiet-line" role="status">{filter === 'all' ? 'Nothing planned for the next 7 days.' : `No ${filter} in the next 7 days.`}</p>}
+    {[...groups.keys()].sort().map(date => (
+      <section key={date} className="today-section" aria-label={dayText(date, day)} data-day={date}>
+        <div className="today-section-head">
+          <h3>{dayText(date, day)}</h3>
+          <time className="today-note" dateTime={date}>{SHORT_DATE.format(new Date(date + 'T12:00'))}</time>
+        </div>
+        <Reveal key={filter} rows={groups.get(date)!} show={SHOW_TODAY} noun="item" testid={`upcoming-more-${date}`} />
+      </section>
+    ))}
+  </div>
 }
 
 // ---------------- This week ----------------

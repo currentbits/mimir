@@ -99,6 +99,13 @@ const cardBoxes = (pg = p) => pg.evaluate(() => {
 
 const next = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Check the itinerary', at: Math.floor(Date.now() / 1000) + 3600, cron: '' })
 const hourly = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Check departures', cron: `${(new Date().getMinutes() + 30) % 60} * * * *` })
+const agendaDates = await p.evaluate(() => Array.from({ length: 8 }, (_, offset) => {
+  const d = new Date()
+  d.setDate(d.getDate() + offset)
+  d.setHours(0, 0, 0, 0)
+  return { day: new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10), at: +d / 1000 }
+}))
+const agendaTask = await api('task_save', { task: { title: 'Renew rail pass', due: agendaDates[1].day } })
 const packing = await api('task_save', { task: { title: 'Pack the suitcase', steps: [{ text: 'Clothes', done: true }, { text: 'Charger' }] } })
 const plants = await api('task_save', { task: { title: 'Water the plants', due: '2020-01-02' } })
 const runCount = async () => (await api('runs', { chat_id: 0 })).map(r => r.id).join(',')
@@ -131,6 +138,42 @@ const byTest = id => p.getByTestId(id)
   const moved = next.next_fire + 3600
   check('Today moves the existing reminder by one hour without a run', await until(async () => Date.parse(await itinerary.locator('time').getAttribute('datetime')) === moved * 1000)
     && await runCount() === beforeToday && (await api('routines', { chat_id: 0 })).filter(r => r.prompt === next.prompt).length === 1)
+  await p.setViewportSize({ width: 1280, height: 860 })
+}
+// The seven-day agenda uses device days and keeps just the real next slot for each routine.
+{
+  const add = (prompt, at) => api('save_routine', { chat_id: 0, bot_id: 1, prompt, at, cron: '' })
+  const late = await add('Book night train', agendaDates[2].at - 1800)
+  const last = await add('Last minute', agendaDates[7].at - 60)
+  const outside = await add('Next window', agendaDates[7].at)
+  await p.setViewportSize({ width: 320, height: 640 })
+  await byTest('today').getByRole('tab', { name: 'Today', exact: true }).press('ArrowRight')
+  const agenda = byTest('upcoming-agenda')
+  const group = n => agenda.locator(`[data-day="${agendaDates[n].day}"]`)
+  const filter = agenda.getByRole('combobox', { name: 'Show upcoming items' })
+  await group(1).getByText('Book night train').waitFor()
+  check('Upcoming groups date-only tasks and scheduled reminders on the same local day', await group(1).getByText('Renew rail pass').isVisible()
+    && !await agenda.getByText('Water the plants').count())
+  check('Upcoming stops at midnight after the seventh day', await group(6).getByText('Last minute').isVisible()
+    && !await agenda.getByText('Next window').count())
+  check('the agenda fits a narrow phone', await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)
+    && await filter.evaluate(el => el.offsetHeight >= 44))
+  await filter.selectOption('routines')
+  check('the routine filter shows one actionable next run', await agenda.locator('[data-routine]').count() === 1
+    && await group(0).getByRole('button', { name: 'Skip next run “Check departures”' }).isVisible())
+  await filter.selectOption('tasks')
+  check('the task filter hides timed runs', await group(1).getByText('Renew rail pass').isVisible() && !await agenda.locator('[data-routine]').count())
+  await filter.selectOption('reminders')
+  await group(1).getByRole('button', { name: 'Move reminder “Book night train”' }).click()
+  const box = p.getByRole('dialog', { name: 'Move reminder' })
+  await box.getByRole('button', { name: '+1 hour', exact: true }).click()
+  await box.getByRole('button', { name: 'Move reminder' }).click()
+  await group(2).getByText('Book night train').waitFor()
+  check('a move crosses midnight without duplicating a row or starting a run', await agenda.getByText('Book night train').count() === 1
+    && !await group(1).count() && await runCount() === beforeToday)
+  for (const r of [late, last, outside]) await api('delete_routine', { chat_id: 0, id: r.id })
+  await api('task_delete', { id: agendaTask.id })
+  await byTest('today').getByRole('tab', { name: 'Today', exact: true }).click()
   await p.setViewportSize({ width: 1280, height: 860 })
 }
 // Each skip must start at the stored next run, including a previous skip.

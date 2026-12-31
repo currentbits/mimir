@@ -13,6 +13,14 @@ Today is your briefing: in the morning it looks back to your last visit, and lat
 **Tomorrow** row that opens to show what’s planned. Choose **This week** at the top for the week’s recap:
 results and problems by bot, decisions, and work recorded in Tasks. Dates follow the device where you open Today.
 
+Choose **Upcoming** to plan today and the next six days. Each day starts with unfinished tasks due that day,
+followed by reminders and scheduled runs in time order. Each routine appears only at its next scheduled time.
+Paused routines and triggers still waiting for an event stay out of the agenda.
+
+Use the **Everything** menu to show just tasks, reminders or routines. Open an item to see its details,
+or choose **Move** or **Skip** to [change a scheduled time](routines.md). A reminder moved beyond the seven
+days stays in its chat’s **Routines** list. The agenda has its own filter, separate from briefing preferences.
+
 Each section’s **⋯** menu holds its links and your say on each kind of thing in it. **Useful** or **Always** put
 those rows first, and **Always** keeps the kind in view on a quiet day. **Less** shows only the newest one.
 **Hide** takes them off Today and This week. **Customize** at the top lists every kind at once, with the hidden

@@ -4,6 +4,10 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Planning the next seven days
+- Open **Today → Upcoming** to see deadlines, reminders and the next run of each routine by day. Filter the list to find just one kind of item.
+- Move a reminder or skip a run from the agenda. Dates follow your device’s time zone.
+
 ### Skipping a scheduled run
 - Choose **Skip** in **Today** or **⋯ → Skip next run…** in **Routines**. Review the date to skip and the date the routine resumes.
 - Editing the prompt or pausing and resuming the routine keeps your skip. Choosing a different schedule starts fresh.
