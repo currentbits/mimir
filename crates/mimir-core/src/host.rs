@@ -1942,7 +1942,18 @@ impl Host {
             "move_reminder" => ok(self.db.move_reminder(
                 arg(a, "chat_id")?, arg(a, "id")?, arg(a, "bot_id")?, &arg::<String>(a, "prompt")?, arg(a, "expected")?, arg(a, "at")?,
             )?),
-            "routine_preview" => ok(crate::db::routine_preview(&arg::<String>(a, "cron")?, crate::db::now(), arg::<Option<i64>>(a, "ends")?.unwrap_or(0))?),
+            "skip_routine" => {
+                let Some(r) = self.db.routine(arg(a, "id")?)? else { return ok(false) };
+                ok(r.chat_id == arg::<i64>(a, "chat_id")? && r.bot_id == arg::<i64>(a, "bot_id")?
+                    && r.prompt == arg::<String>(a, "prompt")? && r.cron == arg::<String>(a, "cron")?
+                    && r.next_fire == arg::<i64>(a, "expected")? && self.db.skip_routine(&r, arg(a, "resume")?)?)
+            }
+            "routine_preview" => {
+                // Include a saved routine's next occurrence, even if earlier dates were skipped.
+                let first = arg::<Option<i64>>(a, "first")?.unwrap_or(0);
+                let after = crate::db::now().max(first.saturating_sub(1));
+                ok(crate::db::routine_preview(&arg::<String>(a, "cron")?, after, arg::<Option<i64>>(a, "ends")?.unwrap_or(0))?)
+            }
             // The editor uses a distinct command so an older remote server can't silently ignore the end or
             // delivery settings and start a routine with defaults. Keep the existing commands for other clients.
             "save_routine" | "add_routine" | "update_routine" => {

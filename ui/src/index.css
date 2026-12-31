@@ -1304,6 +1304,9 @@ kbd, .keys { font: 500 11.5px var(--sans); color: var(--text-2); padding: 3px 7p
 .move-choices { display: flex; flex-wrap: wrap; gap: 6px; }
 .move-choices .btn { flex: 1 0 auto; padding-inline: 8px; }
 .move-reminder .ask-actions { flex-wrap: wrap; }
+.skip-times { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0 0 12px; font-size: 14px; }
+.skip-times dt { color: var(--text-2); }
+.skip-times dd { margin: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
 .move-notice {
   position: fixed; bottom: calc(24px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); z-index: 99;
   width: max-content; max-width: calc(100vw - 32px); border-radius: 12px; padding: 12px 16px; pointer-events: none;

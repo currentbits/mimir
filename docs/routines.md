@@ -25,6 +25,15 @@ Changing just the instructions keeps the existing schedule.
 When an hour repeats, Mimir uses the first occurrence of each scheduled time still ahead. A daily reminder
 runs once. A frequent check can have a longer gap while the clock catches up.
 
+**Skipping a run.** To miss one occurrence of a recurring schedule, choose **Skip** beside it in **Today**
+or **⋯ → Skip next run…** in **Routines**. Check both times in your device’s time zone, then choose
+**Skip next run**. For example, skipping Friday’s weekday briefing leaves Monday’s briefing in place.
+The bot does no work for the skipped run. You can skip again to move ahead one more occurrence.
+
+Editing the wording or delivery and pausing and resuming keep the skip. Changing the schedule recalculates
+the next run. You can’t skip a final run, an event trigger, a retry or a run already due. If another window
+changes the next run before you confirm, check the refreshed schedule and try again.
+
 **Reminders and one-offs.** Choose **New routine → When → Once** and pick a future date and time on your device.
 You can also ask in chat. "Remind me in 2 hours to call mum" or "on Friday at 9, check if the invoice was paid"
 becomes a routine that runs once, at that time, and is then gone (the Routines tab shows it as *Once · Fri 16 Oct

@@ -98,6 +98,7 @@ const cardBoxes = (pg = p) => pg.evaluate(() => {
 }
 
 const next = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Check the itinerary', at: Math.floor(Date.now() / 1000) + 3600, cron: '' })
+const hourly = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Check departures', cron: `${(new Date().getMinutes() + 30) % 60} * * * *` })
 const packing = await api('task_save', { task: { title: 'Pack the suitcase', steps: [{ text: 'Clothes', done: true }, { text: 'Charger' }] } })
 const plants = await api('task_save', { task: { title: 'Water the plants', due: '2020-01-02' } })
 const runCount = async () => (await api('runs', { chat_id: 0 })).map(r => r.id).join(',')
@@ -131,6 +132,50 @@ const byTest = id => p.getByTestId(id)
   check('Today moves the existing reminder by one hour without a run', await until(async () => Date.parse(await itinerary.locator('time').getAttribute('datetime')) === moved * 1000)
     && await runCount() === beforeToday && (await api('routines', { chat_id: 0 })).filter(r => r.prompt === next.prompt).length === 1)
   await p.setViewportSize({ width: 1280, height: 860 })
+}
+// Each skip must start at the stored next run, including a previous skip.
+{
+  const open = p.getByRole('button', { name: 'Skip next run “Check departures”' })
+  const box = p.getByRole('dialog', { name: 'Skip next run?' })
+  const confirm = box.getByRole('button', { name: 'Skip next run' })
+  const saved = async () => (await api('routines', { chat_id: 0 })).find(r => r.id === hourly.id)
+  const slots = await api('routine_preview', { cron: hourly.cron })
+  const preview = async () => box.locator('time').evaluateAll(els => els.map(el => Date.parse(el.dateTime) / 1000))
+  await p.setViewportSize({ width: 320, height: 640 })
+  await open.click()
+  await box.locator('time').first().waitFor()
+  check('skip shows the reviewed time and the following slot on a phone', String(await preview()) === String(slots.slice(0, 2))
+    && await box.evaluate(el => el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('button')].every(b => b.offsetHeight >= 44)))
+  await p.keyboard.press('Escape')
+  check('cancel keeps the next run and restores focus', await until(() => open.evaluate(el => document.activeElement === el))
+    && (await saved()).next_fire === hourly.next_fire)
+  await open.click()
+  await confirm.click()
+  await box.waitFor({ state: 'hidden' })
+  check('Today skips one run without starting or pausing the routine', (await saved()).next_fire === slots[1] && !(await saved()).paused
+    && await runCount() === beforeToday)
+  await p.setViewportSize({ width: 1280, height: 860 })
+  await p.locator(`[data-testid="today-upcoming-item"][data-routine="${hourly.id}"]`).click()
+  const row = p.locator(`.routine[data-routine="${hourly.id}"]`)
+  const show = async () => {
+    await row.getByRole('button', { name: 'More for this routine' }).click()
+    await p.getByRole('menuitem', { name: 'Skip next run…' }).click()
+  }
+  await show()
+  await box.locator('time').first().waitFor()
+  check('Routines previews from the already advanced time', String(await preview()) === String(slots.slice(1)))
+  await api('save_routine', { chat_id: 0, id: hourly.id, cron: hourly.cron, prompt: hourly.prompt, paused: false, quiet: false, ends: slots[1] })
+  await confirm.click()
+  await box.getByText(/This run changed/).waitFor()
+  check('an end date changed elsewhere prevents skipping the last run', (await saved()).next_fire === slots[1])
+  await box.getByRole('button', { name: 'Close' }).click()
+  await show()
+  await box.getByText(/last scheduled run/).waitFor()
+  check('the last scheduled run cannot be skipped', await confirm.count() === 0)
+  await box.getByRole('button', { name: 'Close' }).click()
+  await api('delete_routine', { chat_id: 0, id: hourly.id })
+  await leavePage()
+  await itinerary.waitFor()
 }
 // Each thing (approval, task, routine, run, goal) has one row on Today, and its name shows once.
 const twiceOnToday = (names = []) => byTest('today').evaluate((el, names) => {

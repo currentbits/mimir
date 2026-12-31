@@ -19,7 +19,7 @@ import { RunRow, useRunning } from './running'
 import { byPref, Customize, prefRank, PrefChoices, PrefNotice, useBriefings, type BriefingCategory, type BriefingGo, type BriefingSection, type Briefings } from './briefing'
 import { OpportunityRows, OpportunitySettings, useOpportunities } from './opportunities'
 import { dayText } from './tasks'
-import { canMove, useMoveReminder } from './move-reminder'
+import { scheduleAction, useScheduleChange } from './schedule-change'
 import './today.css'
 
 
@@ -200,7 +200,7 @@ export function TodayView(props: Props) {
     return invoke<TodayData>('today', { since: visit.since, until: midnight.getTime() / 1000 })
   }, [visit.since, props.active], 30_000)
   const data = today.data
-  const move = useMoveReminder(today.reload)
+  const changeTime = useScheduleChange(today.reload)
   // Due and done tasks; a date-only deadline is a calendar day on the viewer's device. Refresh when a page over Today closes.
   const day = new Date(clock.getTime() - clock.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
   const tasks = useLoad(() => props.active ? invoke<Task[]>('tasks') : Promise.resolve(null), [props.active], 30_000)
@@ -289,6 +289,7 @@ export function TodayView(props: Props) {
   // Tasks your choice keeps off the page are still counted, so an overdue one isn't out of sight altogether.
   const dueHidden = due.length - dueRows.length
   const routineRows: Row[] = (data?.upcoming ?? []).map(r => {
+    const action = scheduleAction(r)
     const ran = results.find(x => x.routine === r.id)
     return {
       key: `routine-${r.id}`, things: [`routine-${r.id}`, `next-${r.id}`],
@@ -304,8 +305,8 @@ export function TodayView(props: Props) {
               <span className="today-item-desc">{routineKind(r)} · {botName(r.bot_id)}{ran ? ' · ' + ranLabel(ran.runs.length) : ` in ${where(r.chat_id)}`}</span>
             </span>
           </button>
-          {canMove(r) && <button type="button" className="btn btn-ghost btn-sm" aria-label={`Move reminder “${plain(r.prompt, 64)}”`}
-            onClick={e => move.open(r, e.currentTarget)}>Move</button>}
+          {action && <button type="button" className="btn btn-ghost btn-sm" aria-label={`${action} “${plain(r.prompt, 64)}”`}
+            onClick={e => changeTime.open(r, e.currentTarget)}>{r.once ? 'Move' : 'Skip'}</button>}
         </div>
       ),
     }
@@ -375,7 +376,7 @@ export function TodayView(props: Props) {
 
   return (
     <div className="today" data-testid="today">
-      {move.dialog}
+      {changeTime.dialog}
       <header className="today-head">
         <p className="today-date"><time dateTime={day}>{DATE.format(clock)}</time></p>
         <h1 className="today-hello" data-testid="today-greeting" tabIndex={-1}>{greeting(clock)}</h1>
