@@ -1697,6 +1697,30 @@ await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => reques
 check('a result still transparent on arrival stays unread', readAt(third) === 0)
 await holdArrival.evaluate(el => el.remove())
 check('a result taller than the chat counts once it fills most of it', await until(() => readAt(third) > 0, 8000))
+// A routine can change while its explanation is open. Leave the new settings alone until the user tries again.
+{
+  const other = await b.newPage({ storageState: await p.context().storageState() })
+  other.on('pageerror', e => errs.push('Why now: ' + e.message))
+  await other.goto(SERVER)
+  await other.locator('.rail-item', { hasText: 'Ada' }).filter({ hasNot: other.locator('text=Built-in chat') }).first().click()
+  const message = other.locator(`[data-read-run="${newest}"]`)
+  await message.locator('.why-now-btn').click()
+  const why = message.locator('.why-now')
+  await why.getByText('Headlines nobody opens').waitFor()
+  await api('save_routine', { chat_id: 0, bot_id: 1, id: unread.id, cron: unread.cron, prompt: 'Evening headlines', quiet: true, paused: false })
+  const pause = why.getByRole('button', { name: 'Pause', exact: true })
+  const notice = other.locator('.ask-box')
+  const settings = () => sql(`SELECT prompt, quiet, paused FROM routines WHERE id = ${unread.id}`)
+  await pause.click()
+  await notice.filter({ hasText: 'This routine changed' }).getByRole('button', { name: 'OK' }).click()
+  check('Why now refreshes after a conflicting pause without retrying it',
+    await until(() => why.getByText('Evening headlines').isVisible(), 5000) && settings() === 'Evening headlines|1|0')
+  await pause.click()
+  await notice.waitFor()
+  check('an explicit retry pauses the revised routine without reverting the edit', settings() === 'Evening headlines|1|1')
+  await other.close()
+  await p.bringToFront()
+}
 sql(`DELETE FROM messages WHERE run_id IN (${newest}, ${second}, ${third}); DELETE FROM runs WHERE routine_id = ${unread.id} OR provider = 'fake-sign'`)
 await api('delete_routine', { chat_id: 0, id: unread.id })
 // Opened from Today straight into Activity: that's reading it too.

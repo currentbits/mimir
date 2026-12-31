@@ -17,8 +17,20 @@ export function WhyNow({ chatId, runId, onChange }: { chatId: number; runId: num
   if (d.error) return <div className="why-now"><p className="hint">{d.error}</p></div>
   if (!d.data) return null
   const { routine: r, why, runs, spoke } = d.data
-  const done = (msg: string) => { tell(msg); void d.reload(); onChange() }
-  const act = (p: Promise<unknown>, msg: string) => { setBusy(true); p.then(() => done(msg), e => tell(String(e))).finally(() => setBusy(false)) }
+  const act = async (p: Promise<unknown>, msg: string) => {
+    setBusy(true)
+    try {
+      await p
+      tell(msg)
+      onChange()
+    } catch (e) {
+      tell(String(e))
+    } finally {
+      // A rejected pause can mean the routine changed. Show its current revision before another attempt.
+      await d.reload()
+      setBusy(false)
+    }
+  }
   return (
     <div className="why-now">
       <ul>{why.map((w, i) => <li key={i}>{w}</li>)}</ul>
