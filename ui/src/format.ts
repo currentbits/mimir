@@ -81,10 +81,37 @@ export function ahead(ts: number) {
   return `${WD.format(d)} ${time(d)}`
 }
 
-const DAY: Record<string, string> = { '0': 'Sun', '1': 'Mon', '2': 'Tue', '3': 'Wed', '4': 'Thu', '5': 'Fri', '6': 'Sat', '7': 'Sun' }
-export const dayName = (d: string) => DAY[d] ?? d.slice(0, 1).toUpperCase() + d.slice(1, 3).toLowerCase()
+// The scheduler's weekday numbers start at 1 on Sunday. The picker starts on Monday.
+const CRON_WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+export const WEEK = [...CRON_WEEK.slice(1), 'Sun']
 const FULL: Record<string, string> = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday' }
-export const fullDay = (d: string) => FULL[dayName(d)] ?? d
+export const fullDay = (d: string) => FULL[d] ?? d
+
+function dayIndex(day: string) {
+  if (/^[1-7]$/.test(day)) return Number(day) - 1
+  const name = day.toLowerCase()
+  if (name === 'tues' || name === 'thurs') return CRON_WEEK.indexOf(name === 'tues' ? 'Tue' : 'Thu')
+  return CRON_WEEK.findIndex(d => d.toLowerCase() === name || FULL[d].toLowerCase() === name)
+}
+
+/** The fixed-time weekly schedules the picker can edit. Leave more complex expressions in Custom. */
+export function clockSchedule(cron: string) {
+  const match = cron.trim().match(/^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+(\S+)$/)
+  if (!match || +match[1] > 59 || +match[2] > 23) return null
+  const time = `${match[2].padStart(2, '0')}:${match[1].padStart(2, '0')}`
+  if (match[3] === '*') return { time, mode: 'daily' as const, days: WEEK }
+  const selected = new Set<string>()
+  for (const part of match[3].split(',')) {
+    const [start, end = start, more] = part.split('-')
+    const first = dayIndex(start), last = dayIndex(end)
+    if (more !== undefined || first < 0 || last < first || /^\d/.test(start) !== /^\d/.test(end)) return null
+    for (let i = first; i <= last; i++) selected.add(CRON_WEEK[i])
+  }
+  const days = WEEK.filter(d => selected.has(d))
+  const mode = days.length === 7 ? 'daily' : days.length === 1 ? 'weekly'
+    : days.join() === 'Mon,Tue,Wed,Thu,Fri' ? 'weekdays' : days.join() === 'Sat,Sun' ? 'weekends' : 'days'
+  return { time, mode, days } as const
+}
 
 /** A calendar routine's next_fire while no matching event is coming up (db::IDLE). */
 export const IDLE = 4_102_444_800
@@ -105,21 +132,20 @@ export function schedule(cron: string): string {
   const [m, h, dom, mon, dow] = f
   const num = (x: string) => /^\d+$/.test(x)
   const every = (x: string) => x.match(/^\*\/(\d+)$/)?.[1]
-  if (num(m) && num(h) && mon === '*') {
-    const at = time(new Date(2000, 0, 1, +h, +m))
-    if (dom === '*') {
-      const d = dow.toLowerCase()
-      if (d === '*') return `Every day at ${at}`
-      if (d === 'mon-fri' || d === '1-5') return `Weekdays at ${at}`
-      if (['sat,sun', 'sun,sat', 'sat-sun', '0,6', '6,0'].includes(d)) return `Weekends at ${at}`
-      if (/^\w+$/.test(dow) && FULL[dayName(dow)]) return `Every ${fullDay(dow)} at ${at}`
-      return `${dow.split(',').map(p => p.split('-').map(dayName).join('–')).join(', ')} at ${at}`
-    }
-    if (num(dom) && dow === '*') return `Monthly on day ${dom} at ${at}`
+  const clock = clockSchedule(cron)
+  if (clock) {
+    const { mode, days } = clock
+    const range = dow.split('-')
+    const list = range.length === 2 && !dow.includes(',') ? range.map(d => CRON_WEEK[dayIndex(d)]).join('–') : days.join(', ')
+    const label = mode === 'daily' ? 'Every day' : mode === 'weekdays' ? 'Weekdays' : mode === 'weekends' ? 'Weekends'
+      : mode === 'weekly' ? `Every ${fullDay(days[0])}` : list
+    return `${label} at ${time(new Date(2000, 0, 1, +h, +m))}`
   }
-  if (m === '0' && every(h) && dom === '*' && mon === '*' && dow === '*') return `Every ${every(h)} hours`
-  if (m === '0' && h === '*' && dom === '*' && mon === '*' && dow === '*') return 'Every hour'
-  if (every(m) && h === '*' && dom === '*' && mon === '*' && dow === '*') return `Every ${every(m)} minutes`
+  if (num(m) && num(h) && mon === '*' && num(dom) && dow === '*') return `Monthly on day ${dom} at ${time(new Date(2000, 0, 1, +h, +m))}`
+  if (dom !== '*' || mon !== '*' || dow !== '*') return cron
+  if (m === '0' && every(h)) return `Every ${every(h)} hours`
+  if (m === '0' && h === '*') return 'Every hour'
+  if (every(m) && h === '*') return `Every ${every(m)} minutes`
   return cron
 }
 

@@ -13,6 +13,9 @@
 .rf .rf-pair { display: flex; flex-wrap: wrap; gap: 10px 16px; margin-top: 2px; }
 .rf .rf-pair > .field-label { flex: 0 1 220px; min-width: 0; }
 .rf .rf-pair .select { width: 100%; }
+.rf .rf-days { display: flex; flex-wrap: wrap; gap: 6px; }
+.rf .rf-days .btn { flex: 1 0 46px; max-width: 72px; min-height: 44px; padding: 0 5px; font-size: 13px; }
+.rf .rf-days .btn[aria-pressed=true] { background: var(--accent-fill); color: white; border-color: transparent; font-weight: 650; }
 .rf .rf-hints:empty { display: none; }
 .rf .rf-hints { display: grid; gap: 4px; }
 .rf .rf-fit { width: fit-content; max-width: 100%; }

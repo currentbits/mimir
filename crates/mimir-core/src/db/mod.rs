@@ -2316,6 +2316,18 @@ mod tests {
     }
 
     #[test]
+    fn numeric_weekdays_match_the_routine_picker() {
+        let start = Local.with_ymd_and_hms(2026, 10, 2, 9, 0, 0).unwrap().timestamp();
+        let preview = |days: &str| routine_preview(&format!("0 8 * * {days}"), start, 0).unwrap();
+        for (i, name) in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].iter().enumerate() {
+            assert_eq!(preview(&(i + 1).to_string()), preview(name));
+        }
+        assert_eq!(preview("1-5"), preview("Sun-Thu"));
+        assert_eq!(preview("2-6"), preview("Mon-Fri"));
+        assert_eq!(preview("7,1"), preview("Sat,Sun"));
+    }
+
+    #[test]
     fn routine_form_saves_everything_or_nothing() {
         let d = db();
         let cron = "0 8 * * *";

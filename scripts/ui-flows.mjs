@@ -1109,6 +1109,59 @@ const addRoutine = async () => {
   await form.waitFor({ state: 'hidden' })
   return row
 }
+// Pick multiple days, then round-trip a numeric schedule without moving its runs.
+{
+  const open = async row => {
+    await p.locator(`.routine[data-routine="${row.id}"]`).getByRole('button', { name: 'More for this routine' }).click()
+    await p.getByRole('menuitem', { name: 'Edit', exact: true }).click()
+    await form.waitFor()
+  }
+  const time = form.getByLabel('Time', { exact: true })
+  const hour = (new Date().getHours() + 4) % 24
+  const days = form.getByRole('group', { name: 'Days of the week' })
+  const day = name => days.getByRole('button', { name, exact: true })
+  const picked = () => days.locator('[aria-pressed=true]').allTextContents()
+  const upcoming = () => form.locator('.next-runs time').evaluateAll(nodes => nodes.map(n => n.dateTime))
+  await p.getByRole('button', { name: 'New routine' }).click()
+  await form.locator('textarea').fill('Review the garden plan')
+  await chooseWhen('days')
+  await time.fill(`${String(hour).padStart(2, '0')}:15`)
+  check('a schedule needs a day before saving or previewing', await byTest('routine-save').isDisabled() && !await form.locator('.next-runs').count() && (await form.innerText()).includes('Choose at least one day'))
+  await day('Sunday').click()
+  await day('Wednesday').press('Space')
+  await day('Friday').click()
+  check('the selected days and summary use calendar order', (await picked()).join() === 'Wed,Fri,Sun' && (await form.locator('.rf-summary').innerText()).includes('Wed, Fri, Sun'))
+  await p.setViewportSize({ width: 320, height: 800 })
+  check('day buttons wrap and stay tappable on a small phone', await days.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth && [...el.children].every(b => b.offsetHeight >= 44 && b.offsetWidth >= 44)))
+  await p.setViewportSize({ width: 1280, height: 860 })
+  await until(async () => (await upcoming()).length === 3)
+  const dates = await upcoming()
+  check('the next three runs cover exactly the selected days on the scheduler clock', dates.map(t => new Date(t).getDay()).sort().join() === '0,3,5')
+  const combination = await addRoutine()
+  check('the named multi-day schedule saves the previewed time', combination.cron === `15 ${hour} * * Wed,Fri,Sun` && combination.next_fire * 1000 === Date.parse(dates[0]))
+  await open(combination)
+  check('the multi-day picker reopens with the saved selection', (await picked()).join() === 'Wed,Fri,Sun')
+  await chooseWhen('weekends')
+  check('weekends preview only Saturday and Sunday', await until(async () => (await upcoming()).length === 3) && [...new Set((await upcoming()).map(t => new Date(t).getDay()))].sort().join() === '0,6')
+  await chooseWhen('custom')
+  const input = form.getByLabel('Cron schedule')
+  check('the weekends preset uses named days', await input.inputValue() === `15 ${hour} * * Sat,Sun`)
+  const numeric = `15 ${hour} * * 1-5`
+  await input.fill(numeric)
+  check('the numeric range summary agrees with the scheduler', (await form.locator('.rf-summary').innerText()).includes('Sun–Thu'))
+  const saveEdit = async () => {
+    await form.getByRole('button', { name: 'Save', exact: true }).click()
+    await form.waitFor({ state: 'hidden' })
+  }
+  await saveEdit()
+  await open(combination)
+  check('1–5 selects Sunday through Thursday as the scheduler does', (await picked()).join() === 'Mon,Tue,Wed,Thu,Sun')
+  await form.locator('textarea').fill('Review the amended garden plan')
+  await saveEdit()
+  const updated = (await api('routines', { chat_id: combination.chat_id })).find(r => r.id === combination.id)
+  check('editing just the instructions keeps a numeric expression intact', updated?.cron === numeric && updated.prompt.includes('amended'))
+  await api('delete_routine', { chat_id: combination.chat_id, id: combination.id })
+}
 await p.getByRole('button', { name: 'New routine' }).click()
 await form.locator('textarea').fill('Call the dentist')
 check('a new routine starts with its advanced options folded', !await advanced.evaluate(el => el.open))
