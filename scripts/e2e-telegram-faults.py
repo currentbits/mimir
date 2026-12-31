@@ -169,9 +169,18 @@ try:
 
     # A restart mid-batch: a message answered, then a photo whose download hangs, and the app quits meanwhile.
     fail(method="getFile", match="slowpic", delay=8)
+    fail(method="sendRichMessage", match="hello replay", delay=0.6)
     t = time.time(); push([update(text="hello replay"), update(photo=[{"file_id": "slowpic", "width": 90, "height": 90}])])
     check("answered before the restart", until(lambda: any("OK: hello replay" in x for x in texts(t)), 10), texts(t))
     check("the photo's download hangs", until(lambda: [c for c in calls(t) if c["method"] == "getFile"], 5), calls(t))
+    # The mock logs the request before acknowledging it. Killing Mimir in that gap would test an
+    # unconfirmed outbox send, which must be retried on restart. Keep the photo in flight instead.
+    db = sqlite3.connect(f"{HOME}/mimir.db")
+    check("Mimir recorded delivery before the restart", until(lambda: db.execute(
+        "SELECT 1 FROM outbox WHERE kind='telegram' AND text LIKE '%OK: hello replay%'").fetchone() is None, 5))
+    check("the unfinished photo is still held", db.execute(
+        "SELECT 1 FROM settings WHERE key LIKE 'tg_held:%' AND value LIKE '%slowpic%'").fetchone())
+    db.close()
     t_restart = time.time(); procs[-1].kill(); procs[-1].wait(); procs[-1] = server()
     until(up, 15)
     t2 = time.time(); msg("hello again")
@@ -182,12 +191,14 @@ try:
     check("answers after the restart", until(lambda: any("OK: hello again" in x or "hello again</sent_while_you_were_answering>" in x.replace("&lt;", "<").replace("&gt;", ">") for x in texts(t2)), 20), texts(t2))
     time.sleep(3)
     check("a restart doesn't answer the last batch again (#380)", sum("OK: hello replay" in x for x in texts(t)) == 1, f'{sum("OK: hello replay" in x for x in texts(t))} replies')
+    db = sqlite3.connect(f"{HOME}/mimir.db")
+    check("the replayed message started only one saved reply", db.execute(
+        "SELECT count(*) FROM messages WHERE role='assistant' AND content='OK: hello replay'").fetchone()[0] == 1)
     firsts = [x for x in texts(t_long) if "Paragraph 1:" in x]
     check("the split reply was resent after the restart", any("Paragraph 15:" in x for x in texts(t_long)), texts(t_long))
     check("a part-way failure resends only the parts not sent (#380)", len(firsts) == 1, f"part 1 sent {len(firsts)} times")
 
     # An approval card whose send fails: it's sent again.
-    db = sqlite3.connect(f"{HOME}/mimir.db")
     rid = db.execute("INSERT INTO routines(chat_id, cron, prompt, next_fire) VALUES (42, '0 8 * * *', 'brief me', ?) RETURNING id", (int(time.time()) + 86400,)).fetchall()[0][0]
     db.commit()
     fail(method="sendMessage", match="Approve this action?", code=502, description="Bad Gateway")
