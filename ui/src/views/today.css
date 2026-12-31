@@ -41,14 +41,18 @@
 .today-talk-btn.first { background: var(--accent-fill); border-color: transparent; color: #fff; }
 .today-talk-btn.first:hover { background: color-mix(in srgb, var(--accent-fill) 88%, #000); }
 
-/* Today / This week, and Customize. */
-.today-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
+/* Today, Upcoming and This week. */
+.today-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
 .today-tools .segmented button { height: var(--tap); padding: 0 14px; }
 .today-customize {
   display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); padding: 0 12px;
   border: 0; border-radius: 8px; background: none; color: var(--text-2); font-size: 13.5px; font-weight: 500;
 }
 .today-customize:hover, .today-customize.on { background: var(--hover); color: var(--text); }
+.agenda-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.agenda-tools h2 { margin: 0; font: 600 23px/1.2 var(--serif); letter-spacing: -0.02em; }
+.agenda-tools select.input { width: auto; min-height: var(--tap); }
+.today-section-head h3 { margin: 0; font: 600 15px/1.3 var(--sans); }
 
 /* ---------------- sections ---------------- */
 
@@ -191,6 +195,9 @@
 /* ---------------- small screens ---------------- */
 
 @container (max-width: 520px) {
+  .today-tools .segmented { width: 100%; }
+  .today-tools .segmented button { flex: 1; justify-content: center; padding-inline: 3px; }
+  .today-customize { margin-left: auto; }
   /* The action word goes; the whole row still opens it, and the chevron says so. */
   .today-item { gap: 10px; padding: 10px 12px 10px 14px; }
   .today-item-go { font-size: 0; gap: 0; }

@@ -2339,6 +2339,7 @@ impl Host {
                 ok(tokio::spawn(boxed(move || async move { db.project_ask(id, bot, &prompt, parent, revision, attachments).await })).await??)
             }
             "today" => ok(self.db.today(arg(a, "since")?, arg(a, "until")?)?),
+            "upcoming_schedule" => ok(self.db.upcoming_schedule(arg(a, "until")?)?),
             "briefing" => ok(self.db.briefing(a)?),
             "opportunities" => ok(self.db.opportunities(a)?),
             "forecast" => ok(self.db.forecast(a)?),

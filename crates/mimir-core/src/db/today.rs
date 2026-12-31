@@ -48,6 +48,13 @@ impl Db {
         self.today_at(t, since.unwrap_or(t - DAY).clamp(t - 7 * DAY, t), until.unwrap_or_else(routines::midnight).clamp(t, t + 26 * 3600))
     }
 
+    /// Upcoming shows the actual next slot of each routine so it can be moved or skipped.
+    /// The device supplies midnight after its seventh day, allowing for clock changes.
+    pub(crate) fn upcoming_schedule(&self, until: i64) -> Result<Vec<Routine>> {
+        let t = now();
+        self.upcoming_routines(t, t, until.clamp(t, t + 8 * DAY))
+    }
+
     /// Today and the evening briefing must agree on which routines can actually run.
     pub(super) fn upcoming_routines(&self, t: i64, from: i64, until: i64) -> Result<Vec<Routine>> {
         if self.away().is_some() {
@@ -108,6 +115,40 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upcoming_keeps_real_slots_beyond_todays_short_list() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("mimir-upcoming-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path)?;
+        let start = now() + 3600;
+        let end = start + 6 * DAY;
+        db.pair(12, "My chat")?;
+        db.pair(13, "Guest")?;
+        db.chat_set_guest(13, true)?;
+        let add = |chat, at| db.routine_once(1, chat, at, "reminder", false);
+        let last = add(12, end - 1)?;
+        add(0, end)?;
+        add(13, start)?;
+        add(crate::INCOGNITO_CHAT, start)?;
+        add(0, end + 4 * DAY)?;
+        for i in 0..=LIMIT {
+            add(0, start + i as i64)?;
+        }
+        let daily = db.routine_create(1, 0, "0 9 * * *", "briefing", false)?;
+        let saved = start + 2 * DAY;
+        db.routine_set_next(daily.id, saved)?;
+        let rows = db.upcoming_schedule(end)?;
+        assert_eq!(rows.len(), LIMIT + 3);
+        assert_eq!(rows.last().unwrap().id, last.id);
+        assert_eq!(rows.iter().filter(|r| r.id == daily.id).map(|r| r.next_fire).collect::<Vec<_>>(), [saved]);
+        assert!(rows.windows(2).all(|pair| pair[0].next_fire <= pair[1].next_fire));
+        assert_eq!(db.upcoming_schedule(i64::MAX)?.len(), rows.len() + 1);
+        assert!(db.upcoming_schedule(0)?.is_empty());
+        db.pause_set(Some(1), 0)?;
+        assert!(db.upcoming_schedule(end)?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn today_is_a_read_only_bounded_schedule_and_recap() -> Result<()> {
