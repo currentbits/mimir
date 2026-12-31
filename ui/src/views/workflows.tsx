@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { fullDay } from '../format'
+import { fullDay, WEEK } from '../format'
 import { Icon } from '../ui'
 import type { Delivery } from '../types'
 import './workflows.css'
@@ -35,7 +35,7 @@ export type Workflow = {
 const on = (v: string) => v === 'on'
 const lines = (t: string) => t.split('\n').map(l => l.trim()).filter(Boolean)
 const cleanRule = (t: string) => t.trim().replace(/\s+/g, ' ')
-const DAYS: [string, string][] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => [d, fullDay(d)])
+const DAYS: [string, string][] = WEEK.map(d => [d, fullDay(d)])
 const timeCron = (t: string, dow: string) => { const [h, m] = (t || '09:00').split(':').map(Number); return `${m} ${h} * * ${dow}` }
 const DELIVERY: [string, string][] = [['now', 'Right away'], ['digest', 'In my daily digest'], ['card', 'Update a card'], ['log', 'Just log it']]
 const DELIVERY_SAYS: Record<string, string> = { now: 'as a message right away', digest: 'in your daily digest', card: 'on a card pinned at the top of the chat', log: 'only in Activity' }

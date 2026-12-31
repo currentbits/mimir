@@ -4,6 +4,11 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Picking days for routines
+- Choose several days for a routine or use the Weekends preset. Review the next three runs before saving.
+- The editor and routine list now show numeric weekdays as the scheduler runs them. Existing schedules stay in place.
+  If you used `1-5` for Monday through Friday, select **Weekdays** to move the routine from Sunday–Thursday.
+
 ### Choosing tools for a bot
 - Turning off the last tool now leaves every Mimir tool off. Saving, duplicating or importing the bot keeps that choice.
 - Search a bot’s tools, review just the selected ones and choose individual actions on a tool server.

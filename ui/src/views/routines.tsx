@@ -1,6 +1,6 @@
 import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { inDesktop, invoke, remoteServer } from '../api'
-import { ahead, monthText, fullDay, fullTime, IDLE, schedule, tok, untilText, usd } from '../format'
+import { ahead, clockSchedule, WEEK, monthText, fullDay, fullTime, IDLE, schedule, tok, untilText, usd } from '../format'
 import { ask, Avatar, Empty, Icon, Switch } from '../ui'
 import { RulePreview } from './whynow'
 import { dueOf, SaveTask, titleOf } from './capture'
@@ -43,42 +43,42 @@ const CHECKINS = [
 ]
 
 // ---- schedule picker: plain choices in, cron out (anything else stays editable as "Custom") ----
-type WhenMode = 'once' | 'calendar' | 'daily' | 'weekdays' | 'weekly' | 'hours' | 'custom' | 'mail' | 'slack' | 'webhook' | 'github'
+type WhenMode = 'once' | 'calendar' | 'daily' | 'weekdays' | 'weekends' | 'days' | 'weekly' | 'hours' | 'custom' | 'mail' | 'slack' | 'webhook' | 'github'
 
 /** Event triggers written as `<prefix>:<rule>` where a cron goes. */
 const RULED = { mail: 'mail:', slack: 'slack:', github: 'github:' } as const
 
-type When = { mode: WhenMode; time: string; day: string; hours: number; dateTime: string; lead: string; calendar: string; cron: string; rule: string }
+type When = { mode: WhenMode; time: string; day: string; days: string[]; hours: number; dateTime: string; lead: string; calendar: string; cron: string; rule: string }
 
-const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const clockModes = ['daily', 'weekdays', 'weekends', 'weekly', 'days']
 
 function toWhen(cron: string): When {
-  const base: When = { mode: 'custom', time: '08:00', day: 'Mon', hours: 3, dateTime: '', lead: '60', calendar: 'meetings', cron, rule: '' }
+  const base: When = { mode: 'custom', time: '08:00', day: 'Mon', days: [], hours: 3, dateTime: '', lead: '60', calendar: 'meetings', cron, rule: '' }
   const cal = cron.trim().match(/^calendar:(\d+)(?::(meetings|outside))?$/)
   if (cal) return { ...base, mode: 'calendar', lead: cal[1], calendar: cal[2] ?? '' }
   if (cron.trim() === 'webhook') return { ...base, mode: 'webhook' }
   for (const [mode, p] of Object.entries(RULED) as [keyof typeof RULED, string][]) if (cron.trim().startsWith(p)) return { ...base, mode, rule: cron.trim().slice(p.length).trim() }
-  const f = cron.trim().split(/\s+/)
-  if (f.length !== 5) return base
-  const [m, h, dom, mon, dow] = f
-  const at = /^\d+$/.test(m) && /^\d+$/.test(h) ? `${h.padStart(2, '0')}:${m.padStart(2, '0')}` : null
-  if (at && dom === '*' && mon === '*') {
-    if (dow === '*') return { ...base, mode: 'daily', time: at }
-    if (/^(mon-fri|1-5)$/i.test(dow)) return { ...base, mode: 'weekdays', time: at }
-    const day = WEEK.find(d => d.toLowerCase() === dow.toLowerCase())
-    if (day) return { ...base, mode: 'weekly', time: at, day }
-  }
-  const n = h.match(/^\*\/(\d+)$/)?.[1]
-  if (m === '0' && n && dom === '*' && mon === '*' && dow === '*') return { ...base, mode: 'hours', hours: +n }
+  const clock = clockSchedule(cron)
+  if (clock) return { ...base, ...clock, day: clock.days[0] }
+  const hours = cron.trim().match(/^0\s+\*\/(\d+)\s+\*\s+\*\s+\*$/)
+  if (hours && [1, 2, 3, 4, 6, 8, 12].includes(+hours[1])) return { ...base, mode: 'hours', hours: +hours[1] }
   return base
 }
 
 function toCron(w: When): string {
   if (w.mode === 'once') return ''
   if (w.mode === 'calendar') return w.lead ? `calendar:${w.lead}${w.calendar ? ':' + w.calendar : ''}` : ''
-  const [h, m] = w.time.split(':').map(Number)
-  return w.mode === 'daily' ? `${m} ${h} * * *` : w.mode === 'weekdays' ? `${m} ${h} * * Mon-Fri` : w.mode === 'weekly' ? `${m} ${h} * * ${w.day}`
-    : w.mode === 'hours' ? `0 */${w.hours} * * *` : w.mode === 'mail' || w.mode === 'slack' ? (w.rule.trim() ? `${RULED[w.mode]}${w.rule.trim()}` : '')
+  if (clockModes.includes(w.mode)) {
+    if (!w.time || (w.mode === 'days' && !w.days.length)) return ''
+    const dow = w.mode === 'daily' ? '*' : w.mode === 'weekdays' ? 'Mon-Fri' : w.mode === 'weekends' ? 'Sat,Sun'
+      : w.mode === 'weekly' ? w.day : w.days.join(',')
+    const [h, m] = w.time.split(':').map(Number)
+    const next = `${m} ${h} * * ${dow}`
+    // Preserve the saved trigger verbatim when only the prompt or delivery changed.
+    const original = clockSchedule(w.cron)
+    return original?.time === w.time && original.days.join() === clockSchedule(next)?.days.join() ? w.cron : next
+  }
+  return w.mode === 'hours' ? `0 */${w.hours} * * *` : w.mode === 'mail' || w.mode === 'slack' ? (w.rule.trim() ? `${RULED[w.mode]}${w.rule.trim()}` : '')
     : w.mode === 'github' ? `github:${w.rule.trim()}` : w.mode === 'webhook' ? 'webhook' : w.cron
 }
 
@@ -139,6 +139,7 @@ function missing(d: RoutineDraft, cron: string, valid: boolean): string {
     : w.mode === 'calendar' ? 'Say how many minutes before.'
     : w.mode === 'mail' ? 'Say which email to wait for.'
     : w.mode === 'slack' ? 'Say which Slack message to wait for.'
+    : w.mode === 'days' && !w.days.length ? 'Choose at least one day.'
     : w.mode === 'custom' && !cron.trim() ? 'Enter a schedule.' : 'Finish the schedule.'
 }
 
@@ -191,7 +192,7 @@ function RoutineForm({ chatId, chatName, draft, setDraft, bots, onCancel, onSave
   }, [])
   const at = w.mode === 'once' ? new Date(w.dateTime).getTime() : null
   const valid = at === null ? !!cron.trim() : at > now && at < IDLE * 1000
-  const preview = cron.trim() && ['daily', 'weekdays', 'weekly', 'hours', 'custom'].includes(w.mode)
+  const preview = cron.trim() && (clockModes.includes(w.mode) || w.mode === 'hours' || w.mode === 'custom')
   const problem = missing(draft, cron, valid)
   const save = async () => {
     if (saving || !valid || !draft.prompt.trim()) return
@@ -250,11 +251,15 @@ function RoutineForm({ chatId, chatName, draft, setDraft, bots, onCancel, onSave
         <div className="er when-row">
           <select className="select" aria-label="When" value={w.mode} onChange={e => {
             const mode = e.target.value as WhenMode
-            when(mode === 'custom' ? { mode, cron } : { mode })
+            if (mode === 'days') {
+              const clock = clockSchedule(cron)
+              when({ mode, time: clock?.time ?? w.time, days: clock && clock.mode !== 'daily' ? clock.days : [] })
+            } else when(mode === 'custom' ? { mode, cron } : { mode })
           }}>
             <optgroup label="On a schedule">
               {!inline && <option value="once">Once</option>}
               <option value="daily">Every day</option><option value="weekdays">Weekdays</option>
+              <option value="weekends">Weekends</option><option value="days">Choose days</option>
               <option value="weekly">Weekly</option><option value="hours">Every few hours</option>
               <option value="custom">Custom</option>
             </optgroup>
@@ -280,7 +285,7 @@ function RoutineForm({ chatId, chatName, draft, setDraft, bots, onCancel, onSave
               {WEEK.map(d => <option key={d} value={d}>{fullDay(d)}</option>)}
             </select>
           )}
-          {(w.mode === 'daily' || w.mode === 'weekdays' || w.mode === 'weekly') && <input className="input" type="time" aria-label="Time" value={w.time} required onChange={e => when({ time: e.target.value })} />}
+          {clockModes.includes(w.mode) && <input className="input" type="time" aria-label="Time" value={w.time} required onChange={e => when({ time: e.target.value })} />}
           {w.mode === 'hours' && (
             <select className="select" aria-label="Every how many hours" value={w.hours} onChange={e => when({ hours: Number(e.target.value) })}>
               {[1, 2, 3, 4, 6, 8, 12].map(n => <option key={n} value={n}>Every {n === 1 ? 'hour' : `${n} hours`}</option>)}
@@ -291,7 +296,12 @@ function RoutineForm({ chatId, chatName, draft, setDraft, bots, onCancel, onSave
           {w.mode === 'slack' && <input className="input mono" aria-label="Which Slack message" aria-describedby={`${id}-when`} value={w.rule} placeholder='#deploys from:@sam failed' onChange={e => when({ rule: e.target.value })} />}
           {w.mode === 'github' && <input className="input mono" aria-label="Which GitHub events" aria-describedby={`${id}-when`} value={w.rule} placeholder='issues.opened repo:acme/app' onChange={e => when({ rule: e.target.value })} />}
         </div>
+        {w.mode === 'days' && <div className="rf-days" role="group" aria-label="Days of the week">
+          {WEEK.map(day => <button key={day} type="button" className="btn" aria-label={fullDay(day)} aria-pressed={w.days.includes(day)}
+            onClick={() => when({ days: WEEK.filter(d => d === day ? !w.days.includes(d) : w.days.includes(d)) })}>{day}</button>)}
+        </div>}
         <div id={`${id}-when`} className="rf-hints">
+          {preview && (!inDesktop || remoteServer()) && <span className="hint">The schedule uses the server’s clock. Upcoming runs below use your device’s time zone.</span>}
           {w.mode === 'once' && <span className={w.dateTime && !valid ? 'error' : 'hint'}>{w.dateTime && !valid
             ? 'Choose a future time before 2100.' : 'Uses your local time. After it runs successfully, it leaves this list.'}</span>}
           {w.mode === 'calendar' && <span className="hint">Uses the calendar in Settings or the iCal link in Meetings. External meetings include someone from another email domain. Private chats only.</span>}
@@ -299,7 +309,7 @@ function RoutineForm({ chatId, chatName, draft, setDraft, bots, onCancel, onSave
           {w.mode === 'slack' && <span className="hint">The <code>#channel</code> (a channel the bot is in), <code>from:@person</code>, and any words the message must contain. Mimir watches it itself; messages that don’t match cost nothing.</span>}
           {w.mode === 'github' && <span className="hint">Events like <code>issues.opened</code>, <code>pull_request</code> or <code>push</code> (several with commas; none for any), and <code>repo:owner/name</code>. Point a GitHub webhook at the address shown after saving; other events are taken without a run.</span>}
           {w.mode === 'webhook' && <span className="hint">Runs each time its address on your Mimir server is called, with what was sent. After saving, the routine shows the address and its secret.</span>}
-          {w.mode === 'custom' && <span className="hint">{readable !== cron ? `Runs: ${readable}` : 'Cron format: minute hour day-of-month month weekday, e.g. 30 8 * * Mon-Fri'}</span>}
+          {w.mode === 'custom' && <span className="hint">{readable !== cron ? readable : 'Enter minute, hour, day of month, month and weekday.'} Use day names like Mon,Wed,Fri. Numbers run from 1 (Sunday) to 7 (Saturday).</span>}
         </div>
         {(w.mode === 'mail' || w.mode === 'slack') && draft.firstOnly !== undefined && (
           <div className="quiet-row">

@@ -4,6 +4,7 @@ use super::*;
 
 /// (name, description, JSON schema)
 pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
+    let cron = json!({"type":"string","description":"Use weekday names in schedules, e.g. Mon-Fri, Sat,Sun or Mon,Wed,Fri. Numeric days run from 1 (Sunday) to 7 (Saturday)."});
     vec![
         (
             "memory_store",
@@ -272,7 +273,7 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
              if…\"): runs read-only and messages only when something needs attention.",
             json!({"type":"object","properties":{
                 "prompt":{"type":"string","description":"up to 1000 characters"},
-                "cron":{"type":"string"},
+                "cron":cron,
                 "at":{"type":"string","description":"YYYY-MM-DD HH:MM, for a one-off instead of cron"},
                 "quiet":{"type":"boolean"},
                 "watch":{"type":"string","description":"quiet, about one page/feed URL or \"mail\": runs only when it changed (far cheaper)"},
@@ -320,7 +321,7 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
              replies to a routine's result with what to leave out, add or change (\"skip the crypto stuff\", \"make it shorter\", \
              \"move it to 9\"): rewrite the prompt to include that, keeping everything they didn't ask to change. Give only \
              the fields that change. until sets or moves its end (\"stop it after Friday\"); \"\" clears it.",
-            json!({"type":"object","properties":{"id":{"type":"integer"},"until":{"type":"string"},"prompt":{"type":"string","description":"up to 1000 characters"},"cron":{"type":"string"},"quiet":{"type":"boolean"},"watch":{"type":"string"}},"required":["id"]}),
+            json!({"type":"object","properties":{"id":{"type":"integer"},"until":{"type":"string"},"prompt":{"type":"string","description":"up to 1000 characters"},"cron":cron,"quiet":{"type":"boolean"},"watch":{"type":"string"}},"required":["id"]}),
         ),
         (
             "plan_propose",

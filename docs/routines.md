@@ -4,13 +4,22 @@ See [Briefings and automation](briefings-and-automation.md) for workflow templat
 
 A routine is a task a bot runs on a schedule: "every weekday at 7:30, brief me on tech news", "every Sunday evening,
 review my week". Ask in plain words and the bot creates it (`routine_create`), or add one in the **Routines** tab with a
-schedule picker. For daily, weekday, weekly, hourly and custom clock schedules, the editor shows up to three upcoming
+schedule picker. For clock schedules, the editor shows up to three upcoming
 runs in your time zone, stopping at the **Until** date. On a self-hosted server, the schedule uses the server's clock.
 Start with the task, timing and delivery. Open **Advanced options** for quiet checks, conditions and an
 end date. **In short** describes the current choices before you save.
 You can edit or pause a routine without losing it. If a setting is invalid, the whole form stays unsaved.
 A routine a bot creates runs at most every 15 minutes, its prompt is up to 1,000 characters, and a chat holds at
 most 25 of them (routines you add yourself aren't limited).
+
+**Pick several days.** Under **When should it run?**, select **Choose days**, set a time and select the days
+you want. For example, pick Monday, Wednesday and Friday to get one briefing on each of those mornings.
+**Weekdays** runs Monday through Friday. **Weekends** runs Saturday and Sunday. Check **Upcoming in your time zone**
+before saving, especially if your server is in another time zone.
+
+For **Custom** schedules, use weekday names such as `30 8 * * Mon,Wed,Fri`. Mimir’s scheduler numbers Sunday
+as 1 and Saturday as 7. That means `1-5` runs Sunday through Thursday and `2-6` runs Monday through Friday.
+Changing just the instructions keeps the existing schedule.
 
 **When the clocks change.** A scheduled time in the skipped hour runs at the first valid minute after the jump.
 When an hour repeats, Mimir uses the first occurrence of each scheduled time still ahead. A daily reminder
