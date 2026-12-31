@@ -2328,6 +2328,104 @@ mod tests {
     }
 
     #[test]
+    fn skip_routine_advances_one_slot_and_keeps_the_schedule() {
+        let d = db();
+        let cron = "30 9 * * Mon,Wed,Fri";
+        let r = d.routine_create(1, 0, cron, "report", true).unwrap();
+        let next = next_fire(cron, r.next_fire).unwrap();
+        let later = next_fire(cron, next).unwrap();
+        let read = || d.routine(r.id).unwrap().unwrap();
+        d.routine_set_delivery(0, r.id, "digest").unwrap();
+        d.routine_taint(r.id).unwrap();
+        assert!(!d.skip_routine(&r, later).unwrap(), "can't jump over two dates");
+        assert!(!d.skip_routine(&r, next + 1).unwrap());
+        assert!(d.skip_routine(&r, next).unwrap());
+        assert!(!d.skip_routine(&r, next).unwrap(), "another window already skipped");
+        assert!(d.due(1, r.next_fire).unwrap().is_empty());
+        let moved = read();
+        assert_eq!((moved.next_fire, moved.cron.as_str(), moved.delivery.as_str()), (next, cron, "digest"));
+        assert!(moved.tainted && moved.quiet && !moved.paused);
+        assert!(d.routine_update(0, r.id, cron, "edited", true, true, None).unwrap());
+        assert!(!d.skip_routine(&moved, later).unwrap());
+        assert!(d.routine_update(0, r.id, cron, "edited", true, false, None).unwrap());
+        assert_eq!(read().next_fire, next);
+        assert!(!d.skip_routine(&moved, later).unwrap(), "prompt changed");
+        d.routine_set_ends(0, r.id, next).unwrap();
+        assert!(!d.skip_routine(&read(), later).unwrap(), "final run");
+        d.routine_set_ends(0, r.id, later).unwrap();
+        assert!(d.skip_routine(&read(), later).unwrap(), "end is inclusive");
+        assert_eq!(d.due(1, later).unwrap()[0].id, r.id);
+        assert!(d.routine_update(0, r.id, "0 * * * *", "edited", true, false, None).unwrap());
+        assert!(read().next_fire < later, "new schedule starts from now");
+    }
+
+    #[test]
+    fn skip_routine_refuses_non_clock_and_in_flight_runs() {
+        let d = db();
+        let r = d.routine_create(1, 0, "0 9 * * *", "daily", false).unwrap();
+        let next = next_fire(&r.cron, r.next_fire).unwrap();
+        let once = d.routine_once(1, 0, r.next_fire, "remind", false).unwrap();
+        assert!(!d.skip_routine(&once, next).unwrap());
+        for trigger in ["webhook", "calendar:30:meetings"] {
+            let mut e = d.routine_create(1, 0, trigger, "event", false).unwrap();
+            e.next_fire = r.next_fire;
+            d.routine_set_next(e.id, e.next_fire).unwrap();
+            assert!(!d.skip_routine(&e, next).unwrap());
+        }
+        d.routine_running(&r, 0).unwrap();
+        assert!(!d.skip_routine(&r, next).unwrap());
+        d.routine_retry(&r, r.next_fire).unwrap();
+        assert!(!d.skip_routine(&r, next).unwrap());
+        let mut past = d.routine_create(1, 0, "0 9 * * *", "late", false).unwrap();
+        past.next_fire = next_fire(&past.cron, now() - 3 * 86400).unwrap();
+        d.routine_set_next(past.id, past.next_fire).unwrap();
+        assert!(!d.skip_routine(&past, next_fire(&past.cron, past.next_fire).unwrap()).unwrap());
+    }
+
+    #[test]
+    fn move_reminder_only_changes_the_reviewed_pending_slot() {
+        let d = db();
+        let original = now() + 3600;
+        let later = original + 86400;
+        let r = d.routine_once(1, 0, original, "call", false).unwrap();
+        d.routine_set_delivery(0, r.id, "digest").unwrap();
+        d.routine_set_followup(r.id).unwrap();
+        d.routine_taint(r.id).unwrap();
+        d.routine_update(0, r.id, "", "call", false, true, None).unwrap();
+        let move_row = |row: &Routine, expected, at| d.move_reminder(row.chat_id, row.id, row.bot_id, &row.prompt, expected, at);
+        let move_to = |at| move_row(&r, original, at);
+        assert!(move_to(now()).is_err() && move_to(IDLE).is_err());
+        assert!(!d.move_reminder(9, r.id, 1, "call", original, later).unwrap());
+        assert!(!d.move_reminder(0, r.id, 2, "call", original, later).unwrap());
+        assert!(!d.move_reminder(0, r.id, 1, "different", original, later).unwrap());
+        assert!(move_to(later).unwrap());
+        assert!(!move_to(later + 60).unwrap());
+        let moved = d.routine(r.id).unwrap().unwrap();
+        assert_eq!((moved.next_fire, moved.prompt.as_str(), moved.delivery.as_str()), (later, "call", "digest"));
+        assert!(moved.once && moved.paused && moved.tainted && moved.followup);
+        d.routine_update(0, r.id, "", "call", false, false, None).unwrap();
+        assert!(d.due(1, original).unwrap().is_empty());
+        assert_eq!(d.due(1, later).unwrap()[0].id, r.id);
+        d.routine_advance(&moved).unwrap();
+        assert!(!move_row(&r, IDLE, later).unwrap());
+        d.routine_retry(&moved, original).unwrap();
+        assert!(!move_to(later).unwrap());
+
+        let regular = d.routine_create(1, 0, "0 9 * * *", "repeat", false).unwrap();
+        assert!(!move_row(&regular, regular.next_fire, later).unwrap());
+        let event = d.routine_create(1, 0, "webhook", "event", false).unwrap();
+        d.routine_set_once(event.id).unwrap();
+        d.routine_set_next(event.id, original).unwrap();
+        assert!(!move_row(&event, original, later).unwrap());
+        let due = d.routine_once(1, 0, original, "due", false).unwrap();
+        let past = now() - 1;
+        d.routine_set_next(due.id, past).unwrap();
+        assert!(!move_row(&due, past, later).unwrap());
+        d.routine_delete(0, due.id).unwrap();
+        assert!(!move_row(&due, original, later).unwrap());
+    }
+
+    #[test]
     fn routine_form_saves_everything_or_nothing() {
         let d = db();
         let cron = "0 8 * * *";

@@ -129,6 +129,9 @@
 .today-item-go .icon.up { transform: rotate(180deg); }
 
 /* Later today: the time leads. */
+.today-plan-row { display: flex; align-items: center; }
+.today-plan-row .today-item { flex: 1; min-width: 0; }
+.today-plan-row .btn { flex: none; margin-right: 8px; min-height: 44px; color: var(--accent); }
 .today-item.plan { grid-template-columns: 64px minmax(0, 1fr); }
 .today-when { display: grid; gap: 1px; }
 .today-when time { white-space: nowrap; font: 600 15px/1.2 var(--serif); font-variant-numeric: tabular-nums; color: var(--text); }

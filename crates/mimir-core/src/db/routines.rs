@@ -607,7 +607,10 @@ impl Db {
         // or resume). Another trigger starts over: what came was for the old one, and its tries don't count.
         let same = same_trigger(&r.cron, cron)?;
         let waits = crate::events::on(cron)?.is_some() || crate::calendar::trigger(cron)?.is_some();
-        let next = next.filter(|_| !(same && waits && r.retries > 0));
+        // A prompt edit or pause/resume must not bring back a deliberately skipped run.
+        let next = next.filter(|_| !(same && waits && r.retries > 0)).map(|at| {
+            if same && !waits && r.retries == 0 && r.next_fire < IDLE { at.max(r.next_fire) } else { at }
+        });
         let ends = options.ends.unwrap_or(r.ends);
         if !paused && ends > 0 && next.is_some_and(|t| t < IDLE && t > ends) {
             bail!("on that schedule it wouldn't run again before it ends; move or clear its end too");
@@ -618,8 +621,8 @@ impl Db {
             "UPDATE routines SET cron=?3, prompt=?4, quiet=?5, paused=?6, next_fire=coalesce(?7,next_fire), ends=?8,
              delivery=coalesce(?9,delivery), watch=coalesce(?10,watch), urgent=coalesce(?11,urgent), only_when=coalesce(?12,only_when),
              watch_seen=CASE WHEN watch != ?10 THEN NULL ELSE watch_seen END,
-             watch_noise=CASE WHEN watch != ?10 THEN '' ELSE watch_noise END WHERE id=?1 AND chat_id=?2",
-            params![id, chat, cron, prompt.trim(), quiet, paused, next, ends, options.delivery, options.watch, options.urgent, options.only_when],
+             watch_noise=CASE WHEN watch != ?10 THEN '' ELSE watch_noise END WHERE id=?1 AND chat_id=?2 AND next_fire=?13",
+            params![id, chat, cron, prompt.trim(), quiet, paused, next, ends, options.delivery, options.watch, options.urgent, options.only_when, r.next_fire],
         )? > 0;
         match options.phone.as_deref().filter(|_| done) {
             Some("") => { tx.execute("DELETE FROM settings WHERE key=?1", [phone_key(id)])?; }
@@ -918,6 +921,41 @@ impl Db {
 
     pub fn routine(&self, id: i64) -> Result<Option<Routine>> {
         Ok(self.routines_where("id = ?1", [id])?.pop())
+    }
+
+    /// Move only a pending timed one-off. Check its displayed slot in the write itself so another
+    /// edit, a due run or an interrupted run waiting for a retry can't be overwritten.
+    pub(crate) fn move_reminder(&self, chat: i64, id: i64, bot: i64, prompt: &str, expected: i64, at: i64) -> Result<bool> {
+        if at <= now() || at >= IDLE {
+            bail!("choose a future time before 2100");
+        }
+        // An id can be reused after deletion. Match the bot and the reminder the person saw too.
+        let changed = self.c().execute(
+            "UPDATE routines SET next_fire=?4
+             WHERE chat_id=?1 AND id=?2 AND bot_id=?7 AND prompt=?8 AND once=1 AND cron='' AND retries=0
+               AND next_fire=?3 AND next_fire > unixepoch() AND next_fire < ?5 AND ?4 > unixepoch()
+               AND NOT EXISTS (SELECT 1 FROM settings WHERE key=?6)",
+            params![chat, id, expected, at, IDLE, running_key(id), bot, prompt],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Skip exactly one reviewed clock occurrence, never an event, retry or the final run.
+    /// Recompute both times on the scheduler's clock and guard against another edit in the write.
+    pub(crate) fn skip_routine(&self, r: &Routine, resume: i64) -> Result<bool> {
+        let at = r.next_fire;
+        if r.once || r.paused || r.retries != 0 || at <= now() || resume <= at || resume >= IDLE
+            || (r.ends != 0 && resume > r.ends) || next_fire(&r.cron, at - 1)? != at || next_fire(&r.cron, at)? != resume {
+            return Ok(false);
+        }
+        let changed = self.c().execute(
+            "UPDATE routines SET next_fire=?1 WHERE id=?2 AND chat_id=?3 AND bot_id=?4 AND prompt=?5 AND cron=?6
+             AND next_fire=?7 AND next_fire > unixepoch() AND once=0 AND paused=0 AND retries=0 AND (ends=0 OR ends>=?1)
+             AND NOT EXISTS (SELECT 1 FROM settings WHERE key=?8)
+             AND (goal_id IS NULL OR goal_id IN (SELECT id FROM goals WHERE status IN ('active','blocked','review')))",
+            params![resume, r.id, r.chat_id, r.bot_id, r.prompt, r.cron, at, running_key(r.id)],
+        )?;
+        Ok(changed == 1)
     }
 
     /// Run a routine at the scheduler's next pass (within half a minute).

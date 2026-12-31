@@ -10,6 +10,7 @@ import type { Run, Delivery, Bot, Skill, Routine, Rehearsed, Chat, Projection } 
 import { adviseRoutines, READ_TITLE, READ_WORD, RoutineAdvice, type Advice, type RoutinePatch, type RoutineStats } from './routine-advice'
 import { WorkflowGallery, WorkflowSetup, type Workflow, type WorkflowDraft } from './workflows'
 import { RoutineAccess } from './routine-access'
+import { scheduleAction, useScheduleChange } from './schedule-change'
 import './forms.css'
 
 const RUN_WORD: Record<Run['status'], string> = { ok: 'Ran', error: 'Failed', missed: 'Missed', running: 'Running', unchanged: 'Nothing changed, so no AI run' }
@@ -100,18 +101,18 @@ function formValues(d: RoutineDraft) {
   }
 }
 
-function NextRuns({ cron, ends }: { cron: string; ends: number }) {
+function NextRuns({ cron, ends, first }: { cron: string; ends: number; first?: number }) {
   const [result, setResult] = useState<{ times: number[]; error?: string } | null>(null)
   useEffect(() => {
     let live = true
     const timer = setTimeout(() => {
-      invoke<number[]>('routine_preview', { cron, ends }).then(
+      invoke<number[]>('routine_preview', { cron, ends, first }).then(
         times => { if (live) setResult({ times }) },
         e => { if (live) setResult({ times: [], error: String(e) }) },
       )
     }, 200)
     return () => { live = false; clearTimeout(timer) }
-  }, [cron, ends])
+  }, [cron, ends, first])
   return <div className="next-runs" role="status">
     {!result ? 'Checking schedule…' : result.error ? <span className="error">{result.error}</span>
       : result.times.length ? <><b>Upcoming in your time zone</b>
@@ -193,6 +194,7 @@ function RoutineForm({ chatId, chatName, draft, setDraft, bots, onCancel, onSave
   const at = w.mode === 'once' ? new Date(w.dateTime).getTime() : null
   const valid = at === null ? !!cron.trim() : at > now && at < IDLE * 1000
   const preview = cron.trim() && (clockModes.includes(w.mode) || w.mode === 'hours' || w.mode === 'custom')
+  const first = inline && inline.cron === cron.trim() && !inline.retries && inline.next_fire < IDLE ? inline.next_fire : undefined
   const problem = missing(draft, cron, valid)
   const save = async () => {
     if (saving || !valid || !draft.prompt.trim()) return
@@ -317,7 +319,7 @@ function RoutineForm({ chatId, chatName, draft, setDraft, bots, onCancel, onSave
             <div><b>Only the first one</b><span>Runs for the first match, then it’s gone (“tell me when it arrives”).</span></div>
           </div>
         )}
-        {preview && <NextRuns key={cron + ':' + draft.until + ':' + Math.floor(now / 60000)} cron={cron} ends={endOf(draft.until)} />}
+        {preview && <NextRuns first={first} key={cron + ':' + first + ':' + draft.until + ':' + Math.floor(now / 60000)} cron={cron} ends={endOf(draft.until)} />}
       </fieldset>
 
       <fieldset className="rf-step">
@@ -436,6 +438,7 @@ function DraftBanner({ kicker, title, children, testId, onBack, back }: { kicker
 /** `initialRoutine`: a routine to bring into view once the list loads (from Today, say): scrolled to, lit and focused. */
 export function RoutinesView({ chatId, bots, initialRoutine, openSettings }: { openSettings: (query: string) => void; chatId: number; bots: Bot[]; initialRoutine?: number }) {
   const rows = useLoad(() => invoke<Routine[]>('routines', { chatId }), [chatId])
+  const changeTime = useScheduleChange(rows.reload)
   const stats = useLoad(() => invoke<RoutineStats[]>('routine_stats', { chatId }), [chatId], 30000)
   const costs = useLoad(() => invoke<Record<string, Projection>>('routine_costs', { chatId }), [chatId], 60000)
   const botOf = useContext(Bots)
@@ -630,10 +633,14 @@ export function RoutinesView({ chatId, bots, initialRoutine, openSettings }: { o
         </>
       )}
 
-      {more && (() => { const r = list.find(x => x.id === more.id); return r && <Menu at={more} name="Routine" onClose={() => setMore(null)} items={[
+      {changeTime.dialog}
+      {more && (() => { const r = list.find(x => x.id === more.id); const action = r && (r.once || pausedOf(r.bot_id) === undefined) && scheduleAction(r); return r && <Menu at={more} name="Routine" onClose={() => setMore(null)} items={[
                       ['shield', 'Check access', () => { setMore(null); setAccess(r.id) }],
                       ['play', 'Rehearse…', () => { setMore(null); setAccess(r.id) }],
-                      // A one-off has no schedule to edit: change its words by asking the bot, or delete it.
+                      ...(action ? [['clock', action + '…', () => {
+                        setMore(null)
+                        changeTime.open(r, listRef.current?.querySelector(`[data-routine="${r.id}"] .routine-actions [aria-haspopup="menu"]`) ?? null)
+                      }] as [string, string, () => void]] : []),
                       ...(r.once ? [] : [['pencil', 'Edit', () => { setMore(null); setAccess(null); setEditing({ id: r.id, draft: draftOf(r) }) }] as [string, string, () => void]]),
                       ['trash', 'Delete…', () => { setMore(null); void ask('Delete this routine?', 'Delete', true).then(ok => { if (ok) void invoke('delete_routine', { chatId, id: r.id }).then(rows.reload, e => setErr(String(e))) }) }],
                     ]} /> })()}

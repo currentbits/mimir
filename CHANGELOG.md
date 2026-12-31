@@ -4,6 +4,14 @@ What changed for people using Mimir. The newest release is at the top; "Unreleas
 
 ## Unreleased
 
+### Skipping a scheduled run
+- Choose **Skip** in **Today** or **⋯ → Skip next run…** in **Routines**. Review the date to skip and the date the routine resumes.
+- Editing the prompt or pausing and resuming the routine keeps your skip. Choosing a different schedule starts fresh.
+
+### Moving reminders
+- Move a one-time reminder from **Today** or **Routines**. Add an hour, a day or a week to its scheduled time, or pick a new time on your device.
+- Moving a reminder keeps its bot, message and delivery settings. Paused reminders stay paused.
+
 ### Picking days for routines
 - Choose several days for a routine or use the Weekends preset. Review the next three runs before saving.
 - The editor and routine list now show numeric weekdays as the scheduler runs them. Existing schedules stay in place.

@@ -25,10 +25,27 @@ Changing just the instructions keeps the existing schedule.
 When an hour repeats, Mimir uses the first occurrence of each scheduled time still ahead. A daily reminder
 runs once. A frequent check can have a longer gap while the clock catches up.
 
+**Skipping a run.** To miss one occurrence of a recurring schedule, choose **Skip** beside it in **Today**
+or **⋯ → Skip next run…** in **Routines**. Check both times in your device’s time zone, then choose
+**Skip next run**. For example, skipping Friday’s weekday briefing leaves Monday’s briefing in place.
+The bot does no work for the skipped run. You can skip again to move ahead one more occurrence.
+
+Editing the wording or delivery and pausing and resuming keep the skip. Changing the schedule recalculates
+the next run. You can’t skip a final run, an event trigger, a retry or a run already due. If another window
+changes the next run before you confirm, check the refreshed schedule and try again.
+
 **Reminders and one-offs.** Choose **New routine → When → Once** and pick a future date and time on your device.
 You can also ask in chat. "Remind me in 2 hours to call mum" or "on Friday at 9, check if the invoice was paid"
 becomes a routine that runs once, at that time, and is then gone (the Routines tab shows it as *Once · Fri 16 Oct
 09:00*). It can be paused or deleted like any routine.
+
+**Moving a reminder.** Select **Move** beside an upcoming reminder in **Today**, or open **⋯ → Move reminder…**
+in **Routines**. Choose a future date and time on your device, or add an hour, a day or a week to the original
+scheduled time. Check the preview and select **Move reminder**. Only the time changes. A paused reminder stays paused.
+
+You can move a timed one-off until it comes due. Recurring routines, event triggers and runs waiting to retry
+aren’t eligible. If someone reschedules the reminder while the dialog is open, close it and check the updated
+time before trying again.
 
 **Follow-ups the bot books itself.** When a bot says it'll check back ("I'll look Friday whether they replied"), it
 books that as a one-off follow-up and says when in its reply. The chip under the reply opens it, and the Routines tab
