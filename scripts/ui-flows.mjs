@@ -1504,7 +1504,10 @@ check('a result taller than the chat counts once it fills most of it', await unt
 sql(`DELETE FROM messages WHERE run_id IN (${newest}, ${second}, ${third}); DELETE FROM runs WHERE routine_id = ${unread.id} OR provider = 'fake-sign'`)
 await api('delete_routine', { chat_id: 0, id: unread.id })
 // Opened from Today straight into Activity: that's reading it too.
-const weekly = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Weekly prices nobody opens', cron: `0 9 * * ${(new Date().getDay() + 3) % 7}` })
+// Keep the next run three days away. JS numbers Sunday from 0, while the scheduler starts at 1.
+const weeklyDay = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][(new Date().getDay() + 3) % 7]
+const weekly = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Weekly prices nobody opens', cron: `0 9 * * ${weeklyDay}` })
+if (!Number.isInteger(weekly.id)) throw new Error(`Could not create weekly routine: ${JSON.stringify(weekly)}`)
 const weeklyRun = sql(`INSERT INTO runs (chat_id, bot_id, trigger, routine_id, provider, status, started_at, ended_at, reply, delivered, read_at)
   VALUES (0, 1, 'routine', ${weekly.id}, 'fake', 'ok', unixepoch() - 5, unixepoch() - 4, 'Weekly prices are in', 'in the app', 0) RETURNING id`)
 await p.keyboard.press('Control+6')
