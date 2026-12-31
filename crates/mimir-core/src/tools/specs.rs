@@ -4,7 +4,6 @@ use super::*;
 
 /// (name, description, JSON schema)
 pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
-    let cron = json!({"type":"string","description":"Use weekday names in schedules, e.g. Mon-Fri, Sat,Sun or Mon,Wed,Fri. Numeric days run from 1 (Sunday) to 7 (Saturday)."});
     vec![
         (
             "memory_store",
@@ -263,9 +262,9 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "routine_create",
-            "Schedule a task: recurring with cron (5-field, the user's local time, e.g. '0 8 * * Mon-Fri'), or once with at \
-             for reminders and anything for later (gone after it runs). prompt is what you'll be asked each time; the result \
-             comes to this chat. cron can also be an event: calendar:<minutes before>[:meetings|:outside] ('calendar:60:outside': \
+            "Schedule a task in this chat. Use 5-field cron with named days for recurring tasks \
+             ('0 8 * * Mon-Fri' or '0 8 * * Sat,Sun'). For one-offs use at. Each run follows prompt and \
+             reports here. Event triggers also use cron: calendar:<minutes before>[:meetings|:outside] ('calendar:60:outside': \
              an hour before each meeting with someone from another company); mail:<rule> for \"tell me when X arrives\" \
              (from:<address or domain>, subject:<word or \"phrase\">, other words it must contain, a|b for either; e.g. \
              'mail:from:acme.com subject:invoice|quote'); slack:#<channel> [from:@<person>] [words]. Mimir watches for these \
@@ -273,7 +272,7 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
              if…\"): runs read-only and messages only when something needs attention.",
             json!({"type":"object","properties":{
                 "prompt":{"type":"string","description":"up to 1000 characters"},
-                "cron":cron,
+                "cron":{"type":"string"},
                 "at":{"type":"string","description":"YYYY-MM-DD HH:MM, for a one-off instead of cron"},
                 "quiet":{"type":"boolean"},
                 "watch":{"type":"string","description":"quiet, about one page/feed URL or \"mail\": runs only when it changed (far cheaper)"},
@@ -317,11 +316,10 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "routine_update",
-            "Change one of this chat's routines: what it does (prompt), when (cron), quiet, or watch. Use it when the person \
-             replies to a routine's result with what to leave out, add or change (\"skip the crypto stuff\", \"make it shorter\", \
-             \"move it to 9\"): rewrite the prompt to include that, keeping everything they didn't ask to change. Give only \
-             the fields that change. until sets or moves its end (\"stop it after Friday\"); \"\" clears it.",
-            json!({"type":"object","properties":{"id":{"type":"integer"},"until":{"type":"string"},"prompt":{"type":"string","description":"up to 1000 characters"},"cron":cron,"quiet":{"type":"boolean"},"watch":{"type":"string"}},"required":["id"]}),
+            "Edit this chat's routine when the user requests changes, including in replies to results (\"skip crypto\", \
+             \"make it shorter\", \"move it to 9\"). Rewrite prompt as requested, preserving other instructions. Send only \
+             changed fields. Use named days in cron (Mon-Fri, Mon,Wed,Fri). until sets or moves the end, \"\" clears it.",
+            json!({"type":"object","properties":{"id":{"type":"integer"},"until":{"type":"string"},"prompt":{"type":"string","description":"up to 1000 characters"},"cron":{"type":"string"},"quiet":{"type":"boolean"},"watch":{"type":"string"}},"required":["id"]}),
         ),
         (
             "plan_propose",
