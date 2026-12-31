@@ -11,7 +11,7 @@ pub struct Bot {
     pub provider: String,
     pub model: String,
     pub base_url: String,
-    /// Comma-separated tool allowlist; empty = all tools.
+    /// Comma-separated tool allowlist; empty = all tools, "none" = no tools.
     pub tools: String,
     /// How its creature looks, chosen by you: {"shape","eyes","extra","color"} as JSON. Empty = the look its id gives it.
     #[serde(default)]
@@ -43,8 +43,14 @@ pub(super) fn valid_look(look: &str) -> bool {
 }
 
 impl Bot {
+    /// An empty string already means unrestricted, including for existing bots and bot files.
+    pub const NO_TOOLS: &str = "none";
+
     /// Allowlist check; "browser__*" style entries match a whole tool server.
     pub fn allows(&self, tool: &str) -> bool {
+        if self.tools.trim() == Self::NO_TOOLS {
+            return false;
+        }
         // A bot that may set routines may also change them.
         // So may it keep a goal (its follow-ups are routines).
         if tool == "routine_update" || tool.starts_with("goal_") {

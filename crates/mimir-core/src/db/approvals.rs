@@ -181,6 +181,23 @@ pub(crate) struct ParkedCall {
 /// (tool, site, times allowed, the bot that asked last).
 pub type AllowedOften = (String, Option<String>, i64, i64);
 
+/// The exact tool-level change shown in Settings before a bulk edit.
+#[derive(Debug, PartialEq, Serialize, serde::Deserialize)]
+pub(crate) struct RuleChange {
+    tool: String,
+    from: String,
+    to: String,
+    default: String,
+    calendar: Option<String>,
+    calendar_id: Option<String>,
+}
+
+// Catalog and calendar lookups take the database lock themselves. Detect concurrent writes
+// during that short lookup (this connection and others), not while the person reads the preview.
+fn write_stamp(c: &Connection) -> Result<(u64, i64)> {
+    Ok((c.total_changes(), c.query_row("PRAGMA data_version", [], |r| r.get(0))?))
+}
+
 impl Db {
     // ---------- policy rules & approvals ----------
 
@@ -202,6 +219,83 @@ impl Db {
     /// action = always | allow | ask | deny, or "default" to remove the override.
     pub fn set_rule(&self, tool: &str, action: &str) -> Result<()> {
         self.set_policy(tool, None, action)
+    }
+
+    /// Recompute the same plan for preview and apply. A client cannot add a write or change
+    /// its destination. Site rules and grants are separate from tool defaults.
+    pub(crate) fn bulk_rules(&self, mode: &str, reviewed: Option<Vec<RuleChange>>) -> Result<Vec<RuleChange>> {
+        if !matches!(mode, "allow" | "default") {
+            bail!("choose Allow all or Back to defaults");
+        }
+        let stamp = write_stamp(&self.c())?;
+        let mut defaults = std::collections::BTreeMap::new();
+        for (tool, ..) in crate::tools::specs() {
+            defaults.insert(tool.to_owned(), crate::tools::default_action(tool));
+        }
+        for (tool, spec) in crate::ext::all_tools(self) {
+            let default = crate::ext::default_action(&tool, spec.read_only);
+            if defaults.insert(tool, default).is_some() {
+                bail!("Two tools have the same name. Check Tool servers before changing permissions.");
+            }
+        }
+        let mut changes = vec![];
+        for (tool, default) in defaults {
+            let from = self.rule(&tool)?.unwrap_or_else(|| default.to_owned());
+            let to = if mode == "default" { default } else { "allow" };
+            if from == to || (mode == "allow" && from == "always") {
+                continue;
+            }
+            let writer = (tool == "calendar_create").then(|| crate::calendar::writer(self)).flatten();
+            changes.push(RuleChange {
+                tool, from, to: to.to_owned(), default: default.to_owned(),
+                calendar: writer.as_ref().map(|w| w.label()),
+                calendar_id: writer.as_ref().map(|w| w.id()),
+            });
+        }
+        let Some(expected) = reviewed else { return Ok(changes) };
+        let mut c = self.c();
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if changes != expected || stamp != write_stamp(&tx)? {
+            bail!("Permissions changed. Nothing was saved. Review the changes again.");
+        }
+        for change in &changes {
+            // As for a single edit, bind the new choice to the current calendar. The new
+            // rule itself replaces any previous calendar's choice in this transaction.
+            if let Some(id) = &change.calendar_id {
+                Self::bind_calendar(&tx, id)?;
+            }
+            let action = if change.to == change.default { "default" } else { &change.to };
+            Self::write_policy(&tx, &change.tool, None, action)?;
+        }
+        tx.commit()?;
+        Ok(changes)
+    }
+
+    /// Keep a calendar grant tied to its destination. Return whether an existing Allow
+    /// must be cleared (older installations only supported CalDAV).
+    fn bind_calendar(c: &Connection, id: &str) -> Result<bool> {
+        let was: Option<String> = c.query_row("SELECT value FROM settings WHERE key='calendar_adds_to'", [], |r| r.get(0)).optional()?;
+        if was.as_deref() == Some(id) {
+            return Ok(false);
+        }
+        if was.is_some() {
+            c.execute("UPDATE grants SET revoked=1 WHERE tool='calendar_create' AND revoked=0", [])?;
+        }
+        c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('calendar_adds_to',?1)", [id])?;
+        Ok(was.is_some())
+    }
+
+    pub(crate) fn check_calendar_rule(&self, id: &str, google: bool) -> Result<()> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let first_google = google && !tx.prepare("SELECT 1 FROM settings WHERE key='calendar_adds_to'")?.exists([])?;
+        if (Self::bind_calendar(&tx, id)? || first_google)
+            && tx.prepare("SELECT 1 FROM policy_rules WHERE tool='calendar_create' AND action='allow'")?.exists([])?
+        {
+            Self::write_policy(&tx, "calendar_create", None, "default")?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// A rule for one tool on one website (e.g. open github.com in the browser), checked before the tool's rule.

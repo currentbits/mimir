@@ -530,19 +530,8 @@ pub(super) fn pin(ctx: &ToolCtx, name: &str, args: &Value) -> Result<Option<Valu
 /// events go somewhere else (another account, another service), it asks again. Before this was kept, only CalDAV could
 /// add events, so an allow from then isn't one for Google.
 pub(crate) fn allowed_for_this_calendar(db: &Db) -> Result<()> {
-    const KEY: &str = "calendar_adds_to";
     let Some(w) = crate::calendar::writer(db) else { return Ok(()) };
-    let was = db.setting(KEY)?;
-    if was.as_deref() == Some(w.id().as_str()) {
-        return Ok(());
-    }
-    if (was.is_some() || matches!(w, crate::calendar::Writer::Google(_))) && matches!(db.rule("calendar_create")?.as_deref(), Some("allow" | "always")) {
-        db.set_rule("calendar_create", "default")?;
-    }
-    if was.is_some() {
-        db.grants_revoke_tool("calendar_create")?;
-    }
-    db.set_setting(KEY, &w.id())
+    db.check_calendar_rule(&w.id(), matches!(w, crate::calendar::Writer::Google(_)))
 }
 
 /// The zone an event's time is read in: the one pinned to the call, else (a call not pinned yet) the calendar's.
@@ -688,7 +677,8 @@ pub(super) fn describe(ctx: &ToolCtx, name: &str, args: &Value) -> String {
             args["name"].as_str().unwrap_or("?"),
             args["role"].as_str().unwrap_or(""),
             match args["tools"].as_array() {
-                Some(t) if !t.is_empty() => t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                Some(t) if t.is_empty() => "none".into(),
+                Some(t) => t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
                 _ => "the same as mine".into(),
             }
         ),

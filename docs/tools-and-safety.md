@@ -45,7 +45,9 @@ Bots act through **tools**. Every tool call is checked against your rules before
 | `browser__*` | The headless browser, when switched on (below) | opening a page **asks** |
 | *tool servers* | Tools from MCP servers you added (below) | read-only (as you confirmed) allow, the rest **ask** |
 
-Each bot has a tool allowlist on its page; tools outside it are hidden from that bot and refused.
+[Choose tools for one bot](bots-and-chats.md#choose-tools-for-one-bot) on its settings page. Mimir hides and refuses
+tools outside that selection. In bot files, `tools` is a comma-separated list. An empty string includes all current and
+future tools, `"none"` excludes every tool, and `docs__*` includes every action on the docs server.
 
 ## Allow, ask, deny
 
@@ -112,6 +114,21 @@ has **Edit** in the app: change
 the subject and text, then approve, and that's what goes. Who it's to, the cc and the account can't be changed on the
 card, and the edited email is checked again (one-line subject, whole on the card). In a messaging app the card has
 **Edit in Mimir**, a link to it in the web app, when Mimir runs as a server with an https address.
+
+### Changing tool rules together
+
+In **Settings → Permissions**, choose **Allow all** or **Back to defaults** to review the proposed edits.
+The list covers every bot and includes tools hidden by your current search or a collapsed tool server.
+**More access** comes first. Each entry shows the old and new rule and the tool’s exact name.
+Use **Page Down** and **Page Up** to read a long list, or **Escape** to cancel.
+
+- **Allow all** changes Ask and Deny to Allow, including browser tools blocked by default. Existing Always
+  rules stay in place. Some actions, such as sending email, can still require approval.
+- **Back to defaults** restores each tool’s own default. This can increase access for a tool you denied or
+  remove an Always exception. It leaves per-site rules and Never or ask first rules in place.
+
+Choose **Apply** to save the listed changes together. If another window changes the proposed edits before
+you confirm, Mimir saves none of them. Open the review again to see the current list.
 
 ## Outside content (taint)
 

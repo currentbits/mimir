@@ -415,7 +415,7 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
             json!({"type":"object","properties":{
                 "name":{"type":"string","description":"short, e.g. 'Scout', up to 40 characters"},
                 "role":{"type":"string","description":"its instructions, self-contained, up to 1000 characters (the person reads all of it on the card)"},
-                "tools":{"type":"array","items":{"type":"string"},"description":"tool names, a subset of yours (the names you see work too, like WebSearch or mcp__mimir__web_fetch); omit for the same as yours"}
+                "tools":{"type":"array","items":{"type":"string"},"description":"tool names, a subset of yours (the names you see work too, like WebSearch or mcp__mimir__web_fetch); omit to inherit yours except bot_create, or pass [] for no tools"}
             },"required":["name","role"]}),
         ),
         (

@@ -1278,6 +1278,67 @@ check('bot deleted', await until(async () => (await p.locator('.rail-item', { ha
 
 const settings = async name => { await bot(name).click({ button: 'right' }); await p.waitForTimeout(300); await p.getByRole('menuitem', { name: 'Settings' }).click(); await p.waitForTimeout(800) }
 
+// Bot tool access: the saved empty string means all tools, even ones added later.
+{
+  const original = sql("SELECT value FROM settings WHERE key='mcp_servers'")
+  const servers = [...JSON.parse(original || '[]'), { name: 'pickdocs' }]
+  sql(`INSERT OR REPLACE INTO settings(key,value) VALUES ('mcp_servers','${JSON.stringify(servers).replaceAll("'", "''")}'),
+    ('mcp_tools:pickdocs','[{"name":"read"},{"name":"write"},{"name":"other,email_send"}]')`)
+  await settings('Search')
+  const form = p.locator('.bot-form')
+  const picker = form.locator('.bot-tool-picker')
+  const filter = picker.getByLabel('Find a tool')
+  const toggle = name => form.getByRole('switch', { name, exact: true })
+  const save = form.getByRole('button', { name: 'Save', exact: true })
+  const saved = async () => (await api('bots')).find(x => x.name === 'Search')
+  const apply = async () => {
+    await save.click()
+    await form.locator('.savebar .ok-note').waitFor()
+    await until(() => save.isDisabled())
+  }
+  await filter.fill('web_fetch')
+  await toggle('Read web pages').click()
+  await toggle('Read web pages').click()
+  await filter.press('Enter')
+  check('rechecking the last tool keeps an explicit list and search does not submit', await save.isEnabled() && (await saved()).tools === '')
+  await apply()
+  const explicit = (await saved()).tools.split(',')
+  check('saving all visible tools individually keeps pinned cards and the server without granting future servers', explicit.includes('web_fetch') && explicit.includes('card_read') && explicit.includes('pickdocs__*'))
+  await filter.fill('pickdocs')
+  check('a server action containing a list separator cannot add an unrelated tool', await form.locator('.tool-grid [role=switch]').count() === 3)
+  await toggle('pickdocs · Write').click()
+  await apply()
+  const narrow = (await saved()).tools.split(',')
+  check('turning off a server action replaces its wildcard and keeps unrelated selections', narrow.includes('pickdocs__read') && !narrow.some(t => ['pickdocs__*', 'pickdocs__write'].includes(t)) && narrow.includes('web_fetch'))
+  await picker.getByRole('button', { name: 'Clear all' }).click()
+  await filter.fill('goal_update')
+  check('a linked action shows the switch that really governs it', await toggle('Create routines').isVisible() && !(await toggle('Create routines').isChecked()))
+  await filter.fill('Look up memories')
+  await toggle('Look up memories').click()
+  await filter.clear()
+  await picker.getByLabel('Selected only').check()
+  check('clearing while filtered removes hidden selections too', await form.locator('.tool-grid [role=switch]').count() === 1 && await toggle('Look up memories').isChecked())
+  await toggle('Look up memories').click()
+  await picker.getByRole('button', { name: 'Reset filters' }).click()
+  await apply()
+  const none = await saved()
+  const preview = await api('access_preview', { bot_id: none.id, tool: 'memory_search' })
+  check('switching off the last tool survives save and the access check refuses it', none.tools === 'none' && preview.decision === 'deny' && preview.why.join(' ').includes("isn't in its tools"))
+  await settings('Ada')
+  await settings('Search')
+  await picker.getByText('No tools selected').waitFor()
+  check('reopening a bot with no tools leaves every tool off', await form.locator('.tool-grid [role=switch]:checked').count() === 0)
+  await p.setViewportSize({ width: 320, height: 640 })
+  await filter.fill('web_fetch')
+  check('bot tool picker fits a narrow phone', await picker.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth + 1 && parseFloat(getComputedStyle(el.querySelector('input')).fontSize) >= 16))
+  await picker.getByRole('button', { name: 'All current and future tools' }).click()
+  await apply()
+  check('the explicit all-tools action restores automatic access', (await saved()).tools === '')
+  await p.setViewportSize({ width: 1280, height: 860 })
+  sql("DELETE FROM settings WHERE key IN ('mcp_servers','mcp_tools:pickdocs')")
+  if (original) sql(`INSERT INTO settings(key,value) VALUES ('mcp_servers','${original.replaceAll("'", "''")}')`)
+}
+
 // A slow reply, then switch away at once: it doesn't land in the other bot's thread, and is there on return
 await bot('Ada').click(); await p.waitForTimeout(500)
 await say('SLOW one')
@@ -1443,7 +1504,10 @@ check('a result taller than the chat counts once it fills most of it', await unt
 sql(`DELETE FROM messages WHERE run_id IN (${newest}, ${second}, ${third}); DELETE FROM runs WHERE routine_id = ${unread.id} OR provider = 'fake-sign'`)
 await api('delete_routine', { chat_id: 0, id: unread.id })
 // Opened from Today straight into Activity: that's reading it too.
-const weekly = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Weekly prices nobody opens', cron: `0 9 * * ${(new Date().getDay() + 3) % 7}` })
+// Keep the next run three days away. JS numbers Sunday from 0, while the scheduler starts at 1.
+const weeklyDay = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'][(new Date().getDay() + 3) % 7]
+const weekly = await api('save_routine', { chat_id: 0, bot_id: 1, prompt: 'Weekly prices nobody opens', cron: `0 9 * * ${weeklyDay}` })
+if (!Number.isInteger(weekly.id)) throw new Error(`Could not create weekly routine: ${JSON.stringify(weekly)}`)
 const weeklyRun = sql(`INSERT INTO runs (chat_id, bot_id, trigger, routine_id, provider, status, started_at, ended_at, reply, delivered, read_at)
   VALUES (0, 1, 'routine', ${weekly.id}, 'fake', 'ok', unixepoch() - 5, unixepoch() - 4, 'Weekly prices are in', 'in the app', 0) RETURNING id`)
 await p.keyboard.press('Control+6')
@@ -1723,6 +1787,48 @@ check('the form keeps working, written the way it is checked, saying the AI acco
   && (await siteRule.innerText()).includes('own web search is off'))
 await siteRule.getByRole('button', { name: 'Remove', exact: true }).click()
 check('and the rules are gone again', await until(async () => (await api('target_rules')).length === 0))
+// Bulk tool edits show their full scope even when Settings is filtered to one action.
+{
+  const before = await api('rules')
+  const choose = async (name, action) => {
+    const tabs = p.getByRole('tablist', { name, exact: true })
+    const saved = p.waitForResponse(r => r.url().endsWith('/api/set_rule'))
+    await tabs.getByRole('tab', { name: action, exact: true }).click()
+    await saved
+    await tabs.getByRole('tab', { name: action, selected: true }).waitFor()
+  }
+  await settingsSearch.fill('Permissions')
+  await choose('Search the web', 'Deny')
+  await choose('Delete files', 'Allow')
+  const pending = await api('rules')
+  const bulk = p.locator('.perm-all')
+  const dialog = p.getByRole('alertdialog')
+  await settingsSearch.fill('Search the web')
+  await bulk.getByRole('button', { name: 'Allow all' }).click()
+  await dialog.getByText('Send emails', { exact: true }).waitFor()
+  check('allow review includes hidden tools and starts on Cancel',
+    await dialog.getByRole('button', { name: 'Cancel' }).evaluate(el => el === document.activeElement) &&
+    (await dialog.innerText()).includes('Deny → Allow') && (await dialog.innerText()).includes('Ask → Allow'))
+  await p.setViewportSize({ width: 320, height: 640 })
+  await p.keyboard.press('PageDown')
+  check('a long permission review scrolls with the keyboard and keeps both actions on a phone',
+    await until(() => dialog.locator('.confirm-body').evaluate(el => el.scrollTop > 0)) &&
+    await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('button')].every(b => b.getBoundingClientRect().bottom <= innerHeight)))
+  await p.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  check('cancelling the permission review writes nothing', JSON.stringify(await api('rules')) === JSON.stringify(pending))
+  await bulk.getByRole('button', { name: 'Back to defaults' }).click()
+  await dialog.getByText('Delete files', { exact: true }).waitFor()
+  check('default review separates wider and narrower access',
+    (await dialog.locator('section[aria-label^="More access"]').innerText()).includes('Search the web') &&
+    (await dialog.locator('section[aria-label^="Less access"]').innerText()).includes('Delete files'))
+  await dialog.getByRole('button', { name: /^Apply \d+ changes/ }).click()
+  await p.locator('.perm-result[role=status]').waitFor()
+  check('one confirmation restores all listed tool defaults', (await api('rules')).every(r => r.action === r.default))
+  for (const r of before) if (r.action !== r.default) await api('set_rule', { tool: r.tool, action: r.action })
+  await p.setViewportSize({ width: 1280, height: 860 })
+  await settingsSearch.fill('')
+}
 execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, "DELETE FROM settings WHERE key='email_accounts'"])
 await leavePage()
 await api('delete_routine', { chat_id: 0, id: review.id })
