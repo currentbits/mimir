@@ -2317,6 +2317,7 @@ async function desktopWindow() {
         case 'ask_excerpt': {
           const r = args.request
           window.excerptRequests.push(r)
+          if (window.excerptRequests.length === 1) await new Promise(resolve => { window.finishExcerpt = resolve })
           const line = r.lines.find(l => l.text === 'Agreed on Wednesday.')
           return line ? { result: 'quote', ts: line.ts, text: line.text } : { result: 'no_agreement' }
         }
@@ -2331,16 +2332,34 @@ async function desktopWindow() {
   await meetButton('Review last 2 minutes').click()
   const passage = dk.locator('.passage-review')
   await passage.getByText('Goes to Desktop account · Example AI').waitFor()
+  const reviewer = passage.getByLabel('Bot on this computer')
+  const [chosen] = await reviewer.selectOption({ index: 1 })
   await passage.getByLabel('Question').fill('Which date did we agree on?')
   await dk.evaluate(() => window.decide())
   await dk.locator('.transcript').getByText('Agreed on Wednesday.').waitFor()
   check('live preview stays fixed and previewing or bookmarking sends nothing',
     await passage.locator('.passage-words > div').count() === 2 && !await dk.evaluate(() => window.excerptRequests.length))
+  const refresh = meetButton('1 new line · Refresh last 2 minutes')
   await meetButton('Ask about excerpt').click()
+  await dk.waitForFunction(() => !!window.finishExcerpt)
+  check('refresh waits for the current question to finish', await refresh.isDisabled())
+  await dk.evaluate(() => window.finishExcerpt())
   await passage.getByText('No agreement in this excerpt.').waitFor()
   const excerpt = await dk.evaluate(() => window.excerptRequests[0])
   check('two proposed dates return no agreement and only the reviewed lines are selected',
     excerpt.lines.map(l => l.text).join(' ') === 'How about Monday? Or Tuesday?' && excerpt.account === 'Desktop account · Example AI')
+  await refresh.click()
+  check('refresh keeps the question and bot, clears the stale answer and sends nothing',
+    await passage.getByLabel('Question').inputValue() === 'Which date did we agree on?' && await reviewer.inputValue() === chosen
+    && !await passage.locator('.passage-answer').count() && !await refresh.count() && await dk.evaluate(() => window.excerptRequests.length === 1))
+  check('the refreshed preview includes the correction and excludes the private preamble',
+    await passage.locator('.passage-words > div').count() === 3 && await passage.locator('.passage-words').getByText('Agreed on Wednesday.').isVisible())
+  await meetButton('Ask about excerpt').click()
+  await passage.locator('.passage-answer').waitFor()
+  const revised = await dk.evaluate(() => window.excerptRequests[1])
+  check('only asking again shares the corrected excerpt with the same bot',
+    revised.lines.map(l => l.text).join(' ') === 'How about Monday? Or Tuesday? Agreed on Wednesday.'
+    && revised.question === excerpt.question && revised.bot_id === Number(chosen))
   await meetButton('Close excerpt').click()
   await dk.locator('.meeting-card').getByRole('button', { name: 'Stop', exact: true }).click()
   await dk.locator('.mem-list .passage-mark').getByText('3:00').click()
@@ -2350,7 +2369,7 @@ async function desktopWindow() {
   await passage.locator('.passage-answer').waitFor()
   check('a saved bookmark reopens the passage and a narrower question returns a timestamped quote',
     (await passage.locator('.passage-answer').innerText()).includes('2:59 “Agreed on Wednesday.”') &&
-    await dk.evaluate(() => window.excerptRequests[1].lines.length === 1))
+    await dk.evaluate(() => window.excerptRequests[2].lines.length === 1))
   await meetButton('Close excerpt').click()
   await meetButton('Remove bookmark at 3:00').click()
   await dk.locator('.passage-mark').waitFor({ state: 'hidden' })

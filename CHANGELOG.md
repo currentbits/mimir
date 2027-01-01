@@ -2,6 +2,12 @@
 
 What changed for people using Mimir. The newest release is at the top; "Unreleased" is what the next one brings.
 
+## 0.9.1
+
+- When new lines arrive during a meeting, choose **Refresh last 2 minutes** to update the excerpt without
+  losing your question or changing bots. The preview stays fixed until you refresh. Review the new lines
+  before choosing **Ask about excerpt**.
+
 ## 0.9.0
 
 Plan your week in Today, share a task with a team of bots, and track a shortlist as prices change.

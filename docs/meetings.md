@@ -52,7 +52,9 @@ Deleting a meeting clears its bookmarks. Bookmarks stay separate from notes and 
 
 To check a decision without sharing the whole meeting, choose **Review last 2 minutes** or **Choose lines**.
 Adjust **From** and **Through** and read the selected words. The preview stays fixed as new speech arrives.
-Close and reopen it to include newer lines. You can select up to 100 lines and 16 KB of transcript text.
+During a call, **1 new line · Refresh last 2 minutes** replaces the selection with the latest two minutes.
+It keeps your question and bot, clears the previous answer and sends nothing. Check the new selection before
+asking. You can select up to 100 lines and 16 KB of transcript text.
 
 1. Type a question such as “Which date did we agree on?”
 2. Check the receiving bot, provider and model. This uses a bot configured on this computer, even if you are
