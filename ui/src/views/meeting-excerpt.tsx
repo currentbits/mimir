@@ -11,6 +11,16 @@ type Props = { id: number; start: number; end?: number; lines: MeetingLine[]; bo
 type Selection = { snapshot: MeetingLine[]; from: number; to: number }
 type Answer = { result: 'quote'; ts: number; text: string } | { result: 'no_agreement' | 'unknown' }
 
+// Capture a fixed window only when requested. A late transcription can arrive between older lines.
+function twoMinutes(lines: MeetingLine[], until: number): Selection | null {
+  const from = lines.findIndex(l => l.ts >= until - 120 && l.ts <= until)
+  if (from < 0) return null
+  const next = lines.findIndex(l => l.ts > until)
+  return { snapshot: lines, from, to: next < 0 ? lines.length - 1 : next - 1 }
+}
+
+const emptyWindow = 'No transcript lines in those two minutes yet. Choose another moment or wait for transcription.'
+
 /** Lives inside the local recording or its saved copy. Never route a question through the connected server. */
 export function MeetingExcerpt({ id, start, end, lines, bots }: Props) {
   const [selection, select] = useState<Selection | null>(null)
@@ -26,15 +36,9 @@ export function MeetingExcerpt({ id, start, end, lines, bots }: Props) {
     } catch (e) { fail(String(e)) } finally { save(false) }
   }
   const preview = (until: number) => {
-    // Capture a fixed window. Polling, new lines and speaker identification must never expand a pending request.
-    const from = lines.findIndex(l => l.ts >= until - 120 && l.ts <= until)
-    if (from < 0) {
-      fail('No transcript lines in those two minutes yet. Choose another moment or wait for transcription.')
-      return
-    }
-    const next = lines.findIndex(l => l.ts > until)
-    fail('')
-    select({ snapshot: lines, from, to: next < 0 ? lines.length - 1 : next - 1 })
+    const next = twoMinutes(lines, until)
+    fail(next ? '' : emptyWindow)
+    select(next)
   }
   return <div className="meeting-passage">
     <div className="passage-actions">
@@ -53,14 +57,16 @@ export function MeetingExcerpt({ id, start, end, lines, bots }: Props) {
       </span>)}
     </div>}
     {(error || marks.error) && <span className="error">{error || marks.error}</span>}
-    {selection && <Review id={id} start={start} bots={bots} selection={selection} close={() => select(null)} />}
+    {selection && <Review id={id} start={start} bots={bots} selection={selection} select={select}
+      liveLines={end === undefined ? lines : undefined} />}
   </div>
 }
 
-function Review({ id, start, bots, selection, close }: Pick<Props, 'id' | 'start' | 'bots'> & { selection: Selection; close: () => void }) {
-  const { snapshot } = selection
-  const [from, setFrom] = useState(selection.from)
-  const [to, setTo] = useState(selection.to)
+function Review({ id, start, bots, selection, select, liveLines }: Pick<Props, 'id' | 'start' | 'bots'> & {
+  selection: Selection; select: (next: Selection | null) => void; liveLines?: MeetingLine[]
+}) {
+  const { snapshot, from, to } = selection
+  const added = (liveLines?.length ?? 0) - snapshot.length
   const [bot, choose] = useState(bots[0]?.id)
   const [question, ask] = useState('')
   const [answer, setAnswer] = useState<Answer | null>(null)
@@ -76,6 +82,12 @@ function Review({ id, start, bots, selection, close }: Pick<Props, 'id' | 'start
   const oversized = lines.length > 100 || new TextEncoder().encode(lines.map(l => l.text).join('')).length > 16000
   const time = (ts: number) => mmss(Math.max(0, ts - start))
   const options = snapshot.map((l, i) => <option key={i} value={i}>{time(l.ts)} · {l.text.slice(0, 60)}</option>)
+  const revise = (next: Selection | null) => {
+    if (!next) { fail(emptyWindow); return }
+    select(next)
+    setAnswer(null)
+    fail('')
+  }
   const submit = async () => {
     if (!label || sending || oversized || !question.trim()) return
     send(true)
@@ -89,14 +101,18 @@ function Review({ id, start, bots, selection, close }: Pick<Props, 'id' | 'start
   }
   return <section className="passage-review" aria-label="Review excerpt">
     <div className="passage-actions"><strong>Review excerpt</strong><span className="hint">{lines.length} {lines.length === 1 ? 'line' : 'lines'}</span>
-      <button className="btn btn-sm btn-ghost" disabled={sending} onClick={close}>Close excerpt</button></div>
+      {liveLines && added > 0 && <button className="btn btn-sm" disabled={sending}
+        onClick={() => revise(twoMinutes(liveLines, Math.floor(Date.now() / 1000)))}>
+        {added} new {added === 1 ? 'line' : 'lines'} · Refresh last 2 minutes
+      </button>}
+      <button className="btn btn-sm btn-ghost" disabled={sending} onClick={() => select(null)}>Close excerpt</button></div>
     <div className="passage-range">
       <label>From<select className="select" disabled={sending} value={from} onChange={e => {
         const i = Number(e.target.value)
-        setFrom(i); setTo(Math.max(i, to)); setAnswer(null); fail('')
+        revise({ snapshot, from: i, to: Math.max(i, to) })
       }}>{options}</select></label>
       <label>Through<select className="select" disabled={sending} value={to} onChange={e => {
-        setTo(Number(e.target.value)); setAnswer(null); fail('')
+        revise({ snapshot, from, to: Number(e.target.value) })
       }}>{options.slice(from)}</select></label>
     </div>
     <div className="passage-words selectable">{lines.map((l, i) => <div key={i}><span className="mono">{time(l.ts)}</span><span>{l.text}</span></div>)}</div>
